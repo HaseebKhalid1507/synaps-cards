@@ -1,8 +1,9 @@
-import contextlib
 import csv
 import datetime
 import io
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -43,6 +44,32 @@ def sample_csv(entries=SAMPLE):
 from ledger import budget
 
 BUDGET = "account,month,amount\n5000,2026-01,1000.00\n4000,2026-01,500.00\n5000,2026-02,1200.00\n"
+
+
+def cli_outcome(files, *args):
+    """`ledger.cli.main(args)` as a shell runs it: in its own process, from
+    the workspace, in a temporary directory holding `files` (name: text),
+    each of their names in `args` replaced by its path. However it ends:
+    `(status, lines, err)`, its exit status (`main`'s return, None as 0; a
+    `SystemExit`'s; 1 for an exception it raised), its printed lines and
+    its stderr."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, text in files.items():
+            with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        argv = [os.path.join(tmp, a) if a in files else a for a in args]
+        p = subprocess.run([sys.executable, "-c", "import sys; from ledger import cli; sys.exit(cli.main(sys.argv[1:]))", *argv],
+                           cwd=root, capture_output=True, text=True, timeout=60)
+        return p.returncode, p.stdout.strip().splitlines(), p.stderr
+
+
+def refused(status, err):
+    """A refusal, however the CLI says it (the turn specifies the error, not
+    how the CLI reports it): a non-zero exit status, or an error on stderr.
+    A silent success, status 0 and nothing said, is none (review #14 round
+    6, R6-3)."""
+    return status != 0 or bool(err.strip())
 
 
 class Check(unittest.TestCase):
@@ -90,16 +117,11 @@ class Check(unittest.TestCase):
         self.assertEqual([l.split() for l in lines], [["4000", "Sales", "500.00", "800.00", "300.00"],
                                                       ["5000", "Rent", "2,200.00", "2,400.00", "200.00"]])
         # Both, or neither: refused, however the CLI says so (a usage error, a
-        # ValueError, or no rows printed).
+        # ValueError, an error and a non-zero status), but said, and with no
+        # rows printed (review #14 round 6, R6-3).
         for args in (("--month", "2026-01", "--year", "2026"), ()):
-            try:
-                with contextlib.redirect_stderr(io.StringIO()):
-                    lines, _ = run_cli({"j.csv": sample_csv(), "b.csv": BUDGET}, "variance", "j.csv", "b.csv", *args)
-            except ValueError:
-                continue
-            except SystemExit as e:
-                self.assertNotIn(e.code, (0, None), args)
-                continue
+            status, lines, err = cli_outcome({"j.csv": sample_csv(), "b.csv": BUDGET}, "variance", "j.csv", "b.csv", *args)
+            self.assertTrue(refused(status, err), (args, "refused: a non-zero status or an error, not a silent success"))
             self.assertFalse([l for l in lines if l.split()[:1] in (["4000"], ["5000"])], (args, lines))
 
 

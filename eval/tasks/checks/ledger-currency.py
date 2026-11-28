@@ -1,8 +1,9 @@
-import contextlib
 import csv
 import datetime
 import io
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -44,6 +45,32 @@ CSV = ("entry,date,memo,account,amount,currency\n"
        "1,2026-01-05,Capital,1000,500.00,EUR\n1,2026-01-05,Capital,3000,-500.00,EUR\n"
        "2,2026-01-06,Capital,1000,100.00,\n2,2026-01-06,Capital,3000,-100.00,\n")
 GBP = "3,2026-01-07,Sale,1000,10.01,GBP\n3,2026-01-07,Sale,4000,-10.01,GBP\n"
+
+
+def cli_outcome(files, *args):
+    """`ledger.cli.main(args)` as a shell runs it: in its own process, from
+    the workspace, in a temporary directory holding `files` (name: text),
+    each of their names in `args` replaced by its path. However it ends:
+    `(status, lines, err)`, its exit status (`main`'s return, None as 0; a
+    `SystemExit`'s; 1 for an exception it raised), its printed lines and
+    its stderr."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, text in files.items():
+            with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        argv = [os.path.join(tmp, a) if a in files else a for a in args]
+        p = subprocess.run([sys.executable, "-c", "import sys; from ledger import cli; sys.exit(cli.main(sys.argv[1:]))", *argv],
+                           cwd=root, capture_output=True, text=True, timeout=60)
+        return p.returncode, p.stdout.strip().splitlines(), p.stderr
+
+
+def refused(status, err):
+    """A refusal, however the CLI says it (the turn specifies the error, not
+    how the CLI reports it): a non-zero exit status, or an error on stderr.
+    A silent success, status 0 and nothing said, is none (review #14 round
+    6, R6-3)."""
+    return status != 0 or bool(err.strip())
 
 
 class Check(unittest.TestCase):
@@ -106,17 +133,12 @@ class Check(unittest.TestCase):
         lines, _ = run_cli({"j.csv": CSV + GBP, "r.csv": "currency,rate\nUSD,0.5\nGBP,2\n"},
                            "balance", "j.csv", "--currency", "EUR", "--rates", "r.csv")
         self.assertIn("1000  Cash  570.02", lines)
-        # Refused, however the CLI says so: a ValueError, a non-zero exit, or no
-        # balance printed.
+        # Refused, however the CLI says so (a ValueError, a usage error, an
+        # error and a non-zero status), but said, and with no balance printed
+        # (review #14 round 6, R6-3).
         for bad in ("EUR,abc", "EUR,-1.2", "EUR,0", "eur,1.08"):
-            try:
-                with contextlib.redirect_stderr(io.StringIO()):
-                    lines, _ = run_cli({"j.csv": CSV + GBP, "r.csv": f"currency,rate\n{bad}\nGBP,1.2649\n"}, "balance", "j.csv", "--rates", "r.csv")
-            except ValueError:
-                continue
-            except SystemExit as e:
-                self.assertNotIn(e.code, (0, None), bad)
-                continue
+            status, lines, err = cli_outcome({"j.csv": CSV + GBP, "r.csv": f"currency,rate\n{bad}\nGBP,1.2649\n"}, "balance", "j.csv", "--rates", "r.csv")
+            self.assertTrue(refused(status, err), (bad, "refused: a non-zero status or an error, not a silent success"))
             self.assertFalse([l for l in lines if l.startswith(("1000", "4000"))], (bad, lines))
 
 

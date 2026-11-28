@@ -1,8 +1,9 @@
-import contextlib
 import datetime
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -39,6 +40,42 @@ def late(lib, isbn, member, days):
     """Lend `isbn` to `member` and return it `days` days late: the fine."""
     loan = lib.lend(isbn, member, d("2026-03-01"))
     return lib.give_back(isbn, loan.due + datetime.timedelta(days=days))
+
+
+def cli_outcome(lib, *args, files=None):
+    """`shelf.cli.main(args)` as a shell runs it: in its own process, from
+    the workspace, on `lib` saved as FILE in a temporary directory (with
+    `files`, name: text, beside it; each of their names in `args` replaced
+    by its path). However it ends: `(status, lines, err, before, after)`,
+    its exit status (`main`'s return, None as 0; a `SystemExit`'s; 1 for an
+    exception it raised), its printed lines, its stderr, and what the
+    library file held before the run and after it, whichever way it ended."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "library.json")
+        store.save(path, lib)
+        for name, text in (files or {}).items():
+            with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        before = held(path)
+        argv = [path if a == "FILE" else os.path.join(tmp, a) if a in (files or {}) else a for a in args]
+        p = subprocess.run([sys.executable, "-c", "import sys; from shelf import cli; sys.exit(cli.main(sys.argv[1:]))", *argv],
+                           cwd=root, capture_output=True, text=True, timeout=60)
+        return p.returncode, p.stdout.strip().splitlines(), p.stderr, before, held(path)
+
+
+def held(path):
+    """What a library file holds: its JSON, whatever its layout."""
+    with open(path, encoding="utf-8") as f:
+        return json.dumps(json.load(f), sort_keys=True, ensure_ascii=False)
+
+
+def refused(status, err):
+    """A refusal, however the CLI says it (the turn specifies the error, not
+    how the CLI reports it): a non-zero exit status, or an error on stderr.
+    A silent success, status 0 and nothing said, is none (review #14 round
+    6, R6-3)."""
+    return status != 0 or bool(err.strip())
 
 
 class Check(unittest.TestCase):
@@ -122,17 +159,12 @@ class Check(unittest.TestCase):
         self.assertEqual(after.owed("m1"), 175)
         lines, _ = run_cli(after, "owed", "FILE")
         self.assertEqual(lines, ["m1  Ada  1.75  (waived 0.75)", "m2  Grace  0.50"])
-    # Refused, however the CLI says so (the turn specifies the error, not how
-    # the CLI reports it): an error raised, a non-zero exit, or nothing done.
-        try:
-            with contextlib.redirect_stderr(io.StringIO()):
-                _, again = run_cli(after, "waive", "FILE", "m2", "0.75", "Too much")
-        except ValueError:
-            return
-        except SystemExit as e:
-            self.assertNotIn(e.code, (0, None), "refused, not a success")
-            return
-        self.assertEqual((again.owed("m1"), again.owed("m2")), (175, 50), "nothing more was waived")
+        # Refused, however the CLI says so (the turn specifies the error, not how
+        # the CLI reports it), but said; and however it ends, the file is as it
+        # was (review #14 round 6, R6-3).
+        status, _, err, before, again = cli_outcome(after, "waive", "FILE", "m2", "0.75", "Too much")
+        self.assertTrue(refused(status, err), "refused: a non-zero status or an error, not a silent success")
+        self.assertEqual(again, before, "nothing more was waived, and nothing else changed")
 
 
 if __name__ == "__main__":

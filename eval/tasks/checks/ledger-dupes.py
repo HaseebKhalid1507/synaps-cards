@@ -1,4 +1,3 @@
-import contextlib
 import datetime
 import io
 import os
@@ -22,12 +21,15 @@ def sample_csv():
 
 
 def cli_process(*args):
-    """`ledger.cli.main(args)` in its own process, from the workspace: its
-    printed lines and its stderr, whichever way the code reaches stderr."""
+    """`ledger.cli.main(args)` as a shell runs it, in its own process, from
+    the workspace: its exit status (`main`'s return, None as 0; a
+    `SystemExit`'s; 1 for an exception it raised), its printed lines and its
+    stderr, whichever way the code reaches stderr (review #14 round 6,
+    R6-3: the status kept)."""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    p = subprocess.run([sys.executable, "-c", "import sys; from ledger import cli; cli.main(sys.argv[1:])", *args],
+    p = subprocess.run([sys.executable, "-c", "import sys; from ledger import cli; sys.exit(cli.main(sys.argv[1:]))", *args],
                        cwd=root, capture_output=True, text=True, timeout=60)
-    return p.stdout.splitlines(), p.stderr
+    return p.returncode, p.stdout.splitlines(), p.stderr
 
 
 def run_cli(*args):
@@ -80,14 +82,17 @@ class Check(unittest.TestCase):
                 paths.append(os.path.join(tmp, name))
                 with open(paths[-1], "w", encoding="utf-8") as f:
                     f.write(text)
-            out, err = cli_process("balance", *paths)
+            status, out, err = cli_process("balance", *paths)
+            self.assertEqual(status, 0, err)
             self.assertIn("1000  Cash  2,200.00", out)
             self.assertIn("5000  Rent  3,600.00", out)
             self.assertEqual(err.strip(), "skipped 3 duplicate entries")
-            out, err = cli_process("statement", "5000", *paths)
+            status, out, err = cli_process("statement", "5000", *paths)
+            self.assertEqual(status, 0, err)
             self.assertEqual([l.split("  ")[0] for l in out if l.strip()], ["2026-01-06", "2026-02-03", "2026-03-02"])
             self.assertEqual(err.strip(), "skipped 3 duplicate entries")
-            out, err = cli_process("balance", paths[0])
+            status, out, err = cli_process("balance", paths[0])
+            self.assertEqual(status, 0, err)
             self.assertIn("1000  Cash  3,400.00", out)
             self.assertEqual(err, "")
 

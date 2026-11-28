@@ -7,11 +7,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from b5 import taskset
 
 TASKS = taskset.load()
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 class Shape(unittest.TestCase):
@@ -190,6 +192,52 @@ class Checks(unittest.TestCase):
                 r = subprocess.run([sys.executable, "-m", "unittest"], cwd=d, capture_output=True, text=True)
             self.assertIn(f"Ran {t['check']['reference']} tests", r.stderr, tid)
 
+
+
+class JudgeVariants(unittest.TestCase):
+    """Review #14 round 6, R6-3: the repaired checks take a refusal however
+    the CLI says it, and only a refusal. Each has its negative controls
+    (fixtures/judge_variants.json): its reference solution, changed. "Fails
+    at the start, passes the reference" says nothing of a wrong
+    implementation in between: these do."""
+
+    VARIANTS = {k: v for k, v in json.loads((FIXTURES / "judge_variants.json").read_text()).items() if not k.startswith("_")}
+    REFUSING = {"shelf-import", "shelf-expiry", "shelf-fees", "ledger-currency", "ledger-budget"}
+    # Every refusing check takes these, and refuses a silent success; one
+    # that saves refuses a partial write then an error, and one whose
+    # success prints refuses that output then an error.
+    TAKES = {"raises", "a usage error", "an error and a non-zero status", "a non-zero status, nothing said", "an error, status 0"}
+    SAVING = {"shelf-import", "shelf-expiry", "shelf-fees"}
+    PRINTING = {"shelf-import", "shelf-expiry", "ledger-currency", "ledger-budget"}
+
+    def test_each_repaired_check_has_its_controls(self):
+        self.assertEqual(set(self.VARIANTS), self.REFUSING | {"ledger-dupes"})
+        for tid in self.REFUSING:
+            kinds = {(v["kind"], v["verdict"]) for v in self.VARIANTS[tid]}
+            want = ({(k, "pass") for k in self.TAKES} | {("a silent success", "fail")}
+                    | ({("a partial write, then an error", "fail")} if tid in self.SAVING else set())
+                    | ({("success output, then an error", "fail")} if tid in self.PRINTING else set()))
+            self.assertEqual(kinds, want, tid)
+        self.assertEqual({(v["kind"], v["verdict"]) for v in self.VARIANTS["ledger-dupes"]},
+                         {("success, status 0", "pass"), ("success output, then a non-zero status", "fail")})
+
+    def test_each_check_makes_of_each_variant_what_it_must(self):
+        by_id = {t["id"]: t for t in TASKS}
+        jobs = [(tid, v) for tid, vs in sorted(self.VARIANTS.items()) for v in vs]
+
+        def judged(job):
+            tid, v = job
+            with tempfile.TemporaryDirectory() as tmp:
+                d = taskset.prepare(by_id[tid], Path(tmp) / "ws")
+                taskset.solve(by_id[tid], d)
+                taskset.apply(d, v["edits"])
+                return taskset.judge(by_id[tid], d)
+
+        with ThreadPoolExecutor(8) as pool:
+            results = list(pool.map(judged, jobs))
+        for (tid, v), r in zip(jobs, results):
+            with self.subTest(task=tid, variant=v["kind"]):
+                self.assertEqual(r["pass"], v["verdict"] == "pass", f"{tid}, {v['kind']}: {r['detail'][-800:]}")
 
 if __name__ == "__main__":
     unittest.main()
