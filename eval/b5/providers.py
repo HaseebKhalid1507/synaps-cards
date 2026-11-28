@@ -44,8 +44,9 @@ whatever it carried: its usage goes to `on_usage` before it returns.
 credential", and a real run's with `--allow-real-run-on-broker`): the
 `anthropic` provider's own calls (the counts and the forced calls) carry
 an access token the broker vends for one pinned account (`GET
-/token?provider=anthropic&account=LABEL`, the machine token as its
-bearer), held in memory only and fetched again 5 minutes before it
+/token?provider=anthropic&account=LABEL`), fetched through the run's
+relay on the run's token (b5/broker.py; run.py's "The broker's
+credential"), held in memory only and fetched again 5 minutes before it
 expires or after a 401, never written anywhere. Each request then leads
 its `system` with Claude Code's transport identity (`IDENTITY`), as the
 engine's OAuth requests do (SynapsCLI `0a71ea0d`, `runtime/helpers.rs`

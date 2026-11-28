@@ -1,0 +1,97 @@
+"""Fakes for the broker's tests (test_broker.py, test_harness.py): a Synaps
+auth broker with its usage snapshots, and a provider behind it, on one
+loopback server. Every credential here is a sentinel, never a real one."""
+
+import json
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# Sentinels: each names what it stands for, so a leak says what leaked.
+MACHINE = "sentinel-machine-token-0f3c9a"
+ACCESS = "sentinel-access-token-7d21b4"
+ACCOUNT = "inference2"
+
+
+def window(wid="seven_day", percent=14.0, kind="account", model=None, severity="normal", **over):
+    """A usage window, as the broker serializes one (SynapsCLI `0a71ea0d`, `core/auth/usage.rs` 374-395)."""
+    scope = {"kind": kind, **({"model": model} if model else {})}
+    used = {"state": "valid", "percent": percent} if percent is not None else {"state": "unknown", "reason": "missing"}
+    return {"id": wid, "label": wid, "scope": scope, "duration_secs": 604800, "used_percent": used, "used": None, "limit": None,
+            "reset_at": None, "reset_kind": "rolling", "limit_reached": None,
+            "limit_status": {"name": "x", "severity": severity, "active": True}, **over}
+
+
+def snapshot(account=ACCOUNT, windows=None, observed_at=None, **over):
+    """A usage snapshot with headroom (`usage.rs` 493-522), unless `over` says otherwise."""
+    return {"schema_version": 1, "provider": "anthropic", "account": account,
+            "observed_at": int(time.time() * 1000) if observed_at is None else observed_at, "plan": "max", "limit_reached": None,
+            "windows": [window()] if windows is None else windows, "model_availability": [], "credits": None, "banked_resets": None,
+            "identity_prefix": None, "notes": [], **over}
+
+
+class FakeBroker:
+    """A broker (`GET /token`, `GET /usage/snapshot`) and a provider (`POST
+    /v1/…`) on one loopback server. `/token` vends `ACCESS` for `account`
+    to a request bearing `machine`, else 401; `usage()` is the snapshot's
+    `(status, body)`; `/v1/messages/count_tokens` answers `{"input_tokens":
+    count}` to a request bearing `ACCESS`, else 401. `seen` holds each
+    request's method, route, query, whether its bearer was the machine token
+    or the access token, and its body."""
+
+    def __init__(self, machine=MACHINE, account=ACCOUNT, usage=None, count=42):
+        self.seen, self.machine, self.account, self.count = [], machine, account, count
+        self.usage = usage or (lambda: (200, snapshot(account)))
+        fake = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                route, _, query = self.path.partition("?")
+                auth = self.headers.get("authorization")
+                fake.seen.append({"method": "GET", "route": route, "query": urllib.parse.parse_qs(query),
+                                  "machine": auth == f"Bearer {fake.machine}", "access": auth == f"Bearer {ACCESS}", "body": None})
+                if auth != f"Bearer {fake.machine}":
+                    return self.reply(401, {"error": "unauthorized"})
+                if route == "/token":
+                    return self.reply(200, {"access_token": ACCESS, "expires": int(time.time() * 1000) + 3_600_000, "account": fake.account})
+                if route == "/usage/snapshot":
+                    status, body = fake.usage()
+                    return self.reply(status, body)
+                self.reply(404, {"error": "no route"})
+
+            def do_POST(self):
+                route = self.path.partition("?")[0]
+                auth = self.headers.get("authorization")
+                body = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)) or b"null")
+                fake.seen.append({"method": "POST", "route": route, "query": {}, "machine": auth == f"Bearer {fake.machine}",
+                                  "access": auth == f"Bearer {ACCESS}", "body": body})
+                if auth != f"Bearer {ACCESS}":
+                    return self.reply(401, {"error": "unauthorized"})
+                self.reply(200, {"input_tokens": fake.count})
+
+            def reply(self, status, body):
+                raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def env(self):
+        """The harness's environment for a broker run on this broker."""
+        return {"SYNAPS_AUTH_ENDPOINT": self.url, "SYNAPS_MACHINE_TOKEN": self.machine}
+
+    def routes(self, method=None):
+        return [s["route"] for s in self.seen if method is None or s["method"] == method]
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()

@@ -31,6 +31,11 @@ python3 eval/run.py --dry-run --synaps PATH/TO/synaps --work DIR [--d8-stand-in]
 # The mutation pass: every rule broken once, each caught by a named test.
 python3 eval/mutate.py --jobs 6
 
+# The broker's credential boundary on the real engine (tests/test_broker.py's
+# `Engine`; skipped without B5_SYNAPS): sentinel credentials, a fake broker and
+# model, offline in a network namespace of its own, loopback only.
+cd eval && B5_SYNAPS=PATH unshare -rn sh -c 'ip link set lo up && python3 -m unittest discover -s tests -p test_broker.py -k Engine'
+
 # The spend estimate of a full run (the whole matrix) and of the depth
 # pilot, per candidate model. No provider call.
 python3 eval/run.py --estimate
@@ -39,7 +44,9 @@ python3 eval/run.py --estimate
 # model B5b will run; its own approval. Never B6 data (run.py's docs).
 ANTHROPIC_API_KEY=… python3 eval/run.py --pilot --provider anthropic --model claude-… \
     --budget-usd 8 --approved pilot:claude-…@8 --synaps PATH --work DIR
-# Or on a Synaps auth broker's OAuth (the pilot's only; a disclosed deviation, run.py's docs).
+# Or on a Synaps auth broker's OAuth (a disclosed deviation, run.py's docs): the
+# machine token stays in the harness's relay, and the account's headroom is read
+# before anything starts and before every run (b5/broker.py).
 SYNAPS_AUTH_ENDPOINT=… SYNAPS_MACHINE_TOKEN=… python3 eval/run.py --pilot --provider anthropic --auth broker \
     --broker-account LABEL --model claude-… --budget-usd 8 --approved pilot:claude-…@8 --synaps PATH --work DIR
 
@@ -47,7 +54,8 @@ SYNAPS_AUTH_ENDPOINT=… SYNAPS_MACHINE_TOKEN=… python3 eval/run.py --pilot --
 # adapter and the credential in the environment (run.py's docs).
 ANTHROPIC_API_KEY=… python3 eval/run.py --provider anthropic --model claude-… \
     --budget-usd 70 --approved claude-…@70 --desk 'synaps-desk-b5 …' --synaps PATH --work DIR
-# Or on a Synaps auth broker's OAuth, its own calls too: refused unless written out (run.py's docs).
+# Or on a Synaps auth broker's OAuth, its own calls too: refused unless written out (run.py's docs),
+# with the same relay and headroom guard.
 SYNAPS_AUTH_ENDPOINT=… SYNAPS_MACHINE_TOKEN=… python3 eval/run.py --provider anthropic --auth broker \
     --broker-account LABEL --allow-real-run-on-broker --model claude-… --budget-usd 70 --approved claude-…@70 \
     --desk 'synaps-desk-b5 …' --synaps PATH --work DIR
@@ -58,9 +66,15 @@ HEAD, then `scripts/setup.sh`) into a throwaway Synaps home with its own
 runtime directory and daemon, and builds `cards-eval` (the fold report, the
 receipts and card answers, all cards-spec's own) in the same clone. The
 daemon and its sessions use that home, never the user's Synaps home,
-plugins or daemons. It is the daemon's isolation, not an OS sandbox: the
-agent's shell commands run as the user, and the install's build and the
-desk adapter inherit the harness's environment. Run it as a user, or on a
+plugins or daemons. The provider's credential is taken out of the
+harness's environment as it is read, so nothing the harness starts (the
+install's build, the desk adapter) inherits it. Every session's tools get
+the daemon's own variables, none of the provider's (b5/daemon.py's "The
+tools' environment"). On a broker the daemon never holds the machine token
+at all, only the harness's relay and a token minted for the run
+(b5/broker.py). It is the daemon's isolation, not an OS sandbox: the
+agent's shell commands run as the user, who can read the user's files and
+another of the user's processes' memory. Run it as a user, or on a
 machine, whose files the agent may touch.
 
 ## What a real run still needs

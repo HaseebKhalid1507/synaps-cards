@@ -2,6 +2,8 @@
 
 Two screens of the coding tasks' depth, §2.8's one exception, before the set is frozen. Each ran every coding task once, blocks off. The first found 13 tasks under 6 rounds. They were revised, each given a follow-up turn (eval/README.md, "The task set"). The second ran the revised set and found 20 of 22 at depth. Both are pilots' records (`mode: pilot`), never B6 data. Haseeb approved $10 for the pilots together (2026-11-28). They spent **$2.50** at list price.
 
+**Their relay and headroom check were the runner's, not the harness's** (review #14 round 6, R6-1 and R6-2): a loopback relay holding the machine token behind a throwaway one, and a usage read that refused an account at 90% or more, or critical. Both lived in the operator's runner, outside this checkout. Since round 7 the harness has its own (`b5/broker.py`; run.py's "The broker's credential"). Its relay holds the machine token. Every session's tools get the daemon's own variables only. And it reads the pinned account's headroom before the run and before every run. A broker run from this checkout depends on no runner for either.
+
 ## The second, at 1962a2b: 20 of 22 reach 6 rounds
 
 On bella, in a clean clone at `1962a2b`, run in a build lane: `python3 eval/run.py --pilot --provider anthropic --auth broker --broker-account inference2 --model claude-sonnet-5-5 --budget-usd 7 --approved pilot:claude-sonnet-5-5@7 --synaps …/synaps --work …`. It used a throwaway Synaps home, runtime directory and daemon, as the first did.

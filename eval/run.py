@@ -65,10 +65,11 @@ holds a task to.
 
 **The pilot's credential** is the provider's key (`ANTHROPIC_API_KEY`), or,
 with `--auth broker`, an OAuth login vended by a Synaps auth broker: the
-daemon gets the broker's `SYNAPS_AUTH_ENDPOINT` and `SYNAPS_MACHINE_TOKEN`
-from the environment (never the command line) in place of a key, and
-fetches its access tokens itself (SynapsCLI `0a71ea0d`, `core/config.rs`
-523-533). It still reaches the provider through the tap, and every
+harness takes the broker's `SYNAPS_AUTH_ENDPOINT` and
+`SYNAPS_MACHINE_TOKEN` from the environment (never the command line), and
+the daemon fetches its access tokens itself (SynapsCLI `0a71ea0d`,
+`core/config.rs` 523-533) through the harness's relay (b5/broker.py).
+It still reaches the provider through the tap, and every
 response is still charged at list price, though OAuth isn't billed per
 call. **A disclosed infrastructure deviation, not a method change:** on
 OAuth the engine leads every request's `system` with Claude Code's
@@ -89,6 +90,29 @@ of the provider, and the daemon is given `SYNAPS_ACCOUNT_ANTHROPIC`, so
 every token it fetches is that account's (SynapsCLI `0a71ea0d`,
 `core/auth/account.rs` 366-386: the variable comes before the config).
 `auto` isn't a pin, so it's refused. The record names the label.
+
+**The broker's credential** (review #14 round 6, R6-1) never reaches the
+agent. The machine token is held by the harness's relay alone
+(b5/broker.py's `Relay`): the daemon, and a real run's own calls, get the
+relay's loopback address and a token minted for the run, dead once the
+run ends, and the relay passes on only the run's own requests (`/token`
+and `/usage/snapshot`, for the pinned account). Every session's tools
+spawn with the daemon's own variables, none of the provider's
+(b5/daemon.py's "The tools' environment"), so a shell's `env` shows no
+credential, the run's token included. And a credential is taken out of
+the harness's own environment as it is read (a key too), so nothing the
+harness starts (git, the plugin's setup and build, the desk, `cards-eval`)
+inherits it. **Headroom** (R6-2): the engine never holds an account the
+user pinned, so the harness reads the account's usage snapshot itself,
+through the relay: before anything starts (refused, nothing has run or
+been spent), before a real run's calibration, and before every run of the
+plan; one with no headroom stops the run as the budget does, its records
+kept. A reading has headroom only if it is fresh and the account's own,
+and every window that constrains the run is under 90% and not critical;
+anything else, an unreadable reading included, refuses (b5/broker.py's
+module docs). Every reading is in `headroom.jsonl`, and the record names
+the guard (`config.auth.boundary`) and holds its first and last reading
+and the relay's requests by route and status, never a value.
 
 **Every record says what made it** (`stamp`; review #14 round 3, R3-2):
 `records.jsonl`'s every line, a run the budget stopped included, carries
@@ -125,7 +149,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from b5 import calibrate, count, daemon, desk, harness, providers, proxy, report, scripted, spend, taskset, turns  # noqa: E402
+from b5 import broker, calibrate, count, daemon, desk, harness, providers, proxy, report, scripted, spend, taskset, turns  # noqa: E402
 from b5.estimate import table  # noqa: E402
 
 
@@ -243,12 +267,17 @@ def real(a, tasks, frozen):
     work = Path(a.work or tempfile.mkdtemp(prefix="b5-run-")).resolve()
     work.mkdir(parents=True, exist_ok=True)
     budget = spend.Budget(a.budget_usd, a.model, ledger=work / "paid.jsonl")
-    the_desk = desk.for_real_run(desk.Process(a.desk))
+    # On the broker, the account's headroom is read first (b5/broker.py): refused, nothing has started.
+    prov, tap, env, model_id, guard = upstream(a, budget, work)
+    try:
+        the_desk = desk.for_real_run(desk.Process(a.desk))
+    except BaseException:
+        close(tap, guard)
+        raise
     has_d8 = "D8" in the_desk.impl
     for t in tasks:
         if has_d8 and t["needs"] == ["D8"]:
             t["needs"] = []
-    prov, tap, env, model_id = upstream(a, budget)
     iso = daemon.Isolated(a.synaps, work, env=env)
     started = time.time()
     records, definition, stopped, st = [], None, None, stamp("real")
@@ -256,6 +285,8 @@ def real(a, tasks, frozen):
     try:
         iso.install()
         iso.start()
+        if guard is not None:
+            guard.check("before the calibration")
         tools = _block_tools(iso)
         calls, _ = calibrate.load()
         # The output control (calibrate.py): a call's framing on output; paid
@@ -277,45 +308,84 @@ def real(a, tasks, frozen):
                                                            **body}, indent=1))
         tap.take()
         definition = run_all(a, tasks, iso, model_id, the_desk, work, records, tap=tap, budget=budget,
-                             count_request=prov.count, stamp=st)
-    except spend.OverBudget as e:
-        stopped = f"over budget: {e}"
+                             count_request=prov.count, stamp=st, guard=guard)
+    except (spend.OverBudget, broker.NoHeadroom) as e:
+        stopped = stop_reason(e)
         print(f"stopped: {e}", file=sys.stderr)
     finally:
         rec = iso.stop()
-        tap.close()
+        close(tap, guard)
         the_desk.close()
     rec["spent_usd"], rec["stopped"] = round(budget.spent, 4), stopped
+    rec.update(boundary_record(guard))
     return finish(a, work, records, counter, definition, tasks, frozen, rec, started, st, a.model,
                   config(a, prov, the_desk, endpoint=prov.has_endpoint))
 
 
-def upstream(a, budget):
+def upstream(a, budget, work=None):
     """A real run's provider (its paid probes charged to `budget`), the tap
-    the daemon reaches it through, the daemon's environment for it, and the
-    model id the daemon is given."""
+    the daemon reaches it through, the daemon's environment for it, the
+    model id the daemon is given, and on the broker its headroom guard
+    (b5/broker.py), its relay in it, the preflight passed: None otherwise.
+    The credential is taken out of this process's environment as it is
+    read, so nothing the harness starts (git, the plugin's setup and build,
+    the desk, `cards-eval`) inherits it (module docs, "The broker's
+    credential")."""
     if a.provider == "anthropic" and getattr(a, "auth", "key") == "broker":
-        broker = {k: (os.environ.get(k) or "").strip() for k in BROKER_ENV}
-        if not all(broker.values()):
+        cred = {k: (os.environ.pop(k, None) or "").strip() for k in BROKER_ENV}
+        if not all(cred.values()):
             raise SystemExit(f"--auth broker takes {' and '.join(BROKER_ENV)} in the environment")
-        # The pilot holds no credential: it makes no call. A real run's own calls take the broker's tokens.
-        own = None if getattr(a, "pilot", False) else providers.Broker(broker["SYNAPS_AUTH_ENDPOINT"], broker["SYNAPS_MACHINE_TOKEN"],
-                                                                       a.broker_account)
-        prov = providers.Anthropic(a.model, None, on_usage=budget.paid("probe"), broker=own)
+        relay = broker.Relay(cred["SYNAPS_AUTH_ENDPOINT"], cred["SYNAPS_MACHINE_TOKEN"], a.broker_account)
+        guard = broker.Guard(relay, a.model, work)
+        try:
+            guard.check("before the run")
+        except broker.NoHeadroom as e:
+            guard.close()
+            raise SystemExit(f"nothing ran, nothing was spent: {e}") from None
+        # The pilot holds no credential: it makes no call. A real run's own calls take the broker's tokens, through the relay.
+        own = None if getattr(a, "pilot", False) else providers.Broker(relay.url, relay.token, a.broker_account)
+        prov = providers.Anthropic(a.model, None, base=providers.ANTHROPIC, on_usage=budget.paid("probe"), broker=own)
         tap = providers.Tap(providers.ANTHROPIC)
-        return prov, tap, {**broker, "SYNAPS_ACCOUNT_ANTHROPIC": a.broker_account, "SYNAPS_ANTHROPIC_BASE_URL": tap.url}, a.model
+        return prov, tap, {"SYNAPS_AUTH_ENDPOINT": relay.url, "SYNAPS_MACHINE_TOKEN": relay.token,
+                           "SYNAPS_ACCOUNT_ANTHROPIC": a.broker_account, "SYNAPS_ANTHROPIC_BASE_URL": tap.url}, a.model, guard
     if a.provider == "anthropic":
-        key = os.environ.get("ANTHROPIC_API_KEY")
+        key = os.environ.pop("ANTHROPIC_API_KEY", None)
         if not key:
             raise SystemExit("ANTHROPIC_API_KEY isn't set")
         prov = providers.Anthropic(a.model, key, on_usage=budget.paid("probe"))
         tap = providers.Tap(providers.ANTHROPIC)
-        return prov, tap, {"ANTHROPIC_API_KEY": key, "SYNAPS_ANTHROPIC_BASE_URL": tap.url}, a.model
+        return prov, tap, {"ANTHROPIC_API_KEY": key, "SYNAPS_ANTHROPIC_BASE_URL": tap.url}, a.model, None
     if not a.base_url:
         raise SystemExit("openai_compatible takes --base-url")
     prov = providers.OpenAICompatible(a.model, a.base_url, os.environ.get("OPENAI_API_KEY"), on_usage=budget.paid("probe"))
     tap = providers.Tap(a.base_url)
-    return prov, tap, {"LOCAL_ENDPOINT": tap.url}, f"local/{a.model}"
+    return prov, tap, {"LOCAL_ENDPOINT": tap.url}, f"local/{a.model}", None
+
+
+def close(tap, guard):
+    tap.close()
+    if guard is not None:
+        guard.close()
+
+
+def stop_reason(e):
+    """A run's `stopped`, from what stopped it."""
+    return f"no headroom: {e}" if isinstance(e, broker.NoHeadroom) else f"over budget: {e}"
+
+
+def boundary_record(guard):
+    """A broker run's nonsecret record of its guard and relay (b5/broker.py):
+    the first and last headroom reading, how many were read, and the relay's
+    requests by route and status."""
+    if guard is None:
+        return {}
+    by = {}
+    for r in guard.relay.log:
+        k = f"{r['method']} {r['route']} {r['status']}"
+        by[k] = by.get(k, 0) + 1
+    return {"headroom": {"reads": len(guard.reads), "first": guard.reads[0] if guard.reads else None,
+                         "last": guard.reads[-1] if guard.reads else None},
+            "relay": dict(sorted(by.items()))}
 
 
 def pilot(a, tasks, frozen):
@@ -331,23 +401,25 @@ def pilot(a, tasks, frozen):
     work = Path(a.work or tempfile.mkdtemp(prefix="b5-pilot-")).resolve()
     work.mkdir(parents=True, exist_ok=True)
     budget = spend.Budget(a.budget_usd, a.model, ledger=work / "paid.jsonl")
+    prov, tap, env, model_id, guard = upstream(a, budget, work)  # on the broker, the preflight first (b5/broker.py)
     the_desk = desk.StandIn()  # blocks off: nothing rides, the text goes as typed
     the_desk.hello()
-    prov, tap, env, model_id = upstream(a, budget)
     iso = daemon.Isolated(a.synaps, work, env=env)
     started, records, stopped, st = time.time(), [], None, stamp("pilot")
     try:
         iso.install()
         iso.start()
         tap.take()
-        run_all(a, tasks, iso, model_id, the_desk, work, records, tap=tap, budget=budget, order=harness.pilot_plan(tasks), stamp=st)
-    except spend.OverBudget as e:
-        stopped = f"over budget: {e}"
+        run_all(a, tasks, iso, model_id, the_desk, work, records, tap=tap, budget=budget, order=harness.pilot_plan(tasks), stamp=st,
+                guard=guard)
+    except (spend.OverBudget, broker.NoHeadroom) as e:
+        stopped = stop_reason(e)
         print(f"stopped: {e}", file=sys.stderr)
     finally:
         rec = iso.stop()
-        tap.close()
+        close(tap, guard)
     rec["spent_usd"], rec["stopped"] = round(budget.spent, 4), stopped
+    rec.update(boundary_record(guard))
     meta = {"mode": st["mode"], "experiment": st["experiment"], "model": a.model, "head": rec.get("head"), "head_dirty": rec.get("head_dirty"), "taskset": frozen,
             "synaps": rec.get("synaps_version"), "synaps_sha256": rec.get("synaps_sha256"), "daemon": rec,
             "config": config(a, prov, the_desk, endpoint=prov.has_endpoint), "secs": round(time.time() - started, 1),
@@ -375,6 +447,7 @@ def config(a, prov, the_desk, endpoint):
         out["auth"] = dict(AUTH_RECORD["broker_real" if auth == "broker" and not getattr(a, "pilot", False) else auth])
         if auth == "broker":
             out["auth"]["account"] = a.broker_account
+            out["auth"]["boundary"] = BOUNDARY_RECORD
     if getattr(a, "pilot", False):
         out["pilot"] = "the coding tasks, blocks off, once: no counter"
     elif not endpoint and not a.dry_run:
@@ -421,6 +494,15 @@ AUTH_RECORD = {
 }
 
 
+# A broker run's credential boundary and headroom guard (b5/broker.py), as the record says them: nonsecret.
+BOUNDARY_RECORD = {
+    "credential": "the machine token stays in the harness's relay; the daemon and the harness's own calls get the relay and a "
+                  "token minted for the run, and every session's tools get the daemon's own variables, none of the provider's",
+    "headroom": {"refuse_at_percent": broker.REFUSE_AT, "max_age_s": broker.MAX_AGE_MS // 1000, "skew_s": broker.SKEW_MS // 1000,
+                 "read": "before the run, before a real run's calibration, and before every run of the plan"},
+}
+
+
 def stamp(mode):
     """What every record of an invocation carries (module docs, "Every
     record says what made it"): its mode, and an experiment id of its own."""
@@ -430,11 +512,13 @@ def stamp(mode):
 
 
 def run_all(a, tasks, iso, model_id, the_desk, work, records, *, stamp, model=None, tap=None, budget=None, dry=False,
-            count_request=None, order=None):
+            count_request=None, order=None, guard=None):
     """Every run of the plan (or of `order`, the pilot's), each record
     stamped (`stamp`, module docs) and appended to `records` and to
     `records.jsonl` as it finishes, a run the budget stopped included (it
-    raises on, its record kept): the definition control's count."""
+    raises on, its record kept): the definition control's count. With a
+    `guard` (b5/broker.py), the account's headroom is read before every
+    run: none raises `NoHeadroom` before the run starts."""
     if order is None:
         order, _ = harness.plan(tasks, a.repeats)
     if tap is not None:
@@ -463,6 +547,8 @@ def run_all(a, tasks, iso, model_id, the_desk, work, records, *, stamp, model=No
             if budget and not budget.room_for_another():
                 raise spend.OverBudget(f"no room for run {n} of {len(order)}: spent {budget.spent:.2f} of {budget.usd:.2f} USD, "
                                        f"the largest run {budget.largest:.2f}")
+            if guard is not None:
+                guard.check(f"before run {n} of {len(order)}")
             try:
                 rec = runner.run(n, r, task, arm)
             except spend.OverBudget as e:

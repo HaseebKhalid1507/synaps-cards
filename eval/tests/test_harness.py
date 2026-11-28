@@ -18,6 +18,7 @@ from pathlib import Path
 import run
 from b5 import calibrate, count, daemon, desk, estimate, harness, providers, report, spend, taskset, turns
 from b5.calibrate import compact
+import fakes
 from wire import BLOCK, PUT, Wire
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -1710,7 +1711,7 @@ class Pilot(unittest.TestCase):
         prov = type("Prov", (), {"has_endpoint": True, "base": "http://x", "model": "claude-haiku-4-5"})()
         tap = type("Tap", (), {"take": lambda self: [], "close": lambda self: None})()
         saved = (run.upstream, run.daemon.Isolated, harness.QUEUED_GRACE, harness.helper)
-        run.upstream, run.daemon.Isolated = (lambda a, budget: (prov, tap, {}, a.model)), (lambda *a, **k: Iso([1000]))
+        run.upstream, run.daemon.Isolated = (lambda a, budget, work=None: (prov, tap, {}, a.model, None)), (lambda *a, **k: Iso([1000]))
         harness.QUEUED_GRACE, harness.helper = 0, lambda *a: {"lines": []}
         try:
             with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
@@ -1726,6 +1727,53 @@ class Pilot(unittest.TestCase):
         self.assertEqual((meta["mode"], meta["experiment"]), ("pilot", written[0]["experiment"]))
         why = report.build(written, qualifying(), 900, [], frozen_meta(experiment=meta["experiment"]))["not_eligible_because"]
         self.assertIn("records not from a real run, never data: 1 pilot", why)
+
+    def test_a_pilot_that_loses_headroom_stops_before_its_next_run(self):
+        # Review #14 round 6, R6-2: the pinned account's headroom is read
+        # before every run (run.py's `run_all`, b5/broker.py), and a run on an
+        # account with none stops there, as the budget stops one: its records
+        # kept, the stop in its meta, nothing more spent.
+        tasks = [t for t in TASKS if t["category"] == "coding" and len(t["turns"]) == 1 and set(t["turns"][0]) <= {"say", "say_off"}][:2]
+        reads = []
+
+        def usage():
+            reads.append(1)
+            return 200, fakes.snapshot(windows=[fakes.window(percent=40.0 if len(reads) < 3 else 91.0)])
+
+        class Iso(_Iso):
+            def install(self):
+                pass
+
+            def start(self):
+                pass
+
+            def stop(self):
+                return {"head": "abc1234", "daemon_exit": 0, "runtime_dir_left": False}
+
+        fb = fakes.FakeBroker(usage=usage)
+        self.addCleanup(fb.close)
+        saved = (run.daemon.Isolated, harness.QUEUED_GRACE, harness.helper)
+        run.daemon.Isolated = lambda *a, **k: Iso([1000, 1000])
+        harness.QUEUED_GRACE, harness.helper = 0, lambda *a: {"lines": []}
+        try:
+            with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                    unittest.mock.patch.dict(run.os.environ, fb.env()):
+                a = argparse.Namespace(repeats=3, tasks=None, desk=None, d8_stand_in=False, model="claude-haiku-4-5", budget_usd=1.0,
+                                       approved="pilot:claude-haiku-4-5@1", work=tmp, synaps="/x", provider="anthropic", pilot=True,
+                                       dry_run=False, base_url=None, auth="broker", broker_account="inference2")
+                run.pilot(a, tasks, "f" * 64)
+                written = [json.loads(x) for x in Path(tmp, "records.jsonl").read_text().splitlines()]
+                meta = json.loads(Path(tmp, "pilot.json").read_text())["meta"]
+                lines = [json.loads(x) for x in Path(tmp, "headroom.jsonl").read_text().splitlines()]
+        finally:
+            run.daemon.Isolated, harness.QUEUED_GRACE, harness.helper = saved
+        self.assertEqual([r["task"] for r in written], [tasks[0]["id"]])
+        self.assertRegex(meta["stopped"], r"^no headroom: account inference2 before run 1 of 2: window seven_day: 91% used")
+        self.assertEqual([(x["when"], x["headroom"]) for x in lines],
+                         [("before the run", True), ("before run 0 of 2", True), ("before run 1 of 2", False)])
+        self.assertEqual(meta["daemon"]["headroom"]["reads"], 3)
+        self.assertEqual(fb.routes(), ["/usage/snapshot"] * 3)
+        self.assertNotIn(fakes.MACHINE, json.dumps(meta) + json.dumps(lines))
 
     def test_its_estimate_and_budget(self):
         t = estimate.table(TASKS)
@@ -1770,35 +1818,46 @@ class Pilot(unittest.TestCase):
                              spend.Budget(8, "claude-sonnet-5-5"))
         self.assertEqual(str(e.exception), "--auth broker takes SYNAPS_AUTH_ENDPOINT and SYNAPS_MACHINE_TOKEN in the environment")
 
-    def test_broker_auth_gives_the_daemon_the_broker_and_no_key(self):
+    def test_broker_auth_gives_the_daemon_the_relay_and_no_key(self):
+        # Review #14 round 6, R6-1: the daemon gets the run's relay and the
+        # run's token (b5/broker.py), never the machine token, and no key;
+        # the harness's own environment keeps neither, once read.
         a = argparse.Namespace(provider="anthropic", auth="broker", broker_account="inference2", model="claude-sonnet-5-5", pilot=True,
                                dry_run=False, desk=None, repeats=3)
-        with unittest.mock.patch.dict(run.os.environ, {**self.BROKER, "ANTHROPIC_API_KEY": "sk-ant-api03-not-the-daemons"}):
-            prov, tap, env, model_id = run.upstream(a, spend.Budget(8, "claude-sonnet-5-5"))
-        try:
-            self.assertEqual(env, {**self.BROKER, "SYNAPS_ACCOUNT_ANTHROPIC": "inference2", "SYNAPS_ANTHROPIC_BASE_URL": tap.url})
-            self.assertEqual((model_id, tap.upstream, prov.has_endpoint), ("claude-sonnet-5-5", providers.ANTHROPIC, True))
-            with tempfile.TemporaryDirectory() as tmp:
-                iso = daemon.Isolated("/bin/true", tmp, env=env)
-                iso.run_dir = Path(tmp)
-                with unittest.mock.patch.dict(run.os.environ, {"ANTHROPIC_API_KEY": "sk-ant-api03-not-the-daemons"}):
-                    e = iso.env()
-            self.assertEqual({k: e.get(k) for k in (*self.BROKER, "SYNAPS_ACCOUNT_ANTHROPIC", "SYNAPS_ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY")},
-                             {**self.BROKER, "SYNAPS_ACCOUNT_ANTHROPIC": "inference2", "SYNAPS_ANTHROPIC_BASE_URL": tap.url,
-                              "ANTHROPIC_API_KEY": None})
-            # The harness holds no credential, so it makes no provider call.
-            body = {"messages": [{"role": "user", "content": "x"}], "tools": [], "tool_choice": {"type": "tool", "name": "block"}}
-            for call in (prov.count, prov.force):
-                with self.assertRaisesRegex(RuntimeError, "no provider call of its own"):
-                    call(body)
-            the_desk = desk.StandIn()
-            the_desk.hello()
-            cfg = run.config(a, prov, the_desk, endpoint=prov.has_endpoint)
-        finally:
-            tap.close()
-        self.assertEqual(cfg["auth"], {**run.AUTH_RECORD["broker"], "account": "inference2"})
+        fb = fakes.FakeBroker()
+        self.addCleanup(fb.close)
+        with unittest.mock.patch.dict(run.os.environ, {**fb.env(), "ANTHROPIC_API_KEY": "sk-ant-api03-not-the-daemons"}):
+            prov, tap, env, model_id, guard = run.upstream(a, spend.Budget(8, "claude-sonnet-5-5"))
+            left = {k: run.os.environ.get(k) for k in run.BROKER_ENV}
+        self.addCleanup(run.close, tap, guard)
+        relay = guard.relay
+        self.assertEqual(env, {"SYNAPS_AUTH_ENDPOINT": relay.url, "SYNAPS_MACHINE_TOKEN": relay.token,
+                               "SYNAPS_ACCOUNT_ANTHROPIC": "inference2", "SYNAPS_ANTHROPIC_BASE_URL": tap.url})
+        self.assertNotEqual(relay.url, fb.url)
+        self.assertNotIn(fakes.MACHINE, json.dumps(env))
+        self.assertEqual(left, {k: None for k in run.BROKER_ENV})
+        self.assertEqual((model_id, tap.upstream, prov.has_endpoint), ("claude-sonnet-5-5", providers.ANTHROPIC, True))
+        with tempfile.TemporaryDirectory() as tmp:
+            iso = daemon.Isolated("/bin/true", tmp, env=env)
+            iso.run_dir = Path(tmp)
+            with unittest.mock.patch.dict(run.os.environ, {"ANTHROPIC_API_KEY": "sk-ant-api03-not-the-daemons"}):
+                e = iso.env()
+        self.assertEqual({k: e.get(k) for k in (*run.BROKER_ENV, "SYNAPS_ACCOUNT_ANTHROPIC", "SYNAPS_ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY")},
+                         {"SYNAPS_AUTH_ENDPOINT": relay.url, "SYNAPS_MACHINE_TOKEN": relay.token, "SYNAPS_ACCOUNT_ANTHROPIC": "inference2",
+                          "SYNAPS_ANTHROPIC_BASE_URL": tap.url, "ANTHROPIC_API_KEY": None})
+        # The harness holds no credential, so it makes no provider call.
+        body = {"messages": [{"role": "user", "content": "x"}], "tools": [], "tool_choice": {"type": "tool", "name": "block"}}
+        for call in (prov.count, prov.force):
+            with self.assertRaisesRegex(RuntimeError, "no provider call of its own"):
+                call(body)
+        the_desk = desk.StandIn()
+        the_desk.hello()
+        cfg = run.config(a, prov, the_desk, endpoint=prov.has_endpoint)
+        self.assertEqual(cfg["auth"], {**run.AUTH_RECORD["broker"], "account": "inference2", "boundary": run.BOUNDARY_RECORD})
+        self.assertEqual(cfg["auth"]["boundary"]["headroom"]["refuse_at_percent"], 90.0)
         self.assertIn("Claude Code's transport identity", cfg["auth"]["deviation"])
-        self.assertNotIn(self.BROKER["SYNAPS_MACHINE_TOKEN"], json.dumps(cfg))
+        self.assertNotIn(fakes.MACHINE, json.dumps(cfg))
+        self.assertNotIn(relay.token, json.dumps(cfg))
         self.assertEqual(run.config(argparse.Namespace(**{**vars(a), "auth": "key"}), prov, the_desk, endpoint=True)["auth"],
                          {"credential": "the provider's key", "deviation": None})
 
@@ -2033,28 +2092,37 @@ class OnBroker(unittest.TestCase):
         def reached(cmd):
             raise RuntimeError(f"reached the desk: {cmd}")
 
+        fb = fakes.FakeBroker()
+        self.addCleanup(fb.close)
         with self.assertRaisesRegex(RuntimeError, "reached the desk: /x"):
-            with contextlib.redirect_stderr(io.StringIO()), unittest.mock.patch.dict(run.os.environ, Pilot.BROKER), \
+            with contextlib.redirect_stderr(io.StringIO()), unittest.mock.patch.dict(run.os.environ, fb.env()), \
                     unittest.mock.patch.object(run.desk, "Process", reached), tempfile.TemporaryDirectory() as tmp:
                 run.main(real + ["--allow-real-run-on-broker", "--work", tmp])
 
     def test_a_real_run_on_the_broker_gives_its_own_calls_the_broker_and_says_so(self):
         a = argparse.Namespace(provider="anthropic", auth="broker", broker_account="inference2", model="claude-sonnet-5-5", pilot=False,
                                dry_run=False, desk=None, repeats=3, proxy="cl100k")
-        with unittest.mock.patch.dict(run.os.environ, Pilot.BROKER):
-            prov, tap, env, model_id = run.upstream(a, spend.Budget(70, "claude-sonnet-5-5"))
+        fb = fakes.FakeBroker()
+        self.addCleanup(fb.close)
+        with unittest.mock.patch.dict(run.os.environ, fb.env()):
+            prov, tap, env, model_id, guard = run.upstream(a, spend.Budget(70, "claude-sonnet-5-5"))
         try:
-            self.assertEqual(env, {**Pilot.BROKER, "SYNAPS_ACCOUNT_ANTHROPIC": "inference2", "SYNAPS_ANTHROPIC_BASE_URL": tap.url})
+            relay = guard.relay
+            self.assertEqual(env, {"SYNAPS_AUTH_ENDPOINT": relay.url, "SYNAPS_MACHINE_TOKEN": relay.token,
+                                   "SYNAPS_ACCOUNT_ANTHROPIC": "inference2", "SYNAPS_ANTHROPIC_BASE_URL": tap.url})
             self.assertIsInstance(prov.broker, providers.Broker)
-            self.assertEqual((prov.broker.endpoint, prov.broker.account, prov.key), ("http://127.0.0.1:9", "inference2", None))
+            # Its own calls go through the relay too, on the run's token (b5/broker.py).
+            self.assertEqual((prov.broker.endpoint, prov.broker._machine, prov.broker.account, prov.key),
+                             (relay.url, relay.token, "inference2", None))
             the_desk = desk.StandIn()
             the_desk.hello()
             cfg = run.config(a, prov, the_desk, endpoint=prov.has_endpoint)
         finally:
-            tap.close()
-        self.assertEqual(cfg["auth"], {**run.AUTH_RECORD["broker_real"], "account": "inference2"})
+            run.close(tap, guard)
+        self.assertEqual(cfg["auth"], {**run.AUTH_RECORD["broker_real"], "account": "inference2", "boundary": run.BOUNDARY_RECORD})
         self.assertIn("the harness's own calls", cfg["auth"]["deviation"])
-        self.assertNotIn(Pilot.BROKER["SYNAPS_MACHINE_TOKEN"], json.dumps(cfg) + json.dumps(calibrate.config(prov, [])))
+        self.assertNotIn(fakes.MACHINE, json.dumps(cfg) + json.dumps(calibrate.config(prov, [])))
+        self.assertNotIn(relay.token, json.dumps(cfg) + json.dumps(calibrate.config(prov, [])))
         rep = report.build([], qualifying(), 900, [], frozen_meta(config=cfg))
         self.assertIn("**Disclosed deviation** (OAuth, vended by a Synaps auth broker, the harness's own calls too, account `inference2`): "
                       "infrastructure, not method", report.markdown(rep))

@@ -28,6 +28,22 @@ worker's (440-465), so no session is offered them. Every arm's config
 keeps the line. A config that has a `disabled_tools` already is refused,
 not merged. That they're not offered is checked on every request the
 provider gets (run.py's `run_all`), not taken from the config.
+
+**The tools' environment** (review #14 round 6, R6-1): every session's
+`hello` carries the environment its tools spawn with (`tool_env`), never
+`null`. With none, the engine's tools inherit the daemon's own
+(SynapsCLI `0a71ea0d`: `daemon/conn.rs` 463-465 takes the hello's,
+`session/actor.rs` 790-810 hands it to the runtime, `runtime/mod.rs`
+1634-1638 reads `None` as the process's, and `tools/bash.rs` 527-529 and
+`process_scope.rs` 163-165 spawn with all of it), and the daemon's holds
+the provider's credential: the key, or the broker's address and the
+run's token. Given one, a shell starts from it alone (`bash.rs` 560:
+`env_clear`, then the snapshot), as the PTY shell and the Unix tools do
+(`shell/pty.rs` 196-199, `unix_programs.rs` 33-34). It is the daemon's
+own variables, by name (`TOOL_ENV`: the throwaway home, `PATH`, the
+runtime directory, ...), none of `env`'s: the provider's address and
+credential stay the daemon's. The session's journal keeps it (`actor.rs`
+805-808), so it holds nothing secret.
 """
 
 import hashlib
@@ -44,6 +60,10 @@ import uuid
 from pathlib import Path
 
 from .turns import DELEGATION_TOOLS
+
+# The tools' environment (module docs): the daemon's own variables, by name.
+TOOL_ENV = ("HOME", "PATH", "USER", "LANG", "TERM", "SYNAPS_BASE_DIR", "SYNAPS_RUNTIME_DIR", "SYNAPS_DAEMON_AUTOSPAWN", "RUST_LOG",
+            "PYTHONDONTWRITEBYTECODE")
 
 ROOT = Path(__file__).resolve().parents[2]
 PROTOCOL = 3  # the daemon's session wire (SynapsCLI `session/wire.rs`, PROTOCOL_VERSION)
@@ -97,13 +117,25 @@ class Isolated:
         self.daemon, self.sock, self.sessions = None, None, []
         self.record = {"synaps": self.synaps}
 
-    def install(self):
+    def install(self, extension=True):
+        """The home, its runtime directory and its config; with `extension`
+        (every run's), the plugin and `cards-eval` too."""
         for d in (self.base, self.cwd):
             d.mkdir(parents=True, exist_ok=True)
         self.run_dir = Path(tempfile.mkdtemp(prefix="b5-", dir="/tmp"))  # the socket path must stay short
         ident = binary(self.synaps)
         self.record["synaps_version"], self.record["synaps_sha256"] = ident["version"], ident["sha256"]
         self.version = self.record["synaps_version"].split()[-1] if self.record["synaps_version"] else "?"
+        if extension:
+            self._plugin()
+        self.config = self.base / "config"
+        self.config_was = self.config.read_text() if self.config.exists() else ""
+        self.config_base = single_agent(self.config_was)  # every arm's (module docs, "Single-agent")
+        self.config.write_text(self.config_base)
+        self.record["disabled_tools"] = list(DELEGATION_TOOLS)
+        return self
+
+    def _plugin(self):
         plugin = self.base / "plugins" / "cards"
         head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
         if not plugin.exists():
@@ -120,21 +152,26 @@ class Isolated:
         if build.returncode != 0:
             raise RuntimeError(f"building cards-eval failed: {build.stderr[-1500:]}")
         self.cards_eval = str(plugin / "target" / "release" / "cards-eval")
-        self.config = self.base / "config"
-        self.config_was = self.config.read_text() if self.config.exists() else ""
-        self.config_base = single_agent(self.config_was)  # every arm's (module docs, "Single-agent")
-        self.config.write_text(self.config_base)
-        self.record["disabled_tools"] = list(DELEGATION_TOOLS)
-        return self
 
-    def env(self):
+    def own_env(self):
+        """The daemon's own variables (module docs), without the provider's."""
         return {"HOME": str(self.home), "PATH": os.environ["PATH"], "USER": os.environ.get("USER", "b5"), "LANG": "C.UTF-8",
                 "TERM": "dumb", "SYNAPS_BASE_DIR": str(self.base), "SYNAPS_RUNTIME_DIR": str(self.run_dir),
                 "SYNAPS_DAEMON_AUTOSPAWN": "0", "RUST_LOG": "warn",
                 # The agent's Python writes no bytecode: a stale .pyc (trusted by
                 # its source's whole-second mtime and size) would make a fast
                 # same-length edit invisible to the next test run, by chance.
-                "PYTHONDONTWRITEBYTECODE": "1", **self.extra}
+                "PYTHONDONTWRITEBYTECODE": "1"}
+
+    def env(self):
+        return {**self.own_env(), **self.extra}
+
+    def tool_env(self):
+        """What every session's tools spawn with (module docs, "The tools'
+        environment"): `TOOL_ENV` of the daemon's own variables, as the
+        hello's `[name, value]` pairs."""
+        own = self.own_env()
+        return [[k, own[k]] for k in TOOL_ENV if k in own]
 
     def start(self):
         self.dlog = open(self.work / "daemon.log", "w")
@@ -170,7 +207,7 @@ class Isolated:
     def session(self, cwd, model, name):
         if self.daemon.poll() is not None:
             raise RuntimeError("the daemon started here has exited")
-        s = Session(self.sock, cwd, name, self.version, self.daemon.pid, model)
+        s = Session(self.sock, cwd, name, self.version, self.daemon.pid, model, self.tool_env())
         self.sessions.append(s)
         return s
 
@@ -204,12 +241,15 @@ class Session:
 
     on_usage = None
 
-    def __init__(self, sock, cwd, name, version, pid, model):
+    def __init__(self, sock, cwd, name, version, pid, model, env):
+        if not env:
+            raise ValueError("a session's tools take an environment (Isolated.tool_env), never null: "
+                             "with none they inherit the daemon's, its provider's credential too")
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.connect(str(sock))
         self.q = lines_of(self.sock.makefile("r", encoding="utf-8"))
         self.frames, self.events, self.prompts, self.qid, self.t0 = [], [], [], 0, time.monotonic()
-        self.send({"type": "hello", "protocol_version": PROTOCOL, "cwd": str(cwd), "client_version": version, "env": None,
+        self.send({"type": "hello", "protocol_version": PROTOCOL, "cwd": str(cwd), "client_version": version, "env": env,
                    "client": {"kind": "attach", "terminal": None, "instance": str(uuid.uuid4()), "name": name}})
         self.welcome = self.next(30)
         if self.welcome.get("type") != "welcome" or self.welcome.get("pid") != pid:
