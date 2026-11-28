@@ -42,6 +42,12 @@ synaps daemon reload-extension cards
 The model then sees `cards_block` beside `cards_ui`. Blocks draw in synaps-desk; the TUI shows each call as a JSON
 panel, so keep it off in a TUI-only setup. Off, `block` isn't declared at all and its description costs nothing.
 
+**The top strip (`blocks/2`).** With blocks on, `extension.cards.blocks_catalog = 2` (or
+`SYNAPS_EXTENSION_CARDS_BLOCKS_CATALOG=2`) also offers `at:"top"`: one note or status pinned over the transcript
+(`docs/blocks.md` §6.4). The description gains one line, and a call that pins something returns `blocks/2`. A desk
+that doesn't draw the strip reads those calls as plain rows, so set it only where every desk attached does. At `1`,
+the default, nothing the model sees changes.
+
 ## Building
 
 ```
