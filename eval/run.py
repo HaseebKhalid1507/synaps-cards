@@ -76,7 +76,12 @@ transport identity, then Synaps's identity and its assistant guidance
 (`runtime/helpers.rs` 561-589), the same in every run, so the record says
 so (`config.auth`, and `pilot.md`). Broker auth is the pilot's only: it
 makes no provider call of its own, and a real run's (the counter, the
-calibration, the output control) take a key.
+calibration, the output control) take a key. **The account is pinned**
+(`--broker-account LABEL`, required): the broker may hold several logins
+of the provider, and the daemon is given `SYNAPS_ACCOUNT_ANTHROPIC`, so
+every token it fetches is that account's (SynapsCLI `0a71ea0d`,
+`core/auth/account.rs` 366-386: the variable comes before the config).
+`auto` isn't a pin, so it's refused. The record names the label.
 
 **Every record says what made it** (`stamp`; review #14 round 3, R3-2):
 `records.jsonl`'s every line, a run the budget stopped included, carries
@@ -137,6 +142,7 @@ def main(argv=None):
     ap.add_argument("--auth", choices=AUTHS, default="key",
                     help="anthropic: the daemon's credential, the provider's key (ANTHROPIC_API_KEY) or a Synaps auth broker's "
                          "OAuth (SYNAPS_AUTH_ENDPOINT, SYNAPS_MACHINE_TOKEN): the pilot's only (module docs)")
+    ap.add_argument("--broker-account", help="with --auth broker: the broker's account to pin the run to, by label")
     ap.add_argument("--approved", help="MODEL@USD: the approval of this model and budget, written out")
     ap.add_argument("--desk", help="synaps-desk's b5-desk/1 adapter command")
     ap.add_argument("--json", action="store_true")
@@ -153,6 +159,9 @@ def main(argv=None):
     if a.auth == "broker" and not (a.pilot and a.provider == "anthropic"):
         ap.error("--auth broker is the depth pilot's, on anthropic: a real run's own provider calls (the counter, "
                  "the calibration, the output control) take the provider's key")
+    a.broker_account = (a.broker_account or "").strip() or None
+    if (a.auth == "broker") != bool(a.broker_account) or a.broker_account == "auto":
+        ap.error("--auth broker takes --broker-account LABEL, an account of the broker's (not auto), and nothing else does")
     if not a.synaps:
         ap.error("--synaps is required for a run")
     tasks = taskset.load()
@@ -280,7 +289,7 @@ def upstream(a, budget):
             raise SystemExit(f"--auth broker takes {' and '.join(BROKER_ENV)} in the environment")
         prov = providers.Anthropic(a.model, None, on_usage=budget.paid("probe"))  # no key: it makes no call
         tap = providers.Tap(providers.ANTHROPIC)
-        return prov, tap, {**broker, "SYNAPS_ANTHROPIC_BASE_URL": tap.url}, a.model
+        return prov, tap, {**broker, "SYNAPS_ACCOUNT_ANTHROPIC": a.broker_account, "SYNAPS_ANTHROPIC_BASE_URL": tap.url}, a.model
     if a.provider == "anthropic":
         key = os.environ.get("ANTHROPIC_API_KEY")
         if not key:
@@ -348,7 +357,9 @@ def config(a, prov, the_desk, endpoint):
         path = shutil.which(exe) or exe
         out["desk"]["executable"] = daemon.binary_digest(path) if os.path.isfile(path) else {"path": exe}
     if getattr(a, "provider", None) == "anthropic":
-        out["auth"] = AUTH_RECORD[getattr(a, "auth", "key")]
+        out["auth"] = dict(AUTH_RECORD[getattr(a, "auth", "key")])
+        if getattr(a, "auth", "key") == "broker":
+            out["auth"]["account"] = a.broker_account
     if getattr(a, "pilot", False):
         out["pilot"] = "the coding tasks, blocks off, once: no counter"
     elif not endpoint and not a.dry_run:

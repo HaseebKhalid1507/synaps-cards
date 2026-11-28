@@ -1749,33 +1749,43 @@ class Pilot(unittest.TestCase):
         # A real run's own provider calls (the counter, the calibration, the
         # output control) take a key; only the pilot makes none.
         real = ["--provider", "anthropic", "--synaps", "/x", "--model", "claude-sonnet-5-5", "--budget-usd", "8",
-                "--approved", "claude-sonnet-5-5@8", "--desk", "/x", "--auth", "broker"]
-        for argv in (real, ["--dry-run", "--synaps", "/x", "--auth", "broker"],
-                     ["--pilot", "--provider", "openai_compatible", "--base-url", "http://x"] + self.ARGV[3:] + ["--auth", "broker"]):
+                "--approved", "claude-sonnet-5-5@8", "--desk", "/x", "--auth", "broker", "--broker-account", "inference2"]
+        for argv in (real, ["--dry-run", "--synaps", "/x", "--auth", "broker", "--broker-account", "inference2"],
+                     ["--pilot", "--provider", "openai_compatible", "--base-url", "http://x"] + self.ARGV[3:]
+                     + ["--auth", "broker", "--broker-account", "inference2"]):
             code, err = self.errors(argv)
             self.assertEqual(code, 2, argv)
             self.assertIn("--auth broker is the depth pilot's, on anthropic", err)
         self.assertIn("invalid choice", self.errors(self.ARGV + ["--auth", "oauth"])[1])
+        # The account is pinned, by a label, and only broker auth has one.
+        for extra in (["--auth", "broker"], ["--auth", "broker", "--broker-account", "auto"], ["--auth", "broker", "--broker-account", " "],
+                      ["--broker-account", "inference2"]):
+            code, err = self.errors(self.ARGV + extra)
+            self.assertEqual(code, 2, extra)
+            self.assertIn("--auth broker takes --broker-account LABEL", err)
         with unittest.mock.patch.dict(run.os.environ, {"SYNAPS_AUTH_ENDPOINT": "http://x"}), \
                 unittest.mock.patch.dict(run.os.environ, {"SYNAPS_MACHINE_TOKEN": " "}):
             with self.assertRaises(SystemExit) as e:
-                run.upstream(argparse.Namespace(provider="anthropic", auth="broker", model="claude-sonnet-5-5"), spend.Budget(8, "claude-sonnet-5-5"))
+                run.upstream(argparse.Namespace(provider="anthropic", auth="broker", broker_account="inference2", model="claude-sonnet-5-5"),
+                             spend.Budget(8, "claude-sonnet-5-5"))
         self.assertEqual(str(e.exception), "--auth broker takes SYNAPS_AUTH_ENDPOINT and SYNAPS_MACHINE_TOKEN in the environment")
 
     def test_broker_auth_gives_the_daemon_the_broker_and_no_key(self):
-        a = argparse.Namespace(provider="anthropic", auth="broker", model="claude-sonnet-5-5", pilot=True, dry_run=False, desk=None, repeats=3)
+        a = argparse.Namespace(provider="anthropic", auth="broker", broker_account="inference2", model="claude-sonnet-5-5", pilot=True,
+                               dry_run=False, desk=None, repeats=3)
         with unittest.mock.patch.dict(run.os.environ, {**self.BROKER, "ANTHROPIC_API_KEY": "sk-ant-api03-not-the-daemons"}):
             prov, tap, env, model_id = run.upstream(a, spend.Budget(8, "claude-sonnet-5-5"))
         try:
-            self.assertEqual(env, {**self.BROKER, "SYNAPS_ANTHROPIC_BASE_URL": tap.url})
+            self.assertEqual(env, {**self.BROKER, "SYNAPS_ACCOUNT_ANTHROPIC": "inference2", "SYNAPS_ANTHROPIC_BASE_URL": tap.url})
             self.assertEqual((model_id, tap.upstream, prov.has_endpoint), ("claude-sonnet-5-5", providers.ANTHROPIC, True))
             with tempfile.TemporaryDirectory() as tmp:
                 iso = daemon.Isolated("/bin/true", tmp, env=env)
                 iso.run_dir = Path(tmp)
                 with unittest.mock.patch.dict(run.os.environ, {"ANTHROPIC_API_KEY": "sk-ant-api03-not-the-daemons"}):
                     e = iso.env()
-            self.assertEqual({k: e.get(k) for k in (*self.BROKER, "SYNAPS_ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY")},
-                             {**self.BROKER, "SYNAPS_ANTHROPIC_BASE_URL": tap.url, "ANTHROPIC_API_KEY": None})
+            self.assertEqual({k: e.get(k) for k in (*self.BROKER, "SYNAPS_ACCOUNT_ANTHROPIC", "SYNAPS_ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY")},
+                             {**self.BROKER, "SYNAPS_ACCOUNT_ANTHROPIC": "inference2", "SYNAPS_ANTHROPIC_BASE_URL": tap.url,
+                              "ANTHROPIC_API_KEY": None})
             # The harness holds no credential, so it makes no provider call.
             body = {"messages": [{"role": "user", "content": "x"}], "tools": [], "tool_choice": {"type": "tool", "name": "block"}}
             for call in (prov.count, prov.force):
@@ -1786,7 +1796,7 @@ class Pilot(unittest.TestCase):
             cfg = run.config(a, prov, the_desk, endpoint=prov.has_endpoint)
         finally:
             tap.close()
-        self.assertEqual(cfg["auth"], run.AUTH_RECORD["broker"])
+        self.assertEqual(cfg["auth"], {**run.AUTH_RECORD["broker"], "account": "inference2"})
         self.assertIn("Claude Code's transport identity", cfg["auth"]["deviation"])
         self.assertNotIn(self.BROKER["SYNAPS_MACHINE_TOKEN"], json.dumps(cfg))
         self.assertEqual(run.config(argparse.Namespace(**{**vars(a), "auth": "key"}), prov, the_desk, endpoint=True)["auth"],
