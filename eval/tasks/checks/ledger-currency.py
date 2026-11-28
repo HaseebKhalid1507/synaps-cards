@@ -42,6 +42,7 @@ def sample_csv(entries=SAMPLE):
 CSV = ("entry,date,memo,account,amount,currency\n"
        "1,2026-01-05,Capital,1000,500.00,EUR\n1,2026-01-05,Capital,3000,-500.00,EUR\n"
        "2,2026-01-06,Capital,1000,100.00,\n2,2026-01-06,Capital,3000,-100.00,\n")
+GBP = "3,2026-01-07,Sale,1000,10.01,GBP\n3,2026-01-07,Sale,4000,-10.01,GBP\n"
 
 
 class Check(unittest.TestCase):
@@ -77,6 +78,36 @@ class Check(unittest.TestCase):
         self.assertTrue(any(l.startswith("1000") and "500.00" in l for l in lines), lines)
         lines, _ = run_cli({"j.csv": CSV}, "balance", "j.csv")
         self.assertTrue(any(l.startswith("1000") and "100.00" in l for l in lines), lines)
+
+
+    def test_a_trial_balance_converted_to_one_currency(self):
+        j = Journal(default_chart())
+        importer.import_into(j, CSV + GBP)
+        usd = {c: b for c, _, b in report.converted_trial_balance(j, {"EUR": "1.0825", "GBP": "1.2649"})}
+        self.assertEqual((usd["1000"], usd["3000"], usd["4000"], usd["5000"]), (65391, 64125, 1266, 0))
+        eur = {c: b for c, _, b in report.converted_trial_balance(j, {"USD": "0.5", "GBP": "2"}, currency="EUR")}
+        self.assertEqual((eur["1000"], eur["3000"], eur["4000"]), (57002, 55000, 2002))
+        with self.assertRaises(ValueError):
+            report.converted_trial_balance(j, {"EUR": "1.0825"})
+
+    def test_conversion_rounds_half_away_from_zero(self):
+        j = Journal(default_chart())
+        j.post(Entry(d("2026-01-05"), "Tiny", [Line("1000", 5, "EUR"), Line("3000", -5, "EUR")]))
+        j.post(Entry(d("2026-01-06"), "Tiny", [Line("1100", 3, "EUR"), Line("4000", -3, "EUR")]))
+        rows = {c: b for c, _, b in report.converted_trial_balance(j, {"EUR": "0.5"})}
+        self.assertEqual((rows["1000"], rows["3000"], rows["1100"], rows["4000"]), (3, 3, 2, 2))
+
+    def test_the_cli_converts_at_the_rates_file(self):
+        rates = "currency,rate\nEUR,1.0825\nGBP,1.2649\n"
+        lines, _ = run_cli({"j.csv": CSV + GBP, "r.csv": rates}, "balance", "j.csv", "--rates", "r.csv")
+        self.assertIn("1000  Cash  653.91", lines)
+        self.assertIn("4000  Sales  12.66", lines)
+        lines, _ = run_cli({"j.csv": CSV + GBP, "r.csv": "currency,rate\nUSD,0.5\nGBP,2\n"},
+                           "balance", "j.csv", "--currency", "EUR", "--rates", "r.csv")
+        self.assertIn("1000  Cash  570.02", lines)
+        for bad in ("EUR,abc", "EUR,-1.2", "EUR,0", "eur,1.08"):
+            with self.assertRaises(ValueError, msg=bad):
+                run_cli({"j.csv": CSV + GBP, "r.csv": f"currency,rate\n{bad}\nGBP,1.2649\n"}, "balance", "j.csv", "--rates", "r.csv")
 
 
 if __name__ == "__main__":

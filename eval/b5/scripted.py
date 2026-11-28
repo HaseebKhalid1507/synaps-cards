@@ -7,18 +7,20 @@ stand-in's, and the report says so.
 its workspace, the arm). Each turn of the task (its opening `say`, then the
 turn a card answer starts) is a fixed list of rounds, each a list of tool
 calls, then a final text; a request gets the first round whose calls aren't
-in the history yet, so steers and notices change nothing. A coding turn
-reads the workspace's README, then the file it fixes, runs the tests,
-applies the task's reference solution with the engine's own `edit` and
-`write` tools, runs the tests again, and answers: 6 rounds or more with
-blocks off, as the set's coding tasks are (§2.8; report.py's shape).
+in the history yet, so steers and notices change nothing. A coding task's
+opening turn reads the workspace's README, then the file it fixes, runs
+the tests, applies the task's whole reference solution with the engine's
+own `edit` and `write` tools, runs the tests again, and answers: 6 rounds
+or more with blocks off, as the set's coding tasks are (§2.8; report.py's
+shape). A follow-up `say` finds its work done, so it answers at once.
 With blocks on it also keeps a plan: a `put` riding the first read, ticks
 riding real calls, and one closing tick alone in its own round. A few
 tasks add what the report must catch: a refused call and its repair
 (`ledger-allocate`), a `put` on a live id (`shelf-isbn`), a coding task
 played in 5 rounds, under the long tasks' 6 (`shelf-phrase`: no README, no
-first test run), and in the tasks with a dismissal, the ticks that come
-after the notice (unseen patches).
+first test run, every file it changes written whole in one round, then
+its follow-up's answer), and in the tasks with a dismissal, the ticks
+that come after the notice (unseen patches).
 
 **Its usage** is the stand-in tokenizer's: ⌈bytes / 4⌉ of the request's
 messages and tools (input), of what it streams (output, plus 4 per call),
@@ -30,7 +32,9 @@ calibration's output control) gets that call with the input it asks for,
 its output priced as any call's.
 """
 
+import functools
 import json
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -79,6 +83,18 @@ def tick(**states):
     return {"ops": [{"op": "patch", "id": "plan", "state": states}]}
 
 
+@functools.lru_cache(maxsize=None)
+def solved(task_id):
+    """The files a task's reference solution changes, as it leaves them:
+    (path, text) pairs, in the solution's order."""
+    task = next(t for t in taskset.load() if t["id"] == task_id)
+    paths = list(dict.fromkeys(e["path"] for e in json.loads((taskset.TASKS / task["solution"]).read_text())))
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = taskset.prepare(task, Path(tmp) / "ws")
+        taskset.solve(task, ws)
+        return tuple((p, (ws / p).read_text()) for p in paths)
+
+
 def coding_rounds(task, ws, on, first):
     """The rounds of a coding turn (module docs)."""
     edits = json.loads((taskset.TASKS / task["solution"]).read_text())
@@ -87,7 +103,9 @@ def coding_rounds(task, ws, on, first):
     rounds = [[("read", {"path": str(Path(ws) / "README.md")})], [("read", {"path": str(Path(ws) / files[0])})], [test]]
     if task["id"] in FAST:
         rounds = [rounds[1]]
-    for e in edits:
+    if task["id"] in FAST:  # one round: each file it changes, written whole (one call a file: none races another)
+        rounds.append([("write", {"path": str(Path(ws) / path), "content": text}) for path, text in solved(task["id"])])
+    for e in edits if task["id"] not in FAST else []:
         p = str(Path(ws) / e["path"])
         rounds.append([("write", {"path": p, "content": e["content"]}) if "content" in e else
                        ("edit", {"path": p, "old_string": e["old"], "new_string": e["new"]})])

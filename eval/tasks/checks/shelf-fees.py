@@ -90,5 +90,40 @@ class Check(unittest.TestCase):
         self.assertEqual(lines, ["m1  Ada  1.50"])
 
 
+    def test_a_waiver_counts_like_a_payment(self):
+        lib = library()
+        late(lib, B1, "m1", 10)
+        lib.waive("m1", 50, "Flooded street")
+        self.assertEqual(lib.owed("m1"), 200)
+        for cents, reason in ((0, "x"), (-5, "x"), (201, "x"), (10, "  ")):
+            with self.assertRaises(ValueError, msg=(cents, reason)):
+                lib.waive("m1", cents, reason)
+        self.assertEqual(lib.owed("m1"), 200)
+        lib.pay("m1", 100)
+        lib.waive("m1", 100, "Goodwill")
+        self.assertEqual(lib.owed("m1"), 0)
+
+    def test_the_store_keeps_waivers_and_old_files_load(self):
+        lib = library()
+        late(lib, B1, "m1", 10)
+        lib.waive("m1", 50, "Flooded street")
+        data = json.loads(json.dumps(store.dump(lib)))
+        self.assertEqual(data["waivers"], [{"member": "m1", "cents": 50, "reason": "Flooded street"}])
+        self.assertEqual(store.load_data(data).owed("m1"), 200)
+        data.pop("waivers")
+        self.assertEqual(store.load_data(data).owed("m1"), 250)
+
+    def test_the_cli_waives_and_says_so_in_what_is_owed(self):
+        lib = library()
+        late(lib, B1, "m1", 10)
+        late(lib, B2, "m2", 2)
+        lines, after = run_cli(lib, "waive", "FILE", "m1", "0.75", "First time late")
+        self.assertEqual(after.owed("m1"), 175)
+        lines, _ = run_cli(after, "owed", "FILE")
+        self.assertEqual(lines, ["m1  Ada  1.75  (waived 0.75)", "m2  Grace  0.50"])
+        with self.assertRaises(ValueError):
+            run_cli(after, "waive", "FILE", "m2", "0.75", "Too much")
+
+
 if __name__ == "__main__":
     unittest.main()

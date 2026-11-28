@@ -39,5 +39,28 @@ class Check(unittest.TestCase):
                 Book(bad, "T")
 
 
+    def test_an_isbn_10_becomes_its_isbn_13(self):
+        self.assertEqual(Book("0-306-40615-2", "T").isbn, B2)
+        self.assertEqual(Book("0140449132", "T").isbn, B1)
+        self.assertEqual(Book("0 8044 2957 X", "T").isbn, "9780804429573")
+        for bad in ("0306406153", "030640615", "X306406152", "03064061522"):
+            with self.assertRaises(ValueError, msg=bad):
+                Book(bad, "T")
+        from shelf.models import normalize_isbn
+
+        self.assertEqual((normalize_isbn("978-0-306-40615-7"), normalize_isbn("0306406152")), (B2, B2))
+        with self.assertRaises(ValueError):
+            normalize_isbn("9780306406158")
+
+    def test_the_catalog_and_the_cli_find_a_book_by_any_isbn(self):
+        lib = library()
+        self.assertEqual(lib.catalog.get("0-306-40615-2").title, "Gardens of Stone")
+        self.assertEqual(lib.catalog.get("978 0 306 40615 7").title, "Gardens of Stone")
+        self.assertEqual(run_cli(lib, "search", "FILE", "0306406152"), [f"{B2}  Gardens of Stone"])
+        self.assertEqual(run_cli(lib, "search", "FILE", "978-0-14-044913-6"), [f"{B1}  The Quiet Garden"])
+        self.assertEqual(run_cli(lib, "search", "FILE", "0-8044-2957-X"), [])
+        self.assertEqual(run_cli(lib, "search", "FILE", "quiet garden"), [f"{B1}  The Quiet Garden", f"{B3}  Émile and the Quiet Sea"])
+
+
 if __name__ == "__main__":
     unittest.main()

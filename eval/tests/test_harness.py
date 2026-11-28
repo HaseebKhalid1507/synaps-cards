@@ -580,7 +580,8 @@ class Spend(unittest.TestCase):
         # approve is the whole matrix's.
         t = estimate.table(TASKS)
         e = t["rows"]["expected_warm"]
-        self.assertEqual((e["tasks"], e["runs"], e["turns"]), (45, 270, 318))
+        # 396: the 13 coding tasks the depth pilot found short have a follow-up turn each (78 more turns).
+        self.assertEqual((e["tasks"], e["runs"], e["turns"]), (45, 270, 396))
         self.assertEqual(e["runs"], sum(report.required().values()))
         for m in spend.CANDIDATES:
             self.assertLess(e["usd"][m], t["rows"]["expected_cold"]["usd"][m])
@@ -658,7 +659,8 @@ class Estimate(unittest.TestCase):
             self.assertGreaterEqual(t["margin_usd"][m], need)
             self.assertLess(t["margin_usd"][m] - 5, need)
             self.assertEqual(t["margin_usd"][m] % 5, 0)
-        self.assertEqual(t["margin_usd"]["claude-sonnet-5-5"], 70, "the D8 tasks in, $60 leaves 3%")
+        # $70 before the depth pilot's follow-up turns: the estimate prices each as a whole coding turn (10 rounds).
+        self.assertEqual(t["margin_usd"]["claude-sonnet-5-5"], 100, "the D8 tasks and the follow-ups in")
 
 
 def row(task, arm, repeat, out=100, block=0, per_round=(), closing=0, calls=1, ops=4, skipped=0, repairs=0, reputs=0, rounds=6,
@@ -1731,8 +1733,8 @@ class Pilot(unittest.TestCase):
         self.assertEqual(pp["tasks"], 22)
         s = pp["usd"]
         self.assertEqual((s["expected_warm"]["claude-sonnet-5-5"], s["expected_cold"]["claude-sonnet-5-5"], s["long_cold"]["claude-sonnet-5-5"]),
-                         (1.58, 2.11, 6.10))
-        self.assertEqual(pp["budget_usd"]["claude-sonnet-5-5"], 8)
+                         (2.72, 3.24, 10.02))  # (1.58, 2.11, 6.10) before the follow-up turns
+        self.assertEqual(pp["budget_usd"]["claude-sonnet-5-5"], 12)
         self.assertIn("The depth pilot (`--pilot`)", t["markdown"])
 
     BROKER = {"SYNAPS_AUTH_ENDPOINT": "http://127.0.0.1:9", "SYNAPS_MACHINE_TOKEN": "machine-tok-not-for-records"}

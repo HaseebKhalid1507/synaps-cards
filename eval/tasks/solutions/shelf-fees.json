@@ -42,5 +42,40 @@
   {
     "path": "tests/test_fees.py",
     "content": "import datetime\nimport unittest\n\nfrom tests.helpers import BOOKS, d, library\n\n\nclass Fees(unittest.TestCase):\n    def test_a_fine_is_owed_until_paid(self):\n        lib = library()\n        loan = lib.lend(BOOKS[0].isbn, \"m1\", d(\"2026-03-01\"))\n        lib.give_back(BOOKS[0].isbn, loan.due + datetime.timedelta(days=2))\n        self.assertEqual(lib.owed(\"m1\"), 50)\n        lib.pay(\"m1\", 50)\n        self.assertEqual(lib.owed(\"m1\"), 0)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+  },
+  {
+    "path": "shelf/cli.py",
+    "old": "    p.add_argument(\"amount\")\n    o = sub.add_parser(\"owed\", help=\"what members owe\")\n",
+    "new": "    p.add_argument(\"amount\")\n    w = sub.add_parser(\"waive\", help=\"waive a fine\")\n    w.add_argument(\"file\")\n    w.add_argument(\"member\")\n    w.add_argument(\"amount\")\n    w.add_argument(\"reason\")\n    o = sub.add_parser(\"owed\", help=\"what members owe\")\n"
+  },
+  {
+    "path": "shelf/cli.py",
+    "old": "    loans = store.load(a.file)\n    if a.cmd == \"pay\":\n        whole, _, frac = a.amount.partition(\".\")\n        loans.pay(a.member, int(whole or \"0\") * 100 + int(frac.ljust(2, \"0\")[:2] or \"0\"))\n        store.save(a.file, loans)\n",
+    "new": "    loans = store.load(a.file)\n    if a.cmd in (\"pay\", \"waive\"):\n        whole, _, frac = a.amount.partition(\".\")\n        cents = int(whole or \"0\") * 100 + int(frac.ljust(2, \"0\")[:2] or \"0\")\n        if a.cmd == \"pay\":\n            loans.pay(a.member, cents)\n        else:\n            loans.waive(a.member, cents, a.reason)\n        store.save(a.file, loans)\n"
+  },
+  {
+    "path": "shelf/cli.py",
+    "old": "            if cents:\n                print(f\"{m.id}  {m.name}  {cents // 100}.{cents % 100:02d}\", file=out)\n    elif a.cmd == \"search\":\n",
+    "new": "            if cents:\n                waived = loans.waived(m.id)\n                note = f\"  (waived {waived // 100}.{waived % 100:02d})\" if waived else \"\"\n                print(f\"{m.id}  {m.name}  {cents // 100}.{cents % 100:02d}{note}\", file=out)\n    elif a.cmd == \"search\":\n"
+  },
+  {
+    "path": "shelf/loans.py",
+    "old": "        self.payments = []  # (member, cents)\n\n",
+    "new": "        self.payments = []  # (member, cents)\n        self.waivers = []  # (member, cents, reason)\n\n"
+  },
+  {
+    "path": "shelf/loans.py",
+    "old": "\n    def owed(self, member):\n        \"\"\"`member`'s recorded fines minus their payments, in cents.\"\"\"\n        fines = sum(l.fine for l in self.loans if l.member == member)\n        return fines - sum(c for m, c in self.payments if m == member)\n\n",
+    "new": "\n    def waive(self, member, cents, reason):\n        \"\"\"Waive `cents` of what `member` owes, for `reason`.\"\"\"\n        if cents <= 0 or cents > self.owed(member):\n            raise ValueError(f\"a waiver is a positive amount, at most what is owed: {cents}\")\n        if not reason.strip():\n            raise ValueError(\"a waiver has a reason\")\n        self.waivers.append((member, cents, reason.strip()))\n\n    def waived(self, member):\n        return sum(c for m, c, _ in self.waivers if m == member)\n\n    def owed(self, member):\n        \"\"\"`member`'s recorded fines minus their payments and waivers, in cents.\"\"\"\n        fines = sum(l.fine for l in self.loans if l.member == member)\n        return fines - sum(c for m, c in self.payments if m == member) - self.waived(member)\n\n"
+  },
+  {
+    "path": "shelf/store.py",
+    "old": "        \"payments\": [{\"member\": m, \"cents\": c} for m, c in loans.payments],\n    }\n",
+    "new": "        \"payments\": [{\"member\": m, \"cents\": c} for m, c in loans.payments],\n        \"waivers\": [{\"member\": m, \"cents\": c, \"reason\": r} for m, c, r in loans.waivers],\n    }\n"
+  },
+  {
+    "path": "shelf/store.py",
+    "old": "    loans.payments = [(p[\"member\"], p[\"cents\"]) for p in data.get(\"payments\", [])]\n    return loans\n",
+    "new": "    loans.payments = [(p[\"member\"], p[\"cents\"]) for p in data.get(\"payments\", [])]\n    loans.waivers = [(w[\"member\"], w[\"cents\"], w[\"reason\"]) for w in data.get(\"waivers\", [])]\n    return loans\n"
   }
 ]

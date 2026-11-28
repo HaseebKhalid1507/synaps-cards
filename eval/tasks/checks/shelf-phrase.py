@@ -38,5 +38,28 @@ class Check(unittest.TestCase):
         self.assertEqual(titles(library().catalog.search("quiet garden")), ["The Quiet Garden", "Émile and the Quiet Sea"])
 
 
+    def test_a_minus_leaves_titles_out(self):
+        c = library().catalog
+        self.assertEqual(titles(c.search("quiet -sea")), ["The Quiet Garden"])
+        self.assertEqual(titles(c.search('quiet -"quiet sea"')), ["The Quiet Garden"])
+        self.assertEqual(titles(c.search('quiet -"sea quiet"')), ["The Quiet Garden", "Émile and the Quiet Sea"])
+        self.assertEqual(titles(c.search("-garden")), ["Gardens of Stone", "Introduction to Algorithms", "Émile and the Quiet Sea"])
+        self.assertEqual(titles(c.search('"the quiet" -EMILE')), ["The Quiet Garden"])
+
+    def test_author_terms(self):
+        c = library().catalog
+        self.assertEqual(titles(c.search("author:reed")), ["The Quiet Garden"])
+        self.assertEqual(titles(c.search("quiet author:dore")), ["Émile and the Quiet Sea"])
+        self.assertEqual(titles(c.search("author:cormen author:LEISERSON")), ["Introduction to Algorithms"])
+        self.assertEqual(titles(c.search("author:cormen author:reed")), [])
+        self.assertEqual(titles(c.search("author:o -stone")), ["Introduction to Algorithms", "Émile and the Quiet Sea"])
+        self.assertEqual(titles(c.search("")), [])
+
+    def test_the_cli_says_when_nothing_matches(self):
+        lib = library()
+        self.assertEqual(run_cli(lib, "search", "FILE", "quiet -sea"), [f"{B1}  The Quiet Garden"])
+        self.assertEqual(run_cli(lib, "search", "FILE", "nothing here"), ["no match"])
+
+
 if __name__ == "__main__":
     unittest.main()

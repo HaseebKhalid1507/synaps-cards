@@ -42,5 +42,15 @@
   {
     "path": "tests/test_expiry.py",
     "content": "import unittest\n\nfrom tests.helpers import BOOKS, d, library\n\n\nclass Expiry(unittest.TestCase):\n    def test_an_expired_member_cant_borrow(self):\n        lib = library()\n        lib.members[\"m1\"].expires = d(\"2026-01-31\")\n        lib.lend(BOOKS[0].isbn, \"m1\", d(\"2026-01-31\"))\n        with self.assertRaises(ValueError):\n            lib.lend(BOOKS[1].isbn, \"m1\", d(\"2026-02-01\"))\n        self.assertEqual([m.id for m in lib.expired(d(\"2026-02-01\"))], [\"m1\"])\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+  },
+  {
+    "path": "shelf/cli.py",
+    "old": "    m.add_argument(\"--today\", required=True, type=datetime.date.fromisoformat)\n    a = ap.parse_args(argv)\n    loans = store.load(a.file)\n    if a.cmd == \"members\":\n        for _, member in sorted(loans.members.items()):\n",
+    "new": "    m.add_argument(\"--today\", required=True, type=datetime.date.fromisoformat)\n    e = sub.add_parser(\"extend\", help=\"extend a membership\")\n    e.add_argument(\"file\")\n    e.add_argument(\"member\")\n    e.add_argument(\"--today\", required=True, type=datetime.date.fromisoformat)\n    e.add_argument(\"--days\", type=int, default=365)\n    a = ap.parse_args(argv)\n    loans = store.load(a.file)\n    if a.cmd == \"extend\":\n        until = loans.extend(a.member, a.today, a.days)\n        store.save(a.file, loans)\n        print(f\"{a.member}  expires {until.isoformat()}\", file=out)\n    elif a.cmd == \"members\":\n        for _, member in sorted(loans.members.items()):\n"
+  },
+  {
+    "path": "shelf/loans.py",
+    "old": "\n    def overdue(self, today):\n",
+    "new": "\n    def extend(self, member, today, days=365):\n        \"\"\"Extend `member`'s membership to `days` days after the later of\n        `today` and its expiry: the new date. One that never expires can't\n        be extended.\"\"\"\n        m = self.members[member]\n        if m.expires is None:\n            raise ValueError(f\"{m.name}'s membership never expires\")\n        m.expires = max(today, m.expires) + datetime.timedelta(days=days)\n        return m.expires\n\n    def overdue(self, today):\n"
   }
 ]

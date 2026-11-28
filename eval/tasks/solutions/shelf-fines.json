@@ -13,5 +13,50 @@
     "path": "tests/test_loans.py",
     "old": "self.assertEqual(lib.give_back(\"9780140449136\", d(\"2026-03-25\")), 75)",
     "new": "self.assertEqual(lib.give_back(\"9780140449136\", d(\"2026-03-25\")), 25)"
+  },
+  {
+    "path": "shelf/cli.py",
+    "old": "import argparse\nimport sys\n",
+    "new": "import argparse\nimport datetime\nimport sys\n"
+  },
+  {
+    "path": "shelf/cli.py",
+    "old": "from . import store\n\n",
+    "new": "from . import store\nfrom .loans import fine\n\n"
+  },
+  {
+    "path": "shelf/cli.py",
+    "old": "    l.add_argument(\"file\")\n    a = ap.parse_args(argv)\n",
+    "new": "    l.add_argument(\"file\")\n    l.add_argument(\"--today\", type=datetime.date.fromisoformat)\n    a = ap.parse_args(argv)\n"
+  },
+  {
+    "path": "shelf/cli.py",
+    "old": "            if loan.returned is None:\n                print(f\"{loan.isbn}  {loan.member}  due {loan.due.isoformat()}\", file=out)\n    return 0\n",
+    "new": "            if loan.returned is None:\n                line = f\"{loan.isbn}  {loan.member}  due {loan.due.isoformat()}\"\n                cents = fine(loan, a.today, child=loans.members[loan.member].child) if a.today else 0\n                if cents:\n                    line += f\"  fine {cents // 100}.{cents % 100:02d}\"\n                print(line, file=out)\n    return 0\n"
+  },
+  {
+    "path": "shelf/loans.py",
+    "old": "FINE_CAP = 1000  # cents, per loan\n\n",
+    "new": "FINE_CAP = 1000  # cents, per loan\nCHILD_FINE_CAP = 250  # cents, per loan, on a child's card\n\n"
+  },
+  {
+    "path": "shelf/loans.py",
+    "old": "        loan.returned = today\n        return fine(loan, today)\n\n",
+    "new": "        loan.returned = today\n        return fine(loan, today, child=self.members[loan.member].child)\n\n"
+  },
+  {
+    "path": "shelf/loans.py",
+    "old": "\ndef fine(loan, today):\n    \"\"\"The fine in cents: nothing in the grace days, then per day, capped.\"\"\"\n    late = (today - loan.due).days - GRACE_DAYS\n    return min(max(late, 0) * FINE_PER_DAY, FINE_CAP)\n",
+    "new": "\ndef fine(loan, today, child=False):\n    \"\"\"The fine in cents: nothing in the grace days, then per day, capped; a\n    child's is half, rounded down, under its own cap.\"\"\"\n    late = (today - loan.due).days - GRACE_DAYS\n    cents = min(max(late, 0) * FINE_PER_DAY, FINE_CAP)\n    return min(cents // 2, CHILD_FINE_CAP) if child else cents\n"
+  },
+  {
+    "path": "shelf/models.py",
+    "old": "    limit: int = 3  # books on loan at once\n",
+    "new": "    limit: int = 3  # books on loan at once\n    child: bool = False  # a child's card: smaller fines\n"
+  },
+  {
+    "path": "shelf/store.py",
+    "old": "        catalog.add(Book(b[\"isbn\"], b[\"title\"], list(b.get(\"authors\", [])), b.get(\"year\")))\n    members = [Member(m[\"id\"], m[\"name\"], m.get(\"limit\", 3)) for m in data.get(\"members\", [])]\n    loans = Loans(catalog, members)\n",
+    "new": "        catalog.add(Book(b[\"isbn\"], b[\"title\"], list(b.get(\"authors\", [])), b.get(\"year\")))\n    members = [Member(m[\"id\"], m[\"name\"], m.get(\"limit\", 3), bool(m.get(\"child\", False))) for m in data.get(\"members\", [])]\n    loans = Loans(catalog, members)\n"
   }
 ]

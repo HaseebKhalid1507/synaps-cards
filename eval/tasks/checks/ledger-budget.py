@@ -1,3 +1,4 @@
+import contextlib
 import csv
 import datetime
 import io
@@ -64,6 +65,33 @@ class Check(unittest.TestCase):
         lines, _ = run_cli({"j.csv": sample_csv(), "b.csv": BUDGET}, "variance", "j.csv", "b.csv", "--month", "2026-01")
         self.assertEqual(len(lines), 2, lines)
         self.assertEqual(lines[0].split(), ["4000", "Sales", "500.00", "800.00", "300.00"])
+
+
+    def test_a_yearly_row_is_split_across_the_months(self):
+        year = budget.load_csv("account,month,amount\n5000,2026,1000.00\n")
+        self.assertEqual(year, {("5000", f"2026-{m:02d}"): 8334 if m <= 4 else 8333 for m in range(1, 13)})
+        both = budget.load_csv(BUDGET + "5000,2026,120.00\n")
+        self.assertEqual((both[("5000", "2026-01")], both[("5000", "2026-02")], both[("5000", "2026-03")], both[("4000", "2026-01")]),
+                         (101000, 121000, 1000, 50000))
+        for bad in ("account,month,amount\n5000,2026,1.00\n5000,2026,2.00\n", "account,month,amount\n5000,202,1.00\n",
+                    "account,month,amount\n5000,20266,1.00\n"):
+            with self.assertRaises(ValueError, msg=bad):
+                budget.load_csv(bad)
+
+    def test_the_variance_of_a_year(self):
+        rows = report.variance(journal(*SAMPLE), budget.load_csv(BUDGET), "2026")
+        self.assertEqual(rows, [("4000", "Sales", 50000, 80000, 30000), ("5000", "Rent", 220000, 240000, 20000)])
+        rows = report.variance(journal(*SAMPLE), budget.load_csv(BUDGET + "5100,2026,120.00\n"), "2026")
+        self.assertEqual(rows[-1], ("5100", "Supplies", 12000, 0, -12000))
+        self.assertEqual(report.variance(journal(*SAMPLE), budget.load_csv(BUDGET), "2027"), [])
+
+    def test_the_cli_takes_a_year_or_a_month(self):
+        lines, _ = run_cli({"j.csv": sample_csv(), "b.csv": BUDGET}, "variance", "j.csv", "b.csv", "--year", "2026")
+        self.assertEqual([l.split() for l in lines], [["4000", "Sales", "500.00", "800.00", "300.00"],
+                                                      ["5000", "Rent", "2,200.00", "2,400.00", "200.00"]])
+        for args in (("--month", "2026-01", "--year", "2026"), ()):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                run_cli({"j.csv": sample_csv(), "b.csv": BUDGET}, "variance", "j.csv", "b.csv", *args)
 
 
 if __name__ == "__main__":

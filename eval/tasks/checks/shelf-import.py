@@ -61,5 +61,35 @@ class Check(unittest.TestCase):
         self.assertEqual(len(after.catalog.books), 6)
 
 
+    MESSY = CSV + ("9780000000003,Y,,soon\n"
+                   ",No ISBN,,2001\n"
+                   "\n"
+                   "9780000000004,,A. Nobody,2001\n"
+                   "9780000000005,Fine Again,R. Okafor,2020\n")
+
+    def test_a_lenient_import_leaves_the_bad_rows_out(self):
+        lib = library()
+        self.assertEqual(store.import_books_lenient(lib, self.MESSY), (3, 1, [5, 6, 8]))
+        self.assertEqual(lib.catalog.get("9780000000005").authors, ["R. Okafor"])
+        self.assertEqual(len(lib.catalog.books), 7)
+        self.assertNotIn("9780000000003", lib.catalog.books)
+        self.assertEqual(store.import_books_lenient(library(), CSV), (2, 1, []))
+        with self.assertRaises(ValueError):
+            store.import_books_lenient(library(), "isbn,title,year\n9780000000001,X,2019\n")
+        lib = library()
+        with self.assertRaises(ValueError):
+            store.import_books(lib, self.MESSY)
+        self.assertEqual(len(lib.catalog.books), 4)
+
+    def test_the_cli_imports_leniently_when_asked(self):
+        lines, after = run_cli(library(), "import", "FILE", "books.csv", "--lenient", files={"books.csv": self.MESSY})
+        self.assertEqual(lines, ["added 3, skipped 1", "bad lines: 5, 6, 8"])
+        self.assertEqual(len(after.catalog.books), 7)
+        lines, after = run_cli(library(), "import", "FILE", "books.csv", "--lenient", files={"books.csv": CSV})
+        self.assertEqual(lines, ["added 2, skipped 1"])
+        with self.assertRaises(ValueError):
+            run_cli(library(), "import", "FILE", "books.csv", files={"books.csv": self.MESSY})
+
+
 if __name__ == "__main__":
     unittest.main()

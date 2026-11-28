@@ -79,3 +79,9 @@ to make after B5a. What the frozen rules don't cover is reported, not
 fixed: a coding task that runs under 6 rounds is reported apart, and the
 set holds spares for it. A changed set would be a new experiment, said so,
 and not comparable with this one.
+
+**Revised once, before the freeze**, by §2.8's one exception, the depth
+pilot. The pilot at `61d1b36` found 13 of the 22 coding tasks under 6
+rounds. Each of those 13 now has a follow-up turn: a second `say` that
+builds on the first change, with checks of its own in the task's hidden
+check. No workspace changed, and no other task did. `evidence/pilot.md` holds the screens before and after.

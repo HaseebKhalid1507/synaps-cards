@@ -77,5 +77,35 @@ class Check(unittest.TestCase):
         self.assertEqual((after.loans[0].due, after.loans[0].renewals), (d("2026-04-12"), 1))
 
 
+    def member_with_loans(self):
+        lib = library()
+        lib.members["m1"].limit = 5
+        lib.lend(B1, "m1", d("2026-03-01"))  # due 2026-03-22
+        lib.lend(B2, "m1", d("2026-03-01"))
+        lib.renew(B2, d("2026-03-05"))
+        lib.renew(B2, d("2026-03-06"))  # renewed twice, due 2026-05-03
+        lib.lend(B3, "m1", d("2026-02-01"))  # due 2026-02-22: overdue
+        lib.lend(B4, "m1", d("2026-01-01"))
+        lib.renew(B4, d("2026-01-10"))
+        lib.renew(B4, d("2026-01-11"))  # twice, and due 2026-03-05: overdue
+        return lib
+
+    def test_renew_all_renews_what_it_can_and_says_why_not(self):
+        lib = self.member_with_loans()
+        renewed, refused = lib.renew_all("m1", d("2026-03-10"))
+        self.assertEqual([(l.isbn, l.due, l.renewals) for l in renewed], [(B1, d("2026-04-12"), 1)])
+        self.assertEqual(refused, [(B4, "overdue"), (B2, "renewed 2 times"), (B3, "overdue")])
+        self.assertEqual((lib.on_loan(B2).due, lib.on_loan(B3).renewals), (d("2026-05-03"), 0))
+        self.assertEqual(lib.renew_all("m2", d("2026-03-10")), ([], []))
+
+    def test_the_cli_renews_all_and_saves(self):
+        lines, after = run_cli(self.member_with_loans(), "renew-all", "FILE", "m1", "--today", "2026-03-10")
+        self.assertEqual(lines, [f"{B1}  due 2026-04-12", f"{B4}  not renewed: overdue", f"{B2}  not renewed: renewed 2 times",
+                                 f"{B3}  not renewed: overdue"])
+        self.assertEqual((after.on_loan(B1).due, after.on_loan(B1).renewals), (d("2026-04-12"), 1))
+        lines, _ = run_cli(self.member_with_loans(), "renew-all", "FILE", "m2", "--today", "2026-03-10")
+        self.assertEqual(lines, ["no loans"])
+
+
 if __name__ == "__main__":
     unittest.main()

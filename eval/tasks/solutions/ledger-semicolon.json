@@ -8,5 +8,35 @@
     "path": "ledger/importer.py",
     "old": "        entries[key].lines.append(Line(row[\"account\"].strip(), money.parse(row[\"amount\"])))",
     "new": "        amount = row[\"amount\"]\n        if delimiter == \";\":\n            amount = amount.replace(\".\", \"\").replace(\",\", \".\")\n        entries[key].lines.append(Line(row[\"account\"].strip(), money.parse(amount)))"
+  },
+  {
+    "path": "ledger/cli.py",
+    "old": "\ndef load(path):\n    journal = Journal(default_chart())\n    with open(path, encoding=\"utf-8\") as f:\n        import_into(journal, f.read())\n",
+    "new": "\ndef load(path, encoding=\"utf-8\"):\n    journal = Journal(default_chart())\n    with open(path, encoding=encoding) as f:\n        import_into(journal, f.read())\n"
+  },
+  {
+    "path": "ledger/cli.py",
+    "old": "    b.add_argument(\"file\")\n    s = sub.add_parser(\"statement\", help=\"one account's statement\")\n",
+    "new": "    b.add_argument(\"file\")\n    b.add_argument(\"--encoding\", default=\"utf-8\")\n    s = sub.add_parser(\"statement\", help=\"one account's statement\")\n"
+  },
+  {
+    "path": "ledger/cli.py",
+    "old": "    s.add_argument(\"file\")\n    a = ap.parse_args(argv)\n    journal = load(a.file)\n    if a.cmd == \"balance\":\n",
+    "new": "    s.add_argument(\"file\")\n    s.add_argument(\"--encoding\", default=\"utf-8\")\n    a = ap.parse_args(argv)\n    journal = load(a.file, a.encoding)\n    if a.cmd == \"balance\":\n"
+  },
+  {
+    "path": "ledger/importer.py",
+    "old": "COLUMNS = (\"entry\", \"date\", \"memo\", \"account\", \"amount\")\n\n",
+    "new": "COLUMNS = (\"entry\", \"date\", \"memo\", \"account\", \"amount\")\n# A German bank's export names them so.\nGERMAN = {\"Buchung\": \"entry\", \"Datum\": \"date\", \"Text\": \"memo\", \"Konto\": \"account\", \"Betrag\": \"amount\"}\n\n\ndef _date(text, delimiter):\n    \"\"\"An ISO date, or in a `;` file a German one too: `31.01.2026`.\"\"\"\n    s = text.strip()\n    if delimiter == \";\" and len(s) == 10 and s[2] == \".\" and s[5] == \".\":\n        return datetime.date(int(s[6:]), int(s[3:5]), int(s[:2]))\n    return datetime.date.fromisoformat(s)\n\n"
+  },
+  {
+    "path": "ledger/importer.py",
+    "old": "    rows = csv.DictReader(io.StringIO(text), delimiter=delimiter)\n    missing = [c for c in COLUMNS if c not in (rows.fieldnames or [])]\n",
+    "new": "    rows = csv.DictReader(io.StringIO(text), delimiter=delimiter)\n    if rows.fieldnames and all(f in GERMAN for f in rows.fieldnames):\n        rows.fieldnames = [GERMAN[f] for f in rows.fieldnames]\n    missing = [c for c in COLUMNS if c not in (rows.fieldnames or [])]\n"
+  },
+  {
+    "path": "ledger/importer.py",
+    "old": "        key = row[\"entry\"].strip()\n        date = datetime.date.fromisoformat(row[\"date\"].strip())\n        if key not in entries:\n",
+    "new": "        key = row[\"entry\"].strip()\n        date = _date(row[\"date\"], delimiter)\n        if key not in entries:\n"
   }
 ]

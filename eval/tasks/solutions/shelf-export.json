@@ -8,5 +8,20 @@
     "path": "shelf/store.py",
     "old": "def load(path):",
     "new": "def export_csv(loans, path):\n    \"\"\"The catalog as CSV: isbn, title, authors, year, by folded title.\"\"\"\n    from .text import fold\n\n    books = sorted(loans.catalog.books.values(), key=lambda b: (fold(b.title), b.isbn))\n    with open(path, \"w\", encoding=\"utf-8\", newline=\"\") as f:\n        w = csv.writer(f)\n        w.writerow([\"isbn\", \"title\", \"authors\", \"year\"])\n        for b in books:\n            w.writerow([b.isbn, b.title, \"; \".join(b.authors), \"\" if b.year is None else b.year])\n\n\ndef load(path):"
+  },
+  {
+    "path": "shelf/cli.py",
+    "old": "    l.add_argument(\"file\")\n    a = ap.parse_args(argv)\n    loans = store.load(a.file)\n    if a.cmd == \"search\":\n        for b in loans.catalog.search(a.query):\n",
+    "new": "    l.add_argument(\"file\")\n    x = sub.add_parser(\"export\", help=\"the catalog as CSV\")\n    x.add_argument(\"file\")\n    x.add_argument(\"out\")\n    x.add_argument(\"--excel\", action=\"store_true\")\n    x.add_argument(\"--author\")\n    a = ap.parse_args(argv)\n    loans = store.load(a.file)\n    if a.cmd == \"export\":\n        store.export_csv(loans, a.out, excel=a.excel, author=a.author)\n    elif a.cmd == \"search\":\n        for b in loans.catalog.search(a.query):\n"
+  },
+  {
+    "path": "shelf/store.py",
+    "old": "\ndef export_csv(loans, path):\n    \"\"\"The catalog as CSV: isbn, title, authors, year, by folded title.\"\"\"\n    from .text import fold\n",
+    "new": "\ndef export_csv(loans, path, excel=False, author=None):\n    \"\"\"The catalog as CSV: isbn, title, authors, year, by folded title. For\n    Excel, a byte-order mark first and every field quoted. With `author`,\n    only the books with an author whose name contains it, folded.\"\"\"\n    from .text import fold\n"
+  },
+  {
+    "path": "shelf/store.py",
+    "old": "    books = sorted(loans.catalog.books.values(), key=lambda b: (fold(b.title), b.isbn))\n    with open(path, \"w\", encoding=\"utf-8\", newline=\"\") as f:\n        w = csv.writer(f)\n        w.writerow([\"isbn\", \"title\", \"authors\", \"year\"])\n",
+    "new": "    books = sorted(loans.catalog.books.values(), key=lambda b: (fold(b.title), b.isbn))\n    if author is not None:\n        books = [b for b in books if any(fold(author) in fold(a) for a in b.authors)]\n    with open(path, \"w\", encoding=\"utf-8-sig\" if excel else \"utf-8\", newline=\"\") as f:\n        w = csv.writer(f, quoting=csv.QUOTE_ALL if excel else csv.QUOTE_MINIMAL)\n        w.writerow([\"isbn\", \"title\", \"authors\", \"year\"])\n"
   }
 ]

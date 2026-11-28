@@ -65,5 +65,26 @@ class Check(unittest.TestCase):
         self.assertEqual(lines, ["m1  Ada  never", "m2  Grace  expires 2026-03-01  (expired)", "m3  Linus  expires 2026-06-30"])
 
 
+    def test_a_membership_is_extended_from_the_later_of_today_and_its_expiry(self):
+        lib = self.lib()
+        self.assertEqual(lib.extend("m2", d("2026-04-01")), d("2027-04-01"))
+        self.assertEqual(lib.members["m2"].expires, d("2027-04-01"))
+        lib.lend(B1, "m2", d("2026-04-02"))
+        self.assertEqual(lib.extend("m3", d("2026-04-01")), d("2027-06-30"))
+        self.assertEqual(lib.extend("m3", d("2026-04-01"), days=30), d("2027-07-30"))
+        with self.assertRaises(ValueError):
+            lib.extend("m1", d("2026-04-01"))
+        self.assertIsNone(lib.members["m1"].expires)
+
+    def test_the_cli_extends_and_saves(self):
+        lines, after = run_cli(self.lib(), "extend", "FILE", "m2", "--today", "2026-04-01")
+        self.assertEqual(lines, ["m2  expires 2027-04-01"])
+        self.assertEqual(after.members["m2"].expires, d("2027-04-01"))
+        lines, after = run_cli(self.lib(), "extend", "FILE", "m3", "--today", "2026-04-01", "--days", "30")
+        self.assertEqual((lines, after.members["m3"].expires), (["m3  expires 2026-07-30"], d("2026-07-30")))
+        with self.assertRaises(ValueError):
+            run_cli(self.lib(), "extend", "FILE", "m1", "--today", "2026-04-01")
+
+
 if __name__ == "__main__":
     unittest.main()

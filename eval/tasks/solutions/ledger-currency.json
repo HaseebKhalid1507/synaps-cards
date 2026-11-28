@@ -42,5 +42,20 @@
   {
     "path": "tests/test_currency.py",
     "content": "import unittest\n\nfrom ledger import importer\nfrom ledger.accounts import default_chart\nfrom ledger.journal import Entry, Journal, Line\nfrom tests.helpers import d\n\n\nclass Currency(unittest.TestCase):\n    def test_a_missing_currency_is_usd(self):\n        e = importer.read_csv(\"entry,date,memo,account,amount\\n1,2026-01-05,X,1000,1.00\\n1,2026-01-05,X,3000,-1.00\\n\")[0]\n        self.assertEqual({l.currency for l in e.lines}, {\"USD\"})\n\n    def test_an_entry_in_two_currencies_is_refused(self):\n        with self.assertRaises(ValueError):\n            Journal(default_chart()).post(Entry(d(\"2026-01-05\"), \"X\", [Line(\"1000\", 1, \"EUR\"), Line(\"3000\", -1)]))\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+  },
+  {
+    "path": "ledger/cli.py",
+    "old": "    b.add_argument(\"--currency\", default=\"USD\")\n    s = sub.add_parser(\"statement\", help=\"one account's statement\")\n",
+    "new": "    b.add_argument(\"--currency\", default=\"USD\")\n    b.add_argument(\"--rates\")\n    s = sub.add_parser(\"statement\", help=\"one account's statement\")\n"
+  },
+  {
+    "path": "ledger/cli.py",
+    "old": "    if a.cmd == \"balance\":\n        print(report.render(report.trial_balance(journal, a.currency)), file=out)\n    else:\n",
+    "new": "    if a.cmd == \"balance\":\n        if a.rates:\n            with open(a.rates, encoding=\"utf-8\") as f:\n                rates = report.read_rates(f.read())\n            print(report.render(report.converted_trial_balance(journal, rates, a.currency)), file=out)\n        else:\n            print(report.render(report.trial_balance(journal, a.currency)), file=out)\n    else:\n"
+  },
+  {
+    "path": "ledger/report.py",
+    "old": "        rows.append((account.code, account.name, journal.balance(account.code, currency=currency)))\n    return rows\n\n",
+    "new": "        rows.append((account.code, account.name, journal.balance(account.code, currency=currency)))\n    return rows\n\n\ndef converted_trial_balance(journal, rates, currency=\"USD\"):\n    \"\"\"The trial balance in `currency`: each account's balance in every\n    currency the journal uses, converted at `rates` (what one unit is worth\n    in `currency`, a decimal string) and rounded to the cent, half away from\n    zero, then added.\"\"\"\n    import decimal\n\n    used = sorted({line.currency for e in journal.entries for line in e.lines} | {currency})\n    factors = {}\n    for code in used:\n        if code == currency:\n            factors[code] = decimal.Decimal(1)\n        elif code in rates:\n            factors[code] = decimal.Decimal(str(rates[code]))\n        else:\n            raise ValueError(f\"no rate for {code}\")\n    rows = []\n    for account in sorted(journal.chart, key=lambda a: a.code):\n        total = 0\n        for code, factor in factors.items():\n            value = decimal.Decimal(journal.balance(account.code, currency=code)) * factor\n            total += int(value.quantize(decimal.Decimal(1), rounding=decimal.ROUND_HALF_UP))\n        rows.append((account.code, account.name, total))\n    return rows\n\n\ndef read_rates(text):\n    \"\"\"A rates file, `currency,rate` rows, as {code: rate string}.\"\"\"\n    import csv\n    import decimal\n    import io\n\n    rates = {}\n    for row in csv.DictReader(io.StringIO(text)):\n        code, rate = (row.get(\"currency\") or \"\").strip(), (row.get(\"rate\") or \"\").strip()\n        try:\n            ok = decimal.Decimal(rate) > 0\n        except decimal.InvalidOperation:\n            ok = False\n        if not ok or len(code) != 3 or not code.isupper():\n            raise ValueError(f\"not a rate: {code},{rate}\")\n        rates[code] = rate\n    return rates\n\n"
   }
 ]

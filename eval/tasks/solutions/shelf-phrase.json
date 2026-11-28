@@ -8,5 +8,25 @@
     "path": "shelf/catalog.py",
     "old": "        want = set(words(query))\n        if not want:\n            return []\n        scored = []\n        for book in self.books.values():\n            score = len(want & set(words(book.title)))",
     "new": "        phrases = [p for p in (words(q) for q in re.findall(r'\"([^\"]*)\"', query)) if p]\n        want = set(words(re.sub(r'\"[^\"]*\"', \" \", query))) | {w for p in phrases for w in p}\n        if not want:\n            return []\n        scored = []\n        for book in self.books.values():\n            title = words(book.title)\n            if not all(_contains(title, p) for p in phrases):\n                continue\n            score = len(want & set(title))"
+  },
+  {
+    "path": "shelf/catalog.py",
+    "old": "\nfrom .text import words\n\n",
+    "new": "\nfrom .text import fold, words\n\n"
+  },
+  {
+    "path": "shelf/catalog.py",
+    "old": "        \"\"\"Books whose titles share words with `query`, the most shared\n        first, then by title.\"\"\"\n        phrases = [p for p in (words(q) for q in re.findall(r'\"([^\"]*)\"', query)) if p]\n        want = set(words(re.sub(r'\"[^\"]*\"', \" \", query))) | {w for p in phrases for w in p}\n        if not want:\n            return []\n",
+    "new": "        \"\"\"Books whose titles share words with `query`, the most shared\n        first, then by title. A quoted phrase must appear in the title; a\n        word or phrase after `-` must not; `author:NAME` keeps the books\n        with an author whose name contains NAME. With no other words, every\n        book kept, by title.\"\"\"\n        out = [p for p in (words(q) for q in re.findall(r'(?:^|\\s)-\"([^\"]*)\"', query)) if p]\n        rest = re.sub(r'(?:^|\\s)-\"[^\"]*\"', \" \", query)\n        phrases = [p for p in (words(q) for q in re.findall(r'\"([^\"]*)\"', rest)) if p]\n        rest = re.sub(r'\"[^\"]*\"', \" \", rest)\n        loose, authors = [], []\n        for term in rest.split():\n            if term.lower().startswith(\"author:\"):\n                if fold(term[7:]):\n                    authors.append(fold(term[7:]))\n            elif term.startswith(\"-\"):\n                out += [[w] for w in words(term[1:])]\n            else:\n                loose += words(term)\n        want = set(loose) | {w for p in phrases for w in p}\n        if not (want or out or authors):\n            return []\n"
+  },
+  {
+    "path": "shelf/catalog.py",
+    "old": "            title = words(book.title)\n            if not all(_contains(title, p) for p in phrases):\n                continue\n            score = len(want & set(title))\n            if score:\n                scored.append((-score, book.title, book))\n",
+    "new": "            title = words(book.title)\n            if not all(_contains(title, p) for p in phrases) or any(_contains(title, p) for p in out):\n                continue\n            if not all(any(a in fold(name) for name in book.authors) for a in authors):\n                continue\n            score = len(want & set(title))\n            if score or not want:\n                scored.append((-score, book.title, book))\n"
+  },
+  {
+    "path": "shelf/cli.py",
+    "old": "    if a.cmd == \"search\":\n        for b in loans.catalog.search(a.query):\n            print(f\"{b.isbn}  {b.title}\", file=out)\n    else:\n",
+    "new": "    if a.cmd == \"search\":\n        found = loans.catalog.search(a.query)\n        for b in found:\n            print(f\"{b.isbn}  {b.title}\", file=out)\n        if not found:\n            print(\"no match\", file=out)\n    else:\n"
   }
 ]
