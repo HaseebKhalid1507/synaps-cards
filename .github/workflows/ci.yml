@@ -76,7 +76,7 @@ jobs:
           set -e
           grep -E '^test .* FAILED$|^test result|panicked at' mutant.log || true
           if [ "$status" -eq 0 ]; then echo "the mutant survived"; exit 1; fi
-          if grep -qE '^error(\[E[0-9]+\])?:' mutant.log; then echo "did not compile"; exit 1; fi
+          if grep -qE '^error\[E[0-9]+\]|could not compile' mutant.log; then echo "did not compile"; exit 1; fi
           for t in ${{ matrix.fail }}; do grep -qE "^test $t \.\.\. FAILED$" mutant.log || { echo "expected $t to fail"; exit 1; }; done
           for t in ${{ matrix.pass }}; do grep -qE "^test $t \.\.\. ok$" mutant.log || { echo "expected $t to pass"; exit 1; }; done
           echo "killed by: $(grep -cE '^test .* FAILED$' mutant.log) tests, every one on an assertion:"
