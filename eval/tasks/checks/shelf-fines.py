@@ -65,12 +65,14 @@ class Check(unittest.TestCase):
     def test_the_store_keeps_the_flag_and_old_files_load(self):
         lib = library()
         lib.members["m3"] = Member("m3", "Kim", child=True)
+        flags = {m.id: m.child for m in lib.members.values()}
+        self.assertEqual((flags["m1"], flags["m2"], flags["m3"]), (False, False, True))
         back = store.load_data(json.loads(json.dumps(store.dump(lib))))
-        self.assertEqual({m.id: m.child for m in back.members.values()}, {"m1": False, "m2": False, "m3": True})
-        old = store.dump(library())
+        self.assertEqual({m.id: m.child for m in back.members.values()}, flags)
+        old = json.loads(json.dumps(store.dump(lib)))
         for m in old["members"]:
             m.pop("child", None)
-        self.assertEqual([m.child for m in store.load_data(old).members.values()], [False, False])
+        self.assertEqual({m.id: m.child for m in store.load_data(old).members.values()}, dict.fromkeys(flags, False))
 
     def test_the_cli_shows_what_a_loan_would_cost_today(self):
         lib = library()

@@ -69,9 +69,10 @@ class Check(unittest.TestCase):
 
     def test_a_lenient_import_leaves_the_bad_rows_out(self):
         lib = library()
+        n = len(lib.catalog.books)
         self.assertEqual(store.import_books_lenient(lib, self.MESSY), (3, 1, [5, 6, 8]))
         self.assertEqual(lib.catalog.get("9780000000005").authors, ["R. Okafor"])
-        self.assertEqual(len(lib.catalog.books), 7)
+        self.assertEqual(len(lib.catalog.books), n + 3)
         self.assertNotIn("9780000000003", lib.catalog.books)
         self.assertEqual(store.import_books_lenient(library(), CSV), (2, 1, []))
         with self.assertRaises(ValueError):
@@ -79,16 +80,25 @@ class Check(unittest.TestCase):
         lib = library()
         with self.assertRaises(ValueError):
             store.import_books(lib, self.MESSY)
-        self.assertEqual(len(lib.catalog.books), 4)
+        self.assertEqual(len(lib.catalog.books), n)
 
     def test_the_cli_imports_leniently_when_asked(self):
         lines, after = run_cli(library(), "import", "FILE", "books.csv", "--lenient", files={"books.csv": self.MESSY})
         self.assertEqual(lines, ["added 3, skipped 1", "bad lines: 5, 6, 8"])
-        self.assertEqual(len(after.catalog.books), 7)
+        self.assertEqual(len(after.catalog.books), len(library().catalog.books) + 3)
         lines, after = run_cli(library(), "import", "FILE", "books.csv", "--lenient", files={"books.csv": CSV})
         self.assertEqual(lines, ["added 2, skipped 1"])
-        with self.assertRaises(ValueError):
-            run_cli(library(), "import", "FILE", "books.csv", files={"books.csv": self.MESSY})
+        # Without --lenient the import is refused and adds nothing; how the CLI
+        # says so (an error, or a non-zero status) neither turn specifies.
+        try:
+            lines, after = run_cli(library(), "import", "FILE", "books.csv", files={"books.csv": self.MESSY})
+        except ValueError:
+            return
+        except SystemExit as e:
+            self.assertNotIn(e.code, (0, None), "refused, not a success")
+            return
+        self.assertFalse([l for l in lines if l.startswith(("added", "bad lines"))], lines)
+        self.assertEqual(len(after.catalog.books), len(library().catalog.books), "the strict import added nothing")
 
 
 if __name__ == "__main__":

@@ -2,6 +2,8 @@ import contextlib
 import datetime
 import io
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -17,6 +19,15 @@ def sample_csv():
         for account, cents in lines:
             out.append(f"{i},{date},{memo},{account},{cents / 100:.2f}")
     return "\n".join(out) + "\n"
+
+
+def cli_process(*args):
+    """`ledger.cli.main(args)` in its own process, from the workspace: its
+    printed lines and its stderr, whichever way the code reaches stderr."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    p = subprocess.run([sys.executable, "-c", "import sys; from ledger import cli; cli.main(sys.argv[1:])", *args],
+                       cwd=root, capture_output=True, text=True, timeout=60)
+    return p.stdout.splitlines(), p.stderr
 
 
 def run_cli(*args):
@@ -59,8 +70,6 @@ class Check(unittest.TestCase):
         self.assertEqual(import_into(j, sample_csv().replace("Rent for January", "Rent for Jan")), (1, 4))
 
     def test_the_cli_reads_overlapping_files(self):
-        from ledger import cli
-
         first, rest = sample_csv().split("\n", 1)
         rows = rest.strip().split("\n")
         march = "\n".join([first] + [r.replace("Rent for February", "rent for  FEBRUARY") for r in rows[4:]]
@@ -71,22 +80,16 @@ class Check(unittest.TestCase):
                 paths.append(os.path.join(tmp, name))
                 with open(paths[-1], "w", encoding="utf-8") as f:
                     f.write(text)
-            out, err = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stderr(err):
-                cli.main(["balance", *paths], out=out)
-            self.assertIn("1000  Cash  2,200.00", out.getvalue().splitlines())
-            self.assertIn("5000  Rent  3,600.00", out.getvalue().splitlines())
-            self.assertEqual(err.getvalue().strip(), "skipped 3 duplicate entries")
-            out, err = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stderr(err):
-                cli.main(["statement", "5000", *paths], out=out)
-            self.assertEqual([l.split("  ")[0] for l in out.getvalue().strip().splitlines()], ["2026-01-06", "2026-02-03", "2026-03-02"])
-            self.assertEqual(err.getvalue().strip(), "skipped 3 duplicate entries")
-            out, err = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stderr(err):
-                cli.main(["balance", paths[0]], out=out)
-            self.assertIn("1000  Cash  3,400.00", out.getvalue().splitlines())
-            self.assertEqual(err.getvalue(), "")
+            out, err = cli_process("balance", *paths)
+            self.assertIn("1000  Cash  2,200.00", out)
+            self.assertIn("5000  Rent  3,600.00", out)
+            self.assertEqual(err.strip(), "skipped 3 duplicate entries")
+            out, err = cli_process("statement", "5000", *paths)
+            self.assertEqual([l.split("  ")[0] for l in out if l.strip()], ["2026-01-06", "2026-02-03", "2026-03-02"])
+            self.assertEqual(err.strip(), "skipped 3 duplicate entries")
+            out, err = cli_process("balance", paths[0])
+            self.assertIn("1000  Cash  3,400.00", out)
+            self.assertEqual(err, "")
 
 
 if __name__ == "__main__":
