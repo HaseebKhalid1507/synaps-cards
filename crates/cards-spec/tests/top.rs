@@ -587,7 +587,7 @@ fn check_strip(s: &State, what: &str) {
 
 #[test]
 fn seeded_streams_keep_one_block_on_top() {
-    let mut r = Rng(0xb7_70_9a11);
+    let mut r = Rng(0xb770_9a11);
     let mut seen = [0usize; 4];
     for case in 0..60 {
         let h = stream(&mut r, 30);

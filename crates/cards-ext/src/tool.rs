@@ -65,19 +65,20 @@ impl Refusal {
     }
 }
 
-/// `initialize`'s result: protocol 1 and the tools, `ui` with cards-spec's
-/// `schema.json` as its input schema (§1.4), then, when `blocks` is on,
-/// `block` with `schema-blocks.json` (`docs/blocks.md` §1.1): [`declare`]
-/// in `blocks/1`. Off, `block` isn't declared at all, so its description
-/// costs nothing.
+/// `initialize`'s result before B7, for the tests: [`declare`] in
+/// `blocks/1` when `blocks` is on.
+#[cfg(test)]
 pub fn initialize(blocks: bool) -> Value {
     declare(blocks.then_some(cards_spec::block::CATALOG))
 }
 
-/// [`initialize`]'s result with `block` offered in a catalog (B7), or off
-/// (`None`): its description ([`block::description`]) and its schema
-/// (`cards_spec::block::schema`) are the catalog's. In `blocks/1` they are
-/// the ones `initialize(true)` always declared.
+/// `initialize`'s result: protocol 1 and the tools, `ui` with cards-spec's
+/// `schema.json` as its input schema (§1.4), then, when `blocks` is on
+/// (`Some`, the catalog offered, B7), `block` with the catalog's
+/// description ([`block::description`]) and schema
+/// (`cards_spec::block::schema`): in `blocks/1`, §2.6's four lines and
+/// `schema-blocks.json`, as before B7 (`docs/blocks.md` §1.1). Off, `block`
+/// isn't declared at all, so its description costs nothing.
 pub fn declare(blocks: Option<u32>) -> Value {
     let schema: Value = serde_json::from_str(cards_spec::SCHEMA).expect("cards-spec's schema.json is JSON");
     let mut tools = vec![json!({ "name": NAME, "description": DESCRIPTION.trim_end(), "input_schema": schema })];
