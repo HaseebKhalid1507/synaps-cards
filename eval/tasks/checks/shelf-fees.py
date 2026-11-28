@@ -1,3 +1,4 @@
+import contextlib
 import datetime
 import io
 import json
@@ -121,8 +122,17 @@ class Check(unittest.TestCase):
         self.assertEqual(after.owed("m1"), 175)
         lines, _ = run_cli(after, "owed", "FILE")
         self.assertEqual(lines, ["m1  Ada  1.75  (waived 0.75)", "m2  Grace  0.50"])
-        with self.assertRaises(ValueError):
-            run_cli(after, "waive", "FILE", "m2", "0.75", "Too much")
+    # Refused, however the CLI says so (the turn specifies the error, not how
+    # the CLI reports it): an error raised, a non-zero exit, or nothing done.
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                _, again = run_cli(after, "waive", "FILE", "m2", "0.75", "Too much")
+        except ValueError:
+            return
+        except SystemExit as e:
+            self.assertNotIn(e.code, (0, None), "refused, not a success")
+            return
+        self.assertEqual((again.owed("m1"), again.owed("m2")), (175, 50), "nothing more was waived")
 
 
 if __name__ == "__main__":

@@ -1,3 +1,4 @@
+import contextlib
 import csv
 import datetime
 import io
@@ -105,9 +106,18 @@ class Check(unittest.TestCase):
         lines, _ = run_cli({"j.csv": CSV + GBP, "r.csv": "currency,rate\nUSD,0.5\nGBP,2\n"},
                            "balance", "j.csv", "--currency", "EUR", "--rates", "r.csv")
         self.assertIn("1000  Cash  570.02", lines)
+        # Refused, however the CLI says so: a ValueError, a non-zero exit, or no
+        # balance printed.
         for bad in ("EUR,abc", "EUR,-1.2", "EUR,0", "eur,1.08"):
-            with self.assertRaises(ValueError, msg=bad):
-                run_cli({"j.csv": CSV + GBP, "r.csv": f"currency,rate\n{bad}\nGBP,1.2649\n"}, "balance", "j.csv", "--rates", "r.csv")
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    lines, _ = run_cli({"j.csv": CSV + GBP, "r.csv": f"currency,rate\n{bad}\nGBP,1.2649\n"}, "balance", "j.csv", "--rates", "r.csv")
+            except ValueError:
+                continue
+            except SystemExit as e:
+                self.assertNotIn(e.code, (0, None), bad)
+                continue
+            self.assertFalse([l for l in lines if l.startswith(("1000", "4000"))], (bad, lines))
 
 
 if __name__ == "__main__":

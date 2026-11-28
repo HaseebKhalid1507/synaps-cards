@@ -1,3 +1,4 @@
+import contextlib
 import datetime
 import io
 import json
@@ -82,8 +83,18 @@ class Check(unittest.TestCase):
         self.assertEqual(after.members["m2"].expires, d("2027-04-01"))
         lines, after = run_cli(self.lib(), "extend", "FILE", "m3", "--today", "2026-04-01", "--days", "30")
         self.assertEqual((lines, after.members["m3"].expires), (["m3  expires 2026-07-30"], d("2026-07-30")))
-        with self.assertRaises(ValueError):
-            run_cli(self.lib(), "extend", "FILE", "m1", "--today", "2026-04-01")
+    # Refused, however the CLI says so (the turn specifies the error, not how
+    # the CLI reports it): an error raised, a non-zero exit, or nothing done.
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                lines, after = run_cli(self.lib(), "extend", "FILE", "m1", "--today", "2026-04-01")
+        except ValueError:
+            return
+        except SystemExit as e:
+            self.assertNotIn(e.code, (0, None), "refused, not a success")
+            return
+        self.assertFalse([l for l in lines if "expires" in l], lines)
+        self.assertIsNone(after.members["m1"].expires, "a membership that never expires is left so")
 
 
 if __name__ == "__main__":

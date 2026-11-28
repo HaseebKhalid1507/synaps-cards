@@ -89,9 +89,18 @@ class Check(unittest.TestCase):
         lines, _ = run_cli({"j.csv": sample_csv(), "b.csv": BUDGET}, "variance", "j.csv", "b.csv", "--year", "2026")
         self.assertEqual([l.split() for l in lines], [["4000", "Sales", "500.00", "800.00", "300.00"],
                                                       ["5000", "Rent", "2,200.00", "2,400.00", "200.00"]])
+        # Both, or neither: refused, however the CLI says so (a usage error, a
+        # ValueError, or no rows printed).
         for args in (("--month", "2026-01", "--year", "2026"), ()):
-            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
-                run_cli({"j.csv": sample_csv(), "b.csv": BUDGET}, "variance", "j.csv", "b.csv", *args)
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    lines, _ = run_cli({"j.csv": sample_csv(), "b.csv": BUDGET}, "variance", "j.csv", "b.csv", *args)
+            except ValueError:
+                continue
+            except SystemExit as e:
+                self.assertNotIn(e.code, (0, None), args)
+                continue
+            self.assertFalse([l for l in lines if l.split()[:1] in (["4000"], ["5000"])], (args, lines))
 
 
 if __name__ == "__main__":
