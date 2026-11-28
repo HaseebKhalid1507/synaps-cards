@@ -148,7 +148,9 @@ fn the_blocks_1_corpus_reads_the_same_under_blocks_2() {
 #[test]
 fn a_result_binds_only_where_its_catalog_is_read() {
     let one = parse_call(&json!({ "ops": [note("cause")] })).unwrap();
-    let two = parse_call_in(&json!({ "ops": [note("cause"), status_on_top("mission")] }), CATALOG_TOP).unwrap();
+    let two = parse_call_in(&json!({ "ops": [note("cause"), status_on_top("mission")] }), CATALOG_TOP);
+    assert!(two.is_ok(), "{two:?}");
+    let two = two.unwrap();
     assert_eq!((one.catalog(), two.catalog()), (CATALOG, CATALOG_TOP));
     let stamp = |b: &block::Batch, catalog: u32| Receipt { catalog, ..b.receipt() };
     for (what, batch, receipt, reads_1, reads_2) in [
