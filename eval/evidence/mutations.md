@@ -1,11 +1,11 @@
-# eval/mutate.py at b2dbcef
+# eval/mutate.py at ed935c7
 
-On bella, in a clean clone at `b2dbcef` (the code `eval/b5`, `eval/run.py`, `eval/tasks`, `eval/tests` and `docs/` are the same at every later commit of this PR), under Python 3.14.10, 6 jobs: `python3 eval/mutate.py --jobs 6`. The suite passed first, 185 tests on Python 3.14.10 and 3.12.13, and the pass ran its own baseline on an unmutated copy (its first line).
+On bella, in a clean clone at `ed935c7`, under Python 3.14.10, 6 jobs: `python3 eval/mutate.py --jobs 6`. The suite passed first, 195 tests on Python 3.14.10 and 3.12.13, and the pass ran its own baseline on an unmutated copy (its first line).
 
-Round 5 adds 41 mutations (188 in all), each tagged with its finding: 34 for R4-1 (single-agent: the daemon's config and every arm's, the delegation tools, a worker's span, events, usage and report, the paid-request count, the harness's record and its stop, eligibility, the pilot, and 2 of `docs/blocks.md`) and 7 for R4-2 (the chat adapter reads everything: `reasoning_details`, output details, content parts, unread fields). One R3-1 mutation's anchor follows R4-2's code (`chat_shape`'s text). Round 4's pass at `93a5229` read 147 of 147.
+Round 6 adds 16 mutations (204 in all), for broker auth: the flag's refusals (a real run on the broker without `--allow-real-run-on-broker`, the flag without broker auth), the account pin (dropped, or `auto` taken), the pilot holding the broker's credential, a real run's record, the identity block and the OAuth betas, the token's refetch (near expiry, after a 401), the backoff (none, retry-after unread, any error retried), the vended account unchecked, unpaced calls, and `report.md` hiding the deviation. The task set's revision adds no mutation: its checks are proved by the suite's own `test_every_check_fails_at_the_start_and_passes_solved`. Round 5's pass at `b2dbcef` read 188 of 188.
 
 ```
-baseline, unmutated: Ran 185 tests in 27.049s /  / OK
+baseline, unmutated: Ran 195 tests in 32.037s /  / OK
 - turn: queued_auto (the user's missed steer) isn't user-initiated: caught by 1: test_classify.Turns.test_who_started_a_turn
 - turn: event_auto counts as user-initiated: caught by 1: test_classify.Turns.test_who_started_a_turn
 - round: a reset keeps what the round drew: caught by 2: test_classify.Turns.test_a_reset_drops_what_the_round_drew, test_classify.Turns.test_a_streamed_call_reset_mid_arguments_is_drawn_again_whole
@@ -112,7 +112,7 @@ baseline, unmutated: Ran 185 tests in 27.049s /  / OK
 - judge: the numbers found in prose (R2-5): caught by 3: test_taskset.Checks.test_every_expect_passes_its_reference_and_refuses_its_wrong_answers, test_taskset.Checks.test_numbers_and_items_are_read_as_the_docs_say, test_taskset.Checks.test_the_right_tokens_under_a_negation_fail
 - judge: the form searched for, not whole (R2-5): caught by 1: test_taskset.Checks.test_the_right_tokens_under_a_negation_fail
 - judge: the turn's narration is the answer (R2-5): caught by 1: test_harness.FinalText.test_the_answer_is_the_last_response_with_text_not_the_narration
-- task: shelf-subjects's OR unsaid (R2-7): caught by 4: test_harness.Eligibility.test_a_real_run_takes_three_repeats, test_harness.Pilot.test_it_takes_its_own_approval_and_relaxes_nothing, test_taskset.Checks.test_shelf_subjects_states_the_rule_its_check_holds, test_taskset.Shape.test_the_set_is_frozen
+- task: shelf-subjects's OR unsaid (R2-7): caught by 5: test_harness.Eligibility.test_a_real_run_takes_three_repeats, test_harness.OnBroker.test_a_real_run_on_the_broker_takes_its_flag_written_out, test_harness.Pilot.test_it_takes_its_own_approval_and_relaxes_nothing, test_taskset.Checks.test_shelf_subjects_states_the_rule_its_check_holds, test_taskset.Shape.test_the_set_is_frozen
 - count: the result's framing is block-call output (R2-4): caught by 6: test_count.OneCallAlone.test_any_part_the_chat_adapter_doesnt_read_is_named_and_excluded, test_count.OneCallAlone.test_shadys_reasoning_details_are_excluded_never_framing, test_count.OneCallAlone.test_shadys_second_call_is_excluded_never_framing, test_count.OutputControl.test_an_unsound_output_control_cant_flip_the_default, test_count.OutputControl.test_the_calls_framing_is_measured_on_output_and_the_results_is_input, test_count.OutputControl.test_the_results_framing_is_input_once_per_round_after_it_never_block_output
 - count: the result's framing not charged as input (R2-4): caught by 1: test_count.OutputControl.test_the_results_framing_is_input_once_per_round_after_it_never_block_output
 - count: no output control can flip the default (R2-4): caught by 1: test_count.OutputControl.test_with_no_output_control_the_allowance_is_output_and_cant_flip_the_default
@@ -133,7 +133,7 @@ baseline, unmutated: Ran 185 tests in 27.049s /  / OK
 - providers: a chat response's text dropped (R3-1): caught by 1: test_count.OneCallAlone.test_text_or_reasoning_with_the_call_is_excluded
 - providers: a chat response's reasoning dropped (R3-1): caught by 2: test_count.OneCallAlone.test_shadys_reasoning_details_are_excluded_never_framing, test_count.OneCallAlone.test_text_or_reasoning_with_the_call_is_excluded
 - providers: a chat response cut off at the cap is by the call (R3-1): caught by 1: test_count.OneCallAlone.test_a_cut_off_unreported_or_unreadable_response_is_excluded
-- providers: Anthropic's forced call isn't paid (R2-4): caught by 3: test_count.OneCallAlone.test_shadys_second_call_is_excluded_never_framing, test_count.OneCallAlone.test_text_or_reasoning_with_the_call_is_excluded, test_harness.Spend.test_a_forced_call_is_read_and_paid_on_both_providers_and_the_scripted_model
+- providers: Anthropic's forced call isn't paid (R2-4): caught by 4: test_count.OneCallAlone.test_shadys_second_call_is_excluded_never_framing, test_count.OneCallAlone.test_text_or_reasoning_with_the_call_is_excluded, test_harness.OnBroker.test_a_forced_call_is_paid_and_carries_the_identity_too, test_harness.Spend.test_a_forced_call_is_read_and_paid_on_both_providers_and_the_scripted_model
 - estimate: the proxy probes priced as pairs (R2-8): caught by 1: test_harness.Estimate.test_the_paid_probes_are_the_requests_calibrate_makes
 - estimate: the D8 tasks left out of the full run (R2-8): caught by 2: test_harness.Estimate.test_the_budget_at_the_margin_covers_the_long_scenario_by_15_percent, test_harness.Spend.test_the_estimate_counts_the_whole_matrix
 - report: a record's own mode unread, only the meta's (R3-2): caught by 3: test_harness.Eligibility.test_pilot_records_never_qualify_whatever_the_meta_says, test_harness.Pilot.test_it_runs_off_once_through_the_same_runner_ledger_and_stop, test_harness.Pilot.test_what_it_writes_says_pilot_and_no_report_makes_it_data
@@ -194,5 +194,21 @@ baseline, unmutated: Ran 185 tests in 27.049s /  / OK
 - providers: an unread message field taken for nothing (R4-2): caught by 1: test_count.OneCallAlone.test_any_part_the_chat_adapter_doesnt_read_is_named_and_excluded
 - providers: an empty field is an unread part (R4-2): caught by 1: test_count.OneCallAlone.test_any_part_the_chat_adapter_doesnt_read_is_named_and_excluded
 - providers: audio read as nothing (R4-2): caught by 1: test_count.OneCallAlone.test_any_part_the_chat_adapter_doesnt_read_is_named_and_excluded
-188/188 caught by a named test, 0 survived, 0 bad (anchors, imports) or unclassified
+- run: a real run on the broker without its flag (broker): caught by 2: test_harness.OnBroker.test_a_real_run_on_the_broker_takes_its_flag_written_out, test_harness.Pilot.test_broker_auth_is_the_pilots_only
+- run: the flag taken without broker auth (broker): caught by 1: test_harness.OnBroker.test_a_real_run_on_the_broker_takes_its_flag_written_out
+- run: the account not pinned (broker): caught by 2: test_harness.OnBroker.test_a_real_run_on_the_broker_gives_its_own_calls_the_broker_and_says_so, test_harness.Pilot.test_broker_auth_gives_the_daemon_the_broker_and_no_key
+- run: auto taken for a pin (broker): caught by 1: test_harness.Pilot.test_broker_auth_is_the_pilots_only
+- run: the pilot holds the broker's credential (broker): caught by 1: test_harness.Pilot.test_broker_auth_gives_the_daemon_the_broker_and_no_key
+- run: a real run's record says the pilot's (broker): caught by 1: test_harness.OnBroker.test_a_real_run_on_the_broker_gives_its_own_calls_the_broker_and_says_so
+- providers: no identity block on OAuth (broker): caught by 2: test_harness.OnBroker.test_a_forced_call_is_paid_and_carries_the_identity_too, test_harness.OnBroker.test_its_calls_carry_the_brokers_token_and_lead_with_the_identity
+- providers: not the engine's OAuth betas (broker): caught by 1: test_harness.OnBroker.test_its_calls_carry_the_brokers_token_and_lead_with_the_identity
+- providers: a 401 not fetched again (broker): caught by 1: test_harness.OnBroker.test_a_token_is_fetched_again_near_its_expiry_and_after_a_401
+- providers: a token used to its last second (broker): caught by 1: test_harness.OnBroker.test_a_token_is_fetched_again_near_its_expiry_and_after_a_401
+- providers: a busy answer retried at once (broker): caught by 1: test_harness.OnBroker.test_a_busy_account_is_waited_out_never_in_a_tight_loop
+- providers: retry-after not read (broker): caught by 1: test_harness.OnBroker.test_a_busy_account_is_waited_out_never_in_a_tight_loop
+- providers: any error retried (broker): caught by 2: test_harness.OnBroker.test_a_busy_account_is_waited_out_never_in_a_tight_loop, test_harness.OnBroker.test_a_token_is_fetched_again_near_its_expiry_and_after_a_401
+- providers: the vended account not checked (broker): caught by 1: test_harness.OnBroker.test_its_calls_are_paced_and_its_account_is_the_pinned_one
+- providers: calls not paced (broker): caught by 1: test_harness.OnBroker.test_its_calls_are_paced_and_its_account_is_the_pinned_one
+- report: report.md hides the deviation (broker): caught by 1: test_harness.OnBroker.test_a_real_run_on_the_broker_gives_its_own_calls_the_broker_and_says_so
+204/204 caught by a named test, 0 survived, 0 bad (anchors, imports) or unclassified
 ```
