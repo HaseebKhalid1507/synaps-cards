@@ -331,6 +331,23 @@ MUTATIONS = [
      '    other += [f"an unread part: {k}" for k in sorted(m) if k not in CHAT_READ and m[k] not in (None, "", [], {})]\n', "    other += []\n"),
     ("providers: an empty field is an unread part (R4-2)", P, 'k not in CHAT_READ and m[k] not in (None, "", [], {})]', "k not in CHAT_READ and m[k] is not None]"),
     ("providers: audio read as nothing (R4-2)", P, '"reasoning_details", "refusal")  # chat_shape', '"reasoning_details", "refusal", "audio")  # chat_shape'),
+    # Broker auth (run.py's "The pilot's credential"; providers.py's `Broker`)
+    ("run: a real run on the broker without its flag (broker)", U, "(a.pilot or a.allow_real_run_on_broker)):", "True):"),
+    ("run: the flag taken without broker auth (broker)", U, 'if a.allow_real_run_on_broker and (a.auth != "broker" or a.pilot):', "if False:"),
+    ("run: the account not pinned (broker)", U, '"SYNAPS_ACCOUNT_ANTHROPIC": a.broker_account, ', ""),
+    ("run: auto taken for a pin (broker)", U, ' or a.broker_account == "auto":', ":"),
+    ("run: the pilot holds the broker's credential (broker)", U, 'None if getattr(a, "pilot", False) else providers.Broker(', "providers.Broker("),
+    ("run: a real run's record says the pilot's (broker)", U, '"broker_real" if auth == "broker" and not getattr(a, "pilot", False) else auth', "auth"),
+    ("providers: no identity block on OAuth (broker)", P, '[{"type": "text", "text": IDENTITY}] + ', ""),
+    ("providers: not the engine's OAuth betas (broker)", P, '"anthropic-beta": OAUTH_BETA}', '"anthropic-beta": "oauth-2025-04-20"}'),
+    ("providers: a 401 not fetched again (broker)", P, "if e.code == 401 and not renewed:", "if False:"),
+    ("providers: a token used to its last second (broker)", P, "now_ms + self.MARGIN_MS >= self._expires", "now_ms >= self._expires"),
+    ("providers: a busy answer retried at once (broker)", P, "                self.sleep(pause)\n", ""),
+    ("providers: retry-after not read (broker)", P, "pause = min(max(float(after), 1.0), self.LONGEST_WAIT) if after else wait", "pause = wait"),
+    ("providers: any error retried (broker)", P, "if not busy or attempt == self.TRIES:", "if attempt == self.TRIES:"),
+    ("providers: the vended account not checked (broker)", P, 'if v.get("account") not in (None, self.account):', "if False:"),
+    ("providers: calls not paced (broker)", P, "            self.pace()\n", ""),
+    ("report: report.md hides the deviation (broker)", R, "f\"**Disclosed deviation** ({auth.get('credential')}, account", "f\"({auth.get('credential')}, account"),
 ]
 
 
