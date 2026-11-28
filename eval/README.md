@@ -39,6 +39,9 @@ python3 eval/run.py --estimate
 # model B5b will run; its own approval. Never B6 data (run.py's docs).
 ANTHROPIC_API_KEY=… python3 eval/run.py --pilot --provider anthropic --model claude-… \
     --budget-usd 8 --approved pilot:claude-…@8 --synaps PATH --work DIR
+# Or on a Synaps auth broker's OAuth (the pilot's only; a disclosed deviation, run.py's docs).
+SYNAPS_AUTH_ENDPOINT=… SYNAPS_MACHINE_TOKEN=… python3 eval/run.py --pilot --provider anthropic --auth broker \
+    --model claude-… --budget-usd 8 --approved pilot:claude-…@8 --synaps PATH --work DIR
 
 # A real run spends money: it needs the approval written out, synaps-desk's
 # adapter and the credential in the environment (run.py's docs).
