@@ -11,7 +11,10 @@ it means anything, and the pass stops. A mutation counts as caught only
 if a named test failed on it; a test module that fails to import is no
 test, so that run is bad, and so is one whose anchor isn't found exactly
 once. The pass is good only with every mutation caught: a survivor is a
-rule no test holds.
+rule no test holds. A mutation of a hidden check (`tasks/checks/`) is
+frozen again in its copy (the set's digest, `tasks/set.sha256`): the
+digest's own test would catch any edit of the set, so what has to catch
+it is a test of what the check holds (review #14 round 6, R6-3).
 
     python3 eval/mutate.py [--jobs N] [--out FILE] [--anchors] [FILTER]
 
@@ -34,6 +37,8 @@ EVAL = Path(__file__).resolve().parent
 C, T, N, K, R = "b5/classify.py", "b5/turns.py", "b5/count.py", "b5/calibrate.py", "b5/report.py"
 H, S, D, P, X = "b5/harness.py", "b5/spend.py", "b5/desk.py", "b5/providers.py", "b5/taskset.py"
 E, M, U, J = "b5/estimate.py", "b5/daemon.py", "run.py", "tasks/set.json"
+B = "b5/broker.py"
+CK = "tasks/checks/"  # a hidden check: its mutation is frozen again (module docs)
 A = "../docs/blocks.md"  # §2.8, the authority: the copy holds docs/ beside eval/
 
 MUTATIONS = [
@@ -347,6 +352,82 @@ MUTATIONS = [
     ("providers: any error retried (broker)", P, "if not busy or attempt == self.TRIES:", "if attempt == self.TRIES:"),
     ("providers: the vended account not checked (broker)", P, 'if v.get("account") not in (None, self.account):', "if False:"),
     ("providers: calls not paced (broker)", P, "            self.pace()\n", ""),
+    # The broker's credential stays in the harness (review #14 round 6, R6-1: b5/broker.py's relay, daemon.py's tools' environment)
+    ("daemon: a session's tools inherit the daemon's environment (R6-1)", M, '"client_version": version, "env": env,', '"client_version": version, "env": None,'),
+    ("daemon: the tools' environment has the provider's too (R6-1)", M, "        return [[k, own[k]] for k in TOOL_ENV if k in own]",
+     "        return [[k, v] for k, v in self.env().items()]"),
+    ("daemon: a provider variable stands in for the daemon's own (R6-1)", M, "        own = self.own_env()\n        return [[k,", "        own = self.env()\n        return [[k,"),
+    ("daemon: a session opens with no environment (R6-1)", M, "        if not env:\n            raise ValueError(", "        if False:\n            raise ValueError("),
+    ("run: the daemon gets the machine token (R6-1)", U, '"SYNAPS_MACHINE_TOKEN": relay.token,', '"SYNAPS_MACHINE_TOKEN": cred["SYNAPS_MACHINE_TOKEN"],'),
+    ("run: the daemon gets the broker itself (R6-1)", U, '{"SYNAPS_AUTH_ENDPOINT": relay.url,', '{"SYNAPS_AUTH_ENDPOINT": cred["SYNAPS_AUTH_ENDPOINT"],'),
+    ("run: the credential left in the harness's environment (R6-1)", U, "(os.environ.pop(k, None) or", "(os.environ.get(k) or"),
+    ("run: a real run's own calls skip the relay (R6-1)", U, "providers.Broker(relay.url, relay.token, a.broker_account)",
+     'providers.Broker(cred["SYNAPS_AUTH_ENDPOINT"], cred["SYNAPS_MACHINE_TOKEN"], a.broker_account)'),
+    ("broker: the relay takes any bearer (R6-1)", B, '        if authorization != f"Bearer {self.token}":\n', "        if False:\n"),
+    ("broker: the relay takes the machine token for the run's (R6-1)", B, 'if authorization != f"Bearer {self.token}":',
+     'if authorization not in (f"Bearer {self.token}", f"Bearer {self._machine}"):'),
+    ("broker: the relay takes any route (R6-1)", B, 'if method != "GET" or route not in self.ROUTES:', 'if method != "GET":'),
+    ("broker: the relay takes a POST (R6-1)", B, 'if method != "GET" or route not in self.ROUTES:', "if route not in self.ROUTES:"),
+    ("broker: the relay takes any account (R6-1)", B, 'keep_blank_values=True) != {"provider": [PROVIDER], "account": [self.account]}:',
+     'keep_blank_values=True).get("provider") != [PROVIDER]:'),
+    ("broker: the relay takes other parameters (R6-1)", B, "if urllib.parse.parse_qs(query, keep_blank_values=True) != {",
+     'if {k: v for k, v in urllib.parse.parse_qs(query).items() if k in ("provider", "account")} != {'),
+    ("broker: /token not rate-guarded (R6-1)", B, "                if len(self._recent) > self.TOKEN_LIMIT:", "                if False:"),
+    ("broker: the run's token sent on to the broker (R6-1)", B, 'headers={"authorization": f"Bearer {self._machine}", "accept"',
+     'headers={"authorization": f"Bearer {self.token}", "accept"'),
+    ("broker: a refused request reaches the broker (R6-1)", B, "        if why is not None:\n            status, body", "        if why is not None and False:\n            status, body"),
+    ("broker: the relay logs a query's values (R6-1)", B, '"route": route, "status": status})', '"route": h.path, "status": status})'),
+    ("broker: the run's token is the same every run (R6-1)", B, "self.token = secrets.token_hex(32)", 'self.token = "0" * 64'),
+    # A pinned run checks its account's headroom (review #14 round 6, R6-2: b5/broker.py's `headroom` and `Guard`, run.py)
+    ("broker: the refusal at 95%, not 90% (R6-2)", B, "REFUSE_AT = 90.0", "REFUSE_AT = 95.0"),
+    ("broker: 90% exactly has headroom (R6-2)", B, "elif p >= REFUSE_AT:", "elif p > REFUSE_AT:"),
+    ("broker: critical read as normal (R6-2)", B, '        if sev == "critical":\n', "        if False:\n"),
+    ("broker: a window's limit_reached unread (R6-2)", B, '        if w.get("limit_reached") is True:\n', "        if False:\n"),
+    ("broker: an unknown percent has headroom (R6-2)", B, '        if p is None:\n            why.append(f"window', '        if p is None and False:\n            why.append(f"window'),
+    ("broker: another account's snapshot taken (R6-2)", B, ' or snapshot.get("account") != account:', ":"),
+    ("broker: a stale snapshot taken (R6-2)", B, "elif now_ms - seen > MAX_AGE_MS or seen - now_ms > SKEW_MS:", "elif seen - now_ms > SKEW_MS:"),
+    ("broker: a snapshot from the future taken (R6-2)", B, "elif now_ms - seen > MAX_AGE_MS or seen - now_ms > SKEW_MS:", "elif now_ms - seen > MAX_AGE_MS:"),
+    ("broker: no observed_at taken (R6-2)", B, '        why.append("the snapshot has no observed_at")', "        pass"),
+    ("broker: the provider's limit_reached unread (R6-2)", B, 'for flag in ("limit_reached", "spend_control_reached"):', 'for flag in ("spend_control_reached",):'),
+    ("broker: spend_control_reached unread (R6-2)", B, 'for flag in ("limit_reached", "spend_control_reached"):', 'for flag in ("limit_reached",):'),
+    ("broker: no account window has headroom (R6-2)", B, '        why.append("the snapshot has no account window")', "        pass"),
+    ("broker: the run's model's window unread (R6-2)", B, ' or (scope.get("kind") == "model" and model_matches(scope.get("model"), model)):', ":"),
+    ("broker: every model's window applies (R6-2)", B, ' and model_matches(scope.get("model"), model)):', "):"),
+    ("broker: a feature's window applies (R6-2)", B, 'if scope.get("kind") == "account" or (', 'if scope.get("kind") in ("account", "feature") or ('),
+    ("broker: the model's availability unread (R6-2)", B, 'and model_matches(m.get("model"), model) and m.get("availability") != "available":',
+     "and False:"),
+    ("broker: an unread snapshot has headroom (R6-2)", B, "    if status != 200 or not isinstance(snapshot, dict):\n        return [f\"no usable",
+     "    if not isinstance(snapshot, dict):\n        return [f\"no usable"),
+    ("broker: a model entry matches anywhere in the id (R6-2)", B, "            if not rest or (len(rest) == 1 and is_date(rest[0])):", "            if True:"),
+    ("broker: a one-token entry matches a substring (R6-2)", B, "        return want[0] in have\n", "        return want[0] in req\n"),
+    ("broker: a reading not written down (R6-2)", B, '                f.write(json.dumps(rec) + "\\n")', "                pass"),
+    ("run: no preflight (R6-2)", U, '            guard.check("before the run")\n', "            pass\n"),
+    ("run: a refused preflight goes on (R6-2)", U, '            raise SystemExit(f"nothing ran, nothing was spent: {e}") from None', "            pass"),
+    ("run: no reading before the calibration (R6-2)", U, '        if guard is not None:\n            guard.check("before the calibration")\n', ""),
+    ("run: no reading before each run (R6-2)", U, '            if guard is not None:\n                guard.check(f"before run {n} of {len(order)}")\n', ""),
+    ("run: a headroom stop recorded as over budget (R6-2)", U,
+     'return f"no headroom: {e}" if isinstance(e, broker.NoHeadroom) else f"over budget: {e}"', 'return f"over budget: {e}"'),
+    ("run: the readings not in the record (R6-2)", U, '    return {"headroom": {"reads": len(guard.reads),', '    return {"readings": {"reads": len(guard.reads),'),
+    # The repaired judges observe a refusal (review #14 round 6, R6-3: tasks/checks, tests/fixtures/judge_variants.json)
+    *[(f"check: {c} takes a silent success (R6-3)", f"{CK}{c}.py", "    return status != 0 or bool(err.strip())", "    return True")
+      for c in ("shelf-import", "shelf-expiry", "shelf-fees", "ledger-currency", "ledger-budget")],
+    *[(f"check: {c} discards main's status (R6-3)", f"{CK}{c}.py",
+       "from {p} import cli; sys.exit(cli.main(sys.argv[1:]))".format(p=c.split("-")[0]), "from {p} import cli; cli.main(sys.argv[1:])".format(p=c.split("-")[0]))
+      for c in ("shelf-import", "ledger-budget", "ledger-dupes")],
+    *[(f"check: {c} skips the saved state (R6-3)", f"{CK}{c}.py", anchor_, "        pass")
+      for c, anchor_ in (("shelf-import", '        self.assertEqual(after, before, "the strict import added nothing, and saved nothing")'),
+                         ("shelf-expiry", '        self.assertEqual(after, before, "a membership that never expires is left so, and nothing else changed")'),
+                         ("shelf-fees", '        self.assertEqual(again, before, "nothing more was waived, and nothing else changed")'))],
+    ("check: shelf-import takes success output with its refusal (R6-3)", f"{CK}shelf-import.py",
+     '        self.assertFalse([l for l in lines if l.startswith(("added", "bad lines"))], lines)\n        self.assertEqual(after, before,', "        self.assertEqual(after, before,"),
+    ("check: ledger-dupes takes a failure status (R6-3)", f"{CK}ledger-dupes.py",
+     '            status, out, err = cli_process("balance", *paths)\n            self.assertEqual(status, 0, err)\n',
+     '            status, out, err = cli_process("balance", *paths)\n'),
+    # The definition control counts the engine's prefix as sent (review #14 round 6, R6-4)
+    ("providers: a captured prefix's system flattened (R6-4)", P, '    return {"system": req.get("system") or "", "tools"',
+     '    return {"system": _text(req.get("system")) if isinstance(req.get("system"), list) else req.get("system") or "", "tools"'),
+    ("providers: a captured prefix led by a second identity (R6-4)", P, "        if isinstance(system, list):\n            if system:",
+     "        if isinstance(system, list) and self.broker is None:\n            if system:"),
     ("report: report.md hides the deviation (broker)", R, "f\"**Disclosed deviation** ({auth.get('credential')}, account", "f\"({auth.get('credential')}, account"),
 ]
 
@@ -384,6 +465,9 @@ def one(m):
         if text.count(old) != 1:
             return "bad", f"- {name}: BAD ANCHOR ({text.count(old)} matches in {rel})"
         f.write_text(text.replace(old, new))
+        if rel.startswith(CK):
+            subprocess.run([sys.executable, "-c", "from b5 import taskset; d = taskset.digest(); p = taskset.FROZEN; "
+                            "t = p.read_text(); p.write_text(t.replace(t.split()[0], d))"], cwd=tmp / "eval", check=True)
         r = suite(tmp)
         failed = sorted(set(re.findall(r"^(?:FAIL|ERROR): (\S+) \((\S+)\)", r.stderr, re.M)))
         names = sorted({cls for _, cls in failed})  # `module.Class.test`
