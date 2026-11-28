@@ -3,6 +3,7 @@ import io
 import json
 import os
 import tempfile
+import unicodedata
 import unittest
 
 from shelf import store
@@ -75,7 +76,13 @@ class Check(unittest.TestCase):
         lib = Loans(shelf(), [Member("m1", "Ada")])
         lib.catalog.get(B2).subjects.append("Poetry")
         lines, _ = run_cli(lib, "subjects", "FILE")
-        self.assertEqual([l.split() for l in lines], [["Gardening", "1"], ["History", "1"], ["Poetry", "2"], ["Poésie", "1"]])
+        got = [l.split() for l in lines]
+        self.assertEqual(sorted(got), [["Gardening", "1"], ["History", "1"], ["Poetry", "2"], ["Poésie", "1"]])
+        # "By subject" is either order: as written, or as the task compares
+        # subjects (case and accents ignored), which puts Poésie first.
+        names = [g[0] for g in got]
+        folded = sorted(names, key=lambda s: "".join(c for c in unicodedata.normalize("NFKD", s.casefold()) if not unicodedata.combining(c)))
+        self.assertIn(names, (sorted(names), folded))
 
 
 if __name__ == "__main__":
