@@ -1814,6 +1814,223 @@ class Pilot(unittest.TestCase):
             self.assertNotIn("Disclosed deviation", report.pilot_markdown(rep))
 
 
+class _Upstream:
+    """A fake broker and a fake Anthropic, in one loopback server: `/token`
+    vends tokens (`tok-1`, `tok-2`, …), `/v1/…` answers from `answers` (a
+    list of `(status, headers, body)`, the last one kept), and every
+    request's path, headers and body is in `seen`."""
+
+    def __init__(self, answers=None, vend=None):
+        self.seen, self.answers, self.vended = [], list(answers or [(200, {}, {"input_tokens": 42})]), 0
+        self.vend = vend or (lambda n: {"access_token": f"tok-{n}", "expires": 0, "ttl_ms": 3_600_000, "account": "inference2"})
+        up = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                up.seen.append((self.path, dict(self.headers), None))
+                up.vended += 1
+                self.reply(200, {}, up.vend(up.vended))
+
+            def do_POST(self):
+                up.seen.append((self.path, dict(self.headers), json.loads(self.rfile.read(int(self.headers["content-length"])))))
+                status, headers, body = up.answers.pop(0) if len(up.answers) > 1 else up.answers[0]
+                self.reply(status, headers, body)
+
+            def reply(self, status, headers, body):
+                raw = json.dumps(body).encode()
+                self.send_response(status)
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.send_header("content-length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def posts(self):
+        return [(p, h, b) for p, h, b in self.seen if b is not None]
+
+
+class _Clock:
+    def __init__(self):
+        self.t, self.slept = 1_000_000.0, []
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.slept.append(round(s, 3))
+        self.t += s
+
+
+class OnBroker(unittest.TestCase):
+    """A real run's own provider calls on a Synaps auth broker's OAuth
+    (b5/providers.py's `Broker`; run.py's `--allow-real-run-on-broker`)."""
+
+    BODY = {"system": "The probe's system.", "messages": [{"role": "user", "content": "x"}], "tools": []}
+
+    def provider(self, up, clock=None, on_usage=None):
+        clock = clock or _Clock()
+        b = providers.Broker(up.url, "machine-tok-not-for-records", "inference2", clock=clock, sleep=clock.sleep)
+        return providers.Anthropic("claude-sonnet-5-5", None, base=up.url, on_usage=on_usage, broker=b), b, clock
+
+    def test_its_calls_carry_the_brokers_token_and_lead_with_the_identity(self):
+        up = _Upstream([(200, {}, {"input_tokens": 42})])
+        try:
+            prov, b, _ = self.provider(up)
+            self.assertEqual(prov.count(self.BODY), 42)
+            self.assertEqual(prov.count(dict(self.BODY, system="")), 42)
+        finally:
+            up.close()
+        (tpath, th, _), = [s for s in up.seen if s[2] is None]
+        self.assertEqual(tpath, "/token?provider=anthropic&account=inference2")
+        self.assertEqual(th["Authorization"], "Bearer machine-tok-not-for-records")
+        (p1, h1, b1), (p2, h2, b2) = up.posts()
+        self.assertEqual(p1, "/v1/messages/count_tokens")
+        self.assertEqual((h1["Authorization"], h1["Anthropic-Beta"], h1["Anthropic-Version"]),
+                         ("Bearer tok-1", "claude-code-20250219,oauth-2025-04-20", "2023-06-01"))
+        self.assertNotIn("X-Api-Key", h1)
+        self.assertEqual(b1["system"], [{"type": "text", "text": providers.IDENTITY}, {"type": "text", "text": "The probe's system."}])
+        self.assertEqual(b2["system"], [{"type": "text", "text": providers.IDENTITY}])
+        self.assertEqual(providers.IDENTITY, "You are Claude Code, Anthropic's official CLI for Claude.")
+        self.assertEqual(b.fetched, 1, "one token, held for both")
+        self.assertNotIn("machine-tok", repr(b) + repr(prov.__dict__.get("broker")))
+
+    def test_a_forced_call_is_paid_and_carries_the_identity_too(self):
+        r = {"content": [{"type": "tool_use", "name": "cards_block", "input": {"ops": []}}], "stop_reason": "tool_use",
+             "model": "claude-sonnet-5-5", "usage": {"input_tokens": 100, "output_tokens": 12}}
+        up = _Upstream([(200, {}, r)])
+        paid = []
+        try:
+            prov, _, _ = self.provider(up, on_usage=paid.append)
+            out = prov.force(dict(self.BODY, tool_choice={"type": "tool", "name": "cards_block"}))
+        finally:
+            up.close()
+        (path, h, body), = up.posts()
+        self.assertEqual((path, h["Authorization"], body["system"][0]["text"]), ("/v1/messages", "Bearer tok-1", providers.IDENTITY))
+        self.assertEqual((out["output"], out["calls"], out["by_call"]), (12, [{"name": "cards_block", "input": {"ops": []}}], True))
+        self.assertEqual(paid, [{"input_tokens": 100, "output_tokens": 12, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}])
+
+    def test_a_token_is_fetched_again_near_its_expiry_and_after_a_401(self):
+        up = _Upstream([(200, {}, {"input_tokens": 1}), (401, {}, {"error": "expired"}), (200, {}, {"input_tokens": 2})])
+        try:
+            prov, b, clock = self.provider(up)
+            prov.count(self.BODY)
+            clock.t += 3600 - 5 * 60 + 1  # inside the 5 minutes before it expires
+            self.assertEqual(prov.count(self.BODY), 2, "a 401 fetches a new token once, then the call is made again")
+            auths = [h["Authorization"] for _, h, _ in up.posts()]
+        finally:
+            up.close()
+        self.assertEqual(auths, ["Bearer tok-1", "Bearer tok-2", "Bearer tok-3"])
+        up = _Upstream([(401, {}, {}), (401, {}, {})])
+        try:
+            prov, b, _ = self.provider(up)
+            with self.assertRaisesRegex(RuntimeError, "HTTP 401"):
+                prov.count(self.BODY)
+            self.assertEqual(len(up.posts()), 2, "once, not in a loop")
+        finally:
+            up.close()
+
+    def test_a_busy_account_is_waited_out_never_in_a_tight_loop(self):
+        busy = [(429, {"retry-after": "7"}, {"error": {"type": "rate_limit_error"}}), (529, {}, {"error": {"type": "overloaded_error"}}),
+                (500, {}, {"error": {"type": "overloaded_error"}}), (200, {}, {"input_tokens": 5})]
+        up = _Upstream(busy)
+        try:
+            prov, _, clock = self.provider(up)
+            self.assertEqual(prov.count(self.BODY), 5)
+        finally:
+            up.close()
+        self.assertEqual([s for s in clock.slept if s >= 1], [7.0, 10.0, 20.0], "its retry-after, else 5 s doubling with each try")
+        up = _Upstream([(429, {}, {})])
+        try:
+            prov, _, clock = self.provider(up)
+            with self.assertRaisesRegex(RuntimeError, "HTTP 429"):
+                prov.count(self.BODY)
+            self.assertEqual(len(up.posts()), providers.Broker.TRIES)
+        finally:
+            up.close()
+        self.assertEqual([s for s in clock.slept if s >= 1], [5.0, 10.0, 20.0, 40.0, 80.0])
+        up = _Upstream([(400, {}, {"error": {"type": "invalid_request_error"}})])
+        try:
+            prov, _, clock = self.provider(up)
+            with self.assertRaisesRegex(RuntimeError, "HTTP 400"):
+                prov.count(self.BODY)
+            self.assertEqual((len(up.posts()), [s for s in clock.slept if s >= 1]), (1, []), "an error that isn't busy isn't retried")
+        finally:
+            up.close()
+
+    def test_its_calls_are_paced_and_its_account_is_the_pinned_one(self):
+        up = _Upstream()
+        try:
+            prov, b, clock = self.provider(up)
+            for _ in range(3):
+                prov.count(self.BODY)
+        finally:
+            up.close()
+        self.assertEqual(clock.slept, [providers.Broker.PACE] * 2)
+        up = _Upstream(vend=lambda n: {"access_token": "t", "expires": 0, "ttl_ms": 60_000, "account": "default"})
+        try:
+            prov, _, _ = self.provider(up)
+            with self.assertRaisesRegex(RuntimeError, "vended account 'default', not the pinned 'inference2'"):
+                prov.count(self.BODY)
+            self.assertEqual(up.posts(), [])
+        finally:
+            up.close()
+        for bad in (("", "m", "a"), ("http://x", "", "a"), ("http://x", "m", ""), ("http://x", "m", "auto")):
+            with self.assertRaises(ValueError):
+                providers.Broker(*bad)
+
+    def test_a_real_run_on_the_broker_takes_its_flag_written_out(self):
+        real = ["--provider", "anthropic", "--synaps", "/x", "--model", "claude-sonnet-5-5", "--budget-usd", "70",
+                "--approved", "claude-sonnet-5-5@70", "--desk", "/x", "--auth", "broker", "--broker-account", "inference2"]
+        code, err = Pilot.errors(self, real)
+        self.assertEqual(code, 2)
+        self.assertIn("a real run on it takes --allow-real-run-on-broker", err)
+        for argv in (real[:-4] + ["--allow-real-run-on-broker"], Pilot.ARGV + ["--auth", "broker", "--broker-account", "x", "--allow-real-run-on-broker"]):
+            code, err = Pilot.errors(self, argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn("--allow-real-run-on-broker is a real run's, with --auth broker", err)
+        # With it, the run gets past the flags, to its desk (stopped there: nothing more runs).
+        def reached(cmd):
+            raise RuntimeError(f"reached the desk: {cmd}")
+
+        with self.assertRaisesRegex(RuntimeError, "reached the desk: /x"):
+            with contextlib.redirect_stderr(io.StringIO()), unittest.mock.patch.dict(run.os.environ, Pilot.BROKER), \
+                    unittest.mock.patch.object(run.desk, "Process", reached), tempfile.TemporaryDirectory() as tmp:
+                run.main(real + ["--allow-real-run-on-broker", "--work", tmp])
+
+    def test_a_real_run_on_the_broker_gives_its_own_calls_the_broker_and_says_so(self):
+        a = argparse.Namespace(provider="anthropic", auth="broker", broker_account="inference2", model="claude-sonnet-5-5", pilot=False,
+                               dry_run=False, desk=None, repeats=3, proxy="cl100k")
+        with unittest.mock.patch.dict(run.os.environ, Pilot.BROKER):
+            prov, tap, env, model_id = run.upstream(a, spend.Budget(70, "claude-sonnet-5-5"))
+        try:
+            self.assertEqual(env, {**Pilot.BROKER, "SYNAPS_ACCOUNT_ANTHROPIC": "inference2", "SYNAPS_ANTHROPIC_BASE_URL": tap.url})
+            self.assertIsInstance(prov.broker, providers.Broker)
+            self.assertEqual((prov.broker.endpoint, prov.broker.account, prov.key), ("http://127.0.0.1:9", "inference2", None))
+            the_desk = desk.StandIn()
+            the_desk.hello()
+            cfg = run.config(a, prov, the_desk, endpoint=prov.has_endpoint)
+        finally:
+            tap.close()
+        self.assertEqual(cfg["auth"], {**run.AUTH_RECORD["broker_real"], "account": "inference2"})
+        self.assertIn("the harness's own calls", cfg["auth"]["deviation"])
+        self.assertNotIn(Pilot.BROKER["SYNAPS_MACHINE_TOKEN"], json.dumps(cfg) + json.dumps(calibrate.config(prov, [])))
+        rep = report.build([], qualifying(), 900, [], frozen_meta(config=cfg))
+        self.assertIn("**Disclosed deviation** (OAuth, vended by a Synaps auth broker, the harness's own calls too, account `inference2`): "
+                      "infrastructure, not method", report.markdown(rep))
+        self.assertNotIn("Disclosed deviation", report.markdown(report.build([], qualifying(), 900, [], frozen_meta())))
+
+
 class SetShape(unittest.TestCase):
     """§2.8's set as the run played it, blocks off (report.py's "The set's
     shape"): 20 coding tasks of ≥ 6 rounds, 10 short of 1–2, 5 with no tool

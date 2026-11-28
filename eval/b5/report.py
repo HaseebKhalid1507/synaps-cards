@@ -628,7 +628,8 @@ def pilot_markdown(rep):
              "One off-run a task: a screen, not the experiment's two of three.", ""]
     auth = (m.get("config") or {}).get("auth") or {}
     if auth.get("deviation"):
-        lines += [f"**Disclosed deviation** ({auth.get('credential')}): {auth['deviation']}.", ""]
+        lines += [f"**Disclosed deviation** ({auth.get('credential')}" + (f", account `{auth['account']}`" if auth.get("account") else "")
+                  + f"): {auth['deviation']}.", ""]
     lines += ["| Task | Rounds | Over 6 | Turns | Measured | Judged |", "|---|---|---|---|---|---|"]
     for r in sorted(rep["tasks"], key=lambda r: (r["margin"], r["task"])):
         lines.append(f"| `{r['task']}` | {r['rounds']} | {r['margin']:+d} | {r['turns']} | {'yes' if r['measured'] else '**no**'} | "
@@ -683,6 +684,9 @@ def markdown(rep):
              f"Head `{m.get('head', '?')[:7]}`, task set `{m.get('taskset', '?')[:12]}`, {rep['turns']} user-initiated turns, counter **{m['counter']['kind']}**"
              + (" (never data)" if m.get("mode") == "dry" else "") + ".",
              ""]
+    auth = (m.get("config") or {}).get("auth") or {}
+    if auth.get("deviation"):
+        lines += [f"**Disclosed deviation** ({auth.get('credential')}, account `{auth.get('account')}`): {auth['deviation']}.", ""]
     lines += ["| Row | Kind | Pooled | Repeats passing | Pass |", "|---|---|---|---|---|"]
     for k, g in rep["gate"].items():
         p = {x: y for x, y in g["pooled"].items() if x not in ("pass", "per_task", "run_totals")}

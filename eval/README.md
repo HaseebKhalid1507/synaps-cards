@@ -47,6 +47,10 @@ SYNAPS_AUTH_ENDPOINT=… SYNAPS_MACHINE_TOKEN=… python3 eval/run.py --pilot --
 # adapter and the credential in the environment (run.py's docs).
 ANTHROPIC_API_KEY=… python3 eval/run.py --provider anthropic --model claude-… \
     --budget-usd 70 --approved claude-…@70 --desk 'synaps-desk-b5 …' --synaps PATH --work DIR
+# Or on a Synaps auth broker's OAuth, its own calls too: refused unless written out (run.py's docs).
+SYNAPS_AUTH_ENDPOINT=… SYNAPS_MACHINE_TOKEN=… python3 eval/run.py --provider anthropic --auth broker \
+    --broker-account LABEL --allow-real-run-on-broker --model claude-… --budget-usd 70 --approved claude-…@70 \
+    --desk 'synaps-desk-b5 …' --synaps PATH --work DIR
 ```
 
 The run installs this checkout as a user installs the plugin (a clone at

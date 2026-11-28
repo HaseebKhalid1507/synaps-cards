@@ -40,6 +40,23 @@ response's content is read the same way: every block that isn't
 `tool_use` or `text` is named. Each is paid, with an endpoint too,
 whatever it carried: its usage goes to `on_usage` before it returns.
 
+**OAuth through a Synaps auth broker** (`Broker`; run.py's "The pilot's
+credential", and a real run's with `--allow-real-run-on-broker`): the
+`anthropic` provider's own calls (the counts and the forced calls) carry
+an access token the broker vends for one pinned account (`GET
+/token?provider=anthropic&account=LABEL`, the machine token as its
+bearer), held in memory only and fetched again 5 minutes before it
+expires or after a 401, never written anywhere. Each request then leads
+its `system` with Claude Code's transport identity (`IDENTITY`), as the
+engine's OAuth requests do (SynapsCLI `0a71ea0d`, `runtime/helpers.rs`
+50-55 and 561-589), with the engine's OAuth betas (`request.rs`
+409-418). Every count the method takes is a difference of two requests
+that both carry it, so it cancels; a forced call's output is what the
+output control reads. The account is shared, so these calls are paced
+(`Broker.pace`) and a 429, 529 or overloaded answer is waited out (its
+`retry-after`, or 5 s doubling to 120 s), at most 6 tries, never in a
+tight loop.
+
 **The tap** (`Tap`) sits between the daemon and its provider: the daemon's
 base URL points at it (`SYNAPS_ANTHROPIC_BASE_URL`, or the local
 provider's `LOCAL_ENDPOINT`), and it passes every request through
@@ -58,6 +75,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ANTHROPIC = "https://api.anthropic.com"
 ANTHROPIC_VERSION = "2023-06-01"
+IDENTITY = "You are Claude Code, Anthropic's official CLI for Claude."  # the OAuth transport identity (module docs)
+OAUTH_BETA = "claude-code-20250219,oauth-2025-04-20"  # the engine's OAuth betas (module docs)
 FORCE_MAX_TOKENS = 4096  # a forced call's cap: the output control's calls are at most 2 KiB
 
 
@@ -157,37 +176,126 @@ def post(url, body, headers, timeout=120):
         raise RuntimeError(f"{url}: HTTP {e.code}: {e.read()[:600]!r}") from None
 
 
+class Broker:
+    """OAuth access tokens from a Synaps auth broker, for one account
+    (module docs). `get()` is a token, fetched when there is none or it is
+    5 minutes from expiring; `invalidate()` drops it (after a 401). Its
+    repr names the endpoint and the account, never a token."""
+
+    MARGIN_MS = 5 * 60 * 1000
+    TRIES, FIRST_WAIT, LONGEST_WAIT = 6, 5.0, 120.0
+    PACE = 0.25  # seconds between two of the harness's calls on the shared account
+
+    def __init__(self, endpoint, machine_token, account, clock=time.time, sleep=time.sleep):
+        if not (endpoint and machine_token and account) or account == "auto":
+            raise ValueError("a broker takes an endpoint, a machine token and an account label (not auto)")
+        self.endpoint, self._machine, self.account = endpoint.rstrip("/"), machine_token, account
+        self.clock, self.sleep = clock, sleep
+        self._token, self._expires, self._last = None, 0, None
+        self.fetched = 0
+
+    def __repr__(self):
+        return f"Broker({self.endpoint!r}, account={self.account!r})"
+
+    def get(self):
+        now_ms = self.clock() * 1000
+        if self._token is None or now_ms + self.MARGIN_MS >= self._expires:
+            q = urllib.request.Request(f"{self.endpoint}/token?provider=anthropic&account={self.account}",
+                                       headers={"authorization": f"Bearer {self._machine}"})
+            try:
+                with urllib.request.urlopen(q, timeout=30) as r:
+                    v = json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                raise RuntimeError(f"the broker's /token for {self.account}: HTTP {e.code}") from None
+            if v.get("account") not in (None, self.account):
+                raise RuntimeError(f"the broker vended account {v.get('account')!r}, not the pinned {self.account!r}")
+            self._token = v["access_token"]
+            self._expires = now_ms + v["ttl_ms"] if v.get("ttl_ms") else v["expires"]
+            self.fetched += 1
+        return self._token
+
+    def invalidate(self):
+        self._token = None
+
+    def pace(self):
+        """Wait until `PACE` has passed since the last call."""
+        now = self.clock()
+        if self._last is not None and now - self._last < self.PACE:
+            self.sleep(self.PACE - (now - self._last))
+        self._last = self.clock()
+
+    def post(self, url, body, headers, timeout=120):
+        """`post`, with this broker's token: a 401 fetches a new one once; a
+        429, 529 or overloaded answer is waited out (module docs)."""
+        wait, renewed = self.FIRST_WAIT, False
+        for attempt in range(1, self.TRIES + 1):
+            self.pace()
+            r = urllib.request.Request(url, data=json.dumps(body, ensure_ascii=False).encode(), method="POST",
+                                       headers={"content-type": "application/json", **headers, "authorization": f"Bearer {self.get()}"})
+            try:
+                with urllib.request.urlopen(r, timeout=timeout) as resp:
+                    return json.loads(resp.read())
+            except urllib.error.HTTPError as e:
+                text = e.read()[:600]
+                if e.code == 401 and not renewed:
+                    self.invalidate()
+                    renewed = True
+                    continue
+                busy = e.code in (429, 529) or (e.code >= 500 and b"overloaded" in text)
+                if not busy or attempt == self.TRIES:
+                    raise RuntimeError(f"{url}: HTTP {e.code}: {text!r}") from None
+                after = e.headers.get("retry-after") if e.headers else None
+                try:
+                    pause = min(max(float(after), 1.0), self.LONGEST_WAIT) if after else wait
+                except ValueError:
+                    pause = wait
+                self.sleep(pause)
+                wait = min(wait * 2, self.LONGEST_WAIT)
+        raise RuntimeError(f"{url}: no answer in {self.TRIES} tries")
+
+
 class Anthropic:
     name = "anthropic"
     has_endpoint = True
 
-    def __init__(self, model, api_key, base=ANTHROPIC, on_usage=None):
+    def __init__(self, model, api_key, base=ANTHROPIC, on_usage=None, broker=None):
         self.model, self.key, self.base = model.split("/", 1)[-1], api_key, base.rstrip("/")
         self.count_url, self.models = f"{self.base}/v1/messages/count_tokens", set()
-        self.on_usage = on_usage
+        self.on_usage, self.broker = on_usage, broker
 
     def headers(self):
+        if self.broker is not None:  # OAuth (module docs): the token rides `Broker.post`
+            return {"anthropic-version": ANTHROPIC_VERSION, "anthropic-beta": OAUTH_BETA}
         if not self.key:  # run.py's broker auth, the pilot's: the daemon holds the credential, the harness none
             raise RuntimeError("no provider key: under --auth broker the harness makes no provider call of its own")
         return {"x-api-key": self.key, "anthropic-version": ANTHROPIC_VERSION}
 
+    def _system(self, b, system):
+        """`b` with `system`, led by the transport identity on OAuth (module docs)."""
+        if self.broker is not None:
+            b["system"] = [{"type": "text", "text": IDENTITY}] + ([{"type": "text", "text": system}] if system else [])
+        elif system:
+            b["system"] = system
+        return b
+
+    def _post(self, url, b, timeout=120):
+        if self.broker is not None:
+            return self.broker.post(url, b, self.headers(), timeout=timeout)
+        return post(url, b, self.headers(), timeout=timeout)
+
     def count(self, body):
         """The token-count endpoint's input tokens for a neutral body."""
-        b = {"model": self.model, "messages": body["messages"]}
-        if body.get("system"):
-            b["system"] = body["system"]
+        b = self._system({"model": self.model, "messages": body["messages"]}, body.get("system"))
         if body.get("tools"):
             b["tools"] = body["tools"]
-        return post(self.count_url, b, self.headers())["input_tokens"]
+        return self._post(self.count_url, b)["input_tokens"]
 
     def force(self, body):
         """A forced call (module docs): the response's shape. Paid: its
         usage goes to `on_usage` first."""
-        b = {"model": self.model, "max_tokens": FORCE_MAX_TOKENS, "messages": body["messages"], "tools": body["tools"],
-             "tool_choice": body["tool_choice"]}
-        if body.get("system"):
-            b["system"] = body["system"]
-        r = post(f"{self.base}/v1/messages", b, self.headers(), timeout=300)
+        b = self._system({"model": self.model, "max_tokens": FORCE_MAX_TOKENS, "messages": body["messages"], "tools": body["tools"],
+                          "tool_choice": body["tool_choice"]}, body.get("system"))
+        r = self._post(f"{self.base}/v1/messages", b, timeout=300)
         u = r.get("usage") or {}
         if r.get("model"):
             self.models.add(r["model"])

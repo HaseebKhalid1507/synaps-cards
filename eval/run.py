@@ -74,9 +74,14 @@ call. **A disclosed infrastructure deviation, not a method change:** on
 OAuth the engine leads every request's `system` with Claude Code's
 transport identity, then Synaps's identity and its assistant guidance
 (`runtime/helpers.rs` 561-589), the same in every run, so the record says
-so (`config.auth`, and `pilot.md`). Broker auth is the pilot's only: it
-makes no provider call of its own, and a real run's (the counter, the
-calibration, the output control) take a key. **The account is pinned**
+so (`config.auth`, and `pilot.md`). The pilot makes no provider call of
+its own, so it holds no credential at all. **A real run on the broker is
+refused** unless `--allow-real-run-on-broker` says so, written out: its
+own provider calls (the calibration, the counter, the output control and
+the definition control) then go through the broker too (b5/providers.py,
+`Broker`), each led by the same identity block, which every count's
+difference cancels; the record and `report.md` disclose it as for the
+pilot. **The account is pinned**
 (`--broker-account LABEL`, required): the broker may hold several logins
 of the provider, and the daemon is given `SYNAPS_ACCOUNT_ANTHROPIC`, so
 every token it fetches is that account's (SynapsCLI `0a71ea0d`,
@@ -143,6 +148,8 @@ def main(argv=None):
                     help="anthropic: the daemon's credential, the provider's key (ANTHROPIC_API_KEY) or a Synaps auth broker's "
                          "OAuth (SYNAPS_AUTH_ENDPOINT, SYNAPS_MACHINE_TOKEN): the pilot's only (module docs)")
     ap.add_argument("--broker-account", help="with --auth broker: the broker's account to pin the run to, by label")
+    ap.add_argument("--allow-real-run-on-broker", action="store_true",
+                    help="with --auth broker: let a real run use the broker, its own provider calls too (module docs)")
     ap.add_argument("--approved", help="MODEL@USD: the approval of this model and budget, written out")
     ap.add_argument("--desk", help="synaps-desk's b5-desk/1 adapter command")
     ap.add_argument("--json", action="store_true")
@@ -156,9 +163,11 @@ def main(argv=None):
         return 0
     if a.pilot and not a.provider:
         ap.error("--pilot runs on a provider: --provider and --model")
-    if a.auth == "broker" and not (a.pilot and a.provider == "anthropic"):
-        ap.error("--auth broker is the depth pilot's, on anthropic: a real run's own provider calls (the counter, "
-                 "the calibration, the output control) take the provider's key")
+    if a.auth == "broker" and not (a.provider == "anthropic" and (a.pilot or a.allow_real_run_on_broker)):
+        ap.error("--auth broker is the depth pilot's, on anthropic; a real run on it takes --allow-real-run-on-broker, "
+                 "written out (its own provider calls go through the broker too)")
+    if a.allow_real_run_on_broker and (a.auth != "broker" or a.pilot):
+        ap.error("--allow-real-run-on-broker is a real run's, with --auth broker")
     a.broker_account = (a.broker_account or "").strip() or None
     if (a.auth == "broker") != bool(a.broker_account) or a.broker_account == "auto":
         ap.error("--auth broker takes --broker-account LABEL, an account of the broker's (not auto), and nothing else does")
@@ -287,7 +296,10 @@ def upstream(a, budget):
         broker = {k: (os.environ.get(k) or "").strip() for k in BROKER_ENV}
         if not all(broker.values()):
             raise SystemExit(f"--auth broker takes {' and '.join(BROKER_ENV)} in the environment")
-        prov = providers.Anthropic(a.model, None, on_usage=budget.paid("probe"))  # no key: it makes no call
+        # The pilot holds no credential: it makes no call. A real run's own calls take the broker's tokens.
+        own = None if getattr(a, "pilot", False) else providers.Broker(broker["SYNAPS_AUTH_ENDPOINT"], broker["SYNAPS_MACHINE_TOKEN"],
+                                                                       a.broker_account)
+        prov = providers.Anthropic(a.model, None, on_usage=budget.paid("probe"), broker=own)
         tap = providers.Tap(providers.ANTHROPIC)
         return prov, tap, {**broker, "SYNAPS_ACCOUNT_ANTHROPIC": a.broker_account, "SYNAPS_ANTHROPIC_BASE_URL": tap.url}, a.model
     if a.provider == "anthropic":
@@ -357,8 +369,9 @@ def config(a, prov, the_desk, endpoint):
         path = shutil.which(exe) or exe
         out["desk"]["executable"] = daemon.binary_digest(path) if os.path.isfile(path) else {"path": exe}
     if getattr(a, "provider", None) == "anthropic":
-        out["auth"] = dict(AUTH_RECORD[getattr(a, "auth", "key")])
-        if getattr(a, "auth", "key") == "broker":
+        auth = getattr(a, "auth", "key")
+        out["auth"] = dict(AUTH_RECORD["broker_real" if auth == "broker" and not getattr(a, "pilot", False) else auth])
+        if auth == "broker":
             out["auth"]["account"] = a.broker_account
     if getattr(a, "pilot", False):
         out["pilot"] = "the coding tasks, blocks off, once: no counter"
@@ -395,6 +408,13 @@ AUTH_RECORD = {
                "deviation": "infrastructure, not method: on OAuth the engine leads every request's system with Claude Code's "
                             "transport identity, then Synaps's identity and its assistant guidance, the same in every run; "
                             "spend is at list price, though OAuth isn't billed per call"},
+    # A real run's: the harness's own calls on the broker too (module docs).
+    "broker_real": {"credential": "OAuth, vended by a Synaps auth broker, the harness's own calls too",
+                    "deviation": "infrastructure, not method: on OAuth the engine leads every request's system with Claude Code's "
+                                 "transport identity, then Synaps's identity and its assistant guidance, the same in every run and "
+                                 "both arms; the harness's own calls (the calibration, the counter, the output and definition "
+                                 "controls) lead with the same identity block, and every count is a difference of two requests "
+                                 "that both carry it; spend is at list price, though OAuth isn't billed per call"},
 }
 
 
