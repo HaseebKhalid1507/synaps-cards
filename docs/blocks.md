@@ -129,6 +129,8 @@ Shady's round 2 on `32bd281`. The highs stayed closed, and Haseeb's five decisio
   - It stays off until the desk renders both targets (D5 and D6).
   - It turns on by default once editing (D8) and the eval (B5b) have landed, and only if B5b meets its gate (decision 5, §2.8).
   - A TUI-only user sets it to `false`: the TUI shows ops as JSON panels (§5.5).
+- **`blocks/2`'s gate** (B7, amending this section): a second config entry, `blocks_catalog`, default `1` (env `SYNAPS_EXTENSION_CARDS_BLOCKS_CATALOG`, or `extension.cards.blocks_catalog`), read only while `blocks` is on. At `1` the tool, its description, its schema, its refusals and its results are `blocks/1`'s, byte for byte. At `2` the extension offers `blocks/2`: the schema's `at` takes `"top"`, the description gains one line (§2.6), and a call with a top op returns `ok N ops (blocks/2 #…)`. A call without one still returns `blocks/1`, the lowest catalog it is in, so a `blocks/1` desk binds every call it can draw and reads only the top calls as plain rows. Any other value is `1`, and is logged. Set it to `2` only where every desk attached renders the strip (D9).
+  - **The reader chooses too.** `cards_spec::board::Board` reads `blocks/1` unless the desk asks for more (`Board::reading`, `Refold::reading`): a desk binds only the catalogs it draws, and an unknown one stays a plain row.
 - **Permissions.** `tools.register` only. There are no hooks, no conversation access and no interception (`SPEC:.synaps-plugin/plugin.json`).
 - **Workers.** `chat_of` refuses a worker's call (`SPEC:cx/tool.rs:104-118`) with `cards_block: only the main chat has blocks`. A worker's transcript is not the user's document.
 
@@ -466,6 +468,10 @@ The last step's outcome often comes in the last tool result, after which the age
 > A user message "[block <id> edited r<N>] …" carries their edit as a patch on its next line. It applies where it still can: started or finished steps keep their state. A last line "[block <id> v<N> dismissed]" means they hid it: stop patching it, and don't put, move or recreate it, even under another id; you may remove it. "[block <id> v<N> shown]" means it's back: bring it up to date. Per id, only a v<N> above all earlier ones counts. After a compaction your blocks are gone: put again only what's useful. To ask the user, use cards_ui.
 
 About 479 tokens by the proxy tokenizers (cl100k 479, o200k 473): 29 more than v1.1's, for the versions, "stop patching it" and v1.3's version rule. v1's text measured 397–401 there, not the 330 it claimed. The schema stays shallow, about 420 tokens: `ops` is an array of objects with `op` and `kind` enums, plus `id`, `target`, `slot` and `at`. The kind bodies are described rather than spelled out per kind. B5 measures the whole definition, and the gate caps it (§2.8).
+
+**`blocks/2`'s line (B7).** Where the extension offers `blocks/2` (§1.1), the description is the four lines above and this one, last. Under `blocks/1`, the default, it is the four lines alone, unchanged, so B5's measurements stand:
+
+> "at":"top" (on a put or a move, with no target or slot) pins one note or status as a 2-line strip over the transcript: the goal of the work, kept short. One at a time: patch it, don't pin another.
 
 ### 2.7 An estimate for a typical turn
 
@@ -1032,6 +1038,7 @@ D5 ships the lease and painted targets for the transcript, and D6 for the rail. 
   - A metric stacks its value over its label.
   - A rail section's content width is ≥ 248 px (§4).
 - **The top strip** (wild2's pinned mission) isn't in v1. D9 brings it with `blocks/2`'s `at:"top"`: one note or status, drawn as a fixed 2-line strip over the list in the sticky layer (`DESK:sd/sticky.rs`), which reflows nothing. The user can unpin it locally (`p`), and dismiss it like any block.
+  - **The fold's rules for it (B7, amending §1.2–§1.3):** the board places a block on top as `Place::Top`, anchored at the op that placed it, so an unpinned strip draws there. The strip holds **one** block, a note or a status, never a card, a group or a member. A `put` with `at:"top"` while another block holds the strip goes here, marked, as an `at.after` that doesn't resolve does. A `move` to the top while another holds it, or of another kind, is skipped and marked. A `replace` of the top block keeps it there only as a note or a status, and is skipped otherwise. An `at.after` never resolves to the top block: nothing goes after it. A merge skips the top block as a member. Dismissal, collapse, patch and remove work on it as on any block, and it counts toward the 32.
 
 ---
 

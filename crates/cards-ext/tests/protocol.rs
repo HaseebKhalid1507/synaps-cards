@@ -272,6 +272,39 @@ fn a_host_session_with_blocks() {
     assert_eq!(ext.exit(Duration::from_secs(2)).code(), Some(0));
 }
 
+/// `blocks/2` (B7), as the host passes it from the environment
+/// (`SYNAPS_EXTENSION_CARDS_BLOCKS_CATALOG=2`): the top strip's calls get
+/// `blocks/2` receipts that bind for a `blocks/2` reader only, and a
+/// `blocks/1` call still gets its `blocks/1` one.
+#[test]
+fn a_host_session_with_blocks_2() {
+    let mut ext = Ext::start();
+    let init = initialize_with(&mut ext, json!({ "blocks": "true", "blocks_catalog": "2" }), &["ui", "block"]);
+    let block = &init["result"]["capabilities"]["tools"][1];
+    assert!(block["description"].as_str().unwrap().ends_with("One at a time: patch it, don't pin another."), "{block}");
+    assert_eq!(block["input_schema"], cards_spec::block::schema(cards_spec::block::CATALOG_TOP));
+    let chat = Some(json!({ "actor": ACTOR, "group": GROUP }));
+    let session = json!("20261128-120000-b7b7");
+    let mut tops = 0;
+    for case in fixture("blocks/top.json")["cases"].as_array().unwrap() {
+        let reply = ext.call_tool("block", &case["input"], session.clone(), chat.clone());
+        let Some(error) = case.get("error") else {
+            let text = reply["result"]["content"].as_str().unwrap_or_else(|| panic!("{}: {reply}", case["about"]));
+            assert_eq!(text, case["result"].as_str().unwrap(), "{}", case["about"]);
+            let batch = cards_spec::block::parse_call_in(&case["input"], cards_spec::block::CATALOG_TOP).unwrap();
+            let receipt = cards_spec::block::Receipt::parse(text).unwrap();
+            assert!(receipt.binds_in(&batch, cards_spec::block::CATALOG_TOP), "{}", case["about"]);
+            assert_eq!(receipt.binds(&batch), case.get("blocks_1").is_none(), "{}: a blocks/1 reader", case["about"]);
+            tops += usize::from(case.get("blocks_1").is_some());
+            continue;
+        };
+        assert_eq!(reply["error"], json!({ "code": -32602, "message": format!("cards_block: {}", error.as_str().unwrap()) }));
+    }
+    assert_eq!(tops, 4);
+    assert_eq!(ext.request("shutdown", Value::Null)["result"], Value::Null);
+    assert_eq!(ext.exit(Duration::from_secs(2)).code(), Some(0));
+}
+
 /// Off, as the manifest's default reaches the extension (`false`) or with
 /// no config at all: one tool, and a `block` call is no tool.
 #[test]

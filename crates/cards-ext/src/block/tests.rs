@@ -452,7 +452,7 @@ fn the_manifest_declares_the_gate_off() {
     assert_eq!(ext["permissions"], json!(["tools.register"]));
     assert_eq!(ext["hooks"], json!([]));
     let config = ext["config"].as_array().unwrap();
-    assert_eq!(config.len(), 1);
+    assert_eq!(config.len(), 2, "blocks, then blocks_catalog (B7)");
     let entry = &config[0];
     assert_eq!(entry["key"], GATE);
     assert_eq!(entry["type"], "bool");
@@ -460,4 +460,153 @@ fn the_manifest_declares_the_gate_off() {
     assert!(entry.get("required").is_none_or(|r| r == false));
     assert!(entry.get("secret_env").is_none());
     assert!(!gate(Some(&json!({ GATE: entry["default"] }))));
+}
+
+// ── blocks/2 (B7, docs/blocks.md §1.1, §2.6, §6.4) ──────────────────────
+
+/// `blocks/2`'s line, the one quoted under "`blocks/2`'s line (B7)" in §2.6.
+fn top_line() -> String {
+    let doc = std::fs::read_to_string(root().join("docs/blocks.md")).unwrap();
+    let mut lines = doc.lines().skip_while(|l| !l.starts_with("**`blocks/2`'s line (B7).**")).skip(1);
+    let quote: Vec<&str> =
+        lines.by_ref().skip_while(|l| !l.starts_with("> ")).take_while(|l| l.starts_with("> ")).map(|l| &l[2..]).collect();
+    assert_eq!(quote.len(), 1, "one line");
+    quote[0].to_string()
+}
+
+fn declare(cards: &mut Cards, config: Value) -> Value {
+    cards.initialize(&json!({ "synaps_version": "0.12.0", "extension_protocol_version": 1, "config": config }))
+}
+
+fn invalid(message: String) -> Refusal {
+    Refusal { code: INVALID_PARAMS, message }
+}
+
+/// B5's constraint: unless `blocks_catalog` offers `blocks/2`, the agent
+/// sees what it saw at 5e1f872, byte for byte. The declaration is
+/// `initialize(true)`'s, §2.6's four lines and `schema-blocks.json`; a top
+/// call gets `blocks/1`'s refusal, and every other call its old result.
+#[test]
+fn the_agent_sees_blocks_1_unless_blocks_2_is_offered() {
+    let before = initialize(true);
+    assert_eq!(before["capabilities"]["tools"][1]["description"], DESCRIPTION.trim_end());
+    assert_eq!(before["capabilities"]["tools"][1]["input_schema"], serde_json::from_str::<Value>(cards_spec::block::SCHEMA).unwrap());
+    let top = cases("top");
+    for catalog in [
+        None,
+        Some(json!(null)),
+        Some(json!(1)),
+        Some(json!("1")),
+        Some(json!(" 1 ")),
+        Some(json!("blocks/1")),
+        Some(json!("")),
+        Some(json!(3)),
+        Some(json!("3")),
+        Some(json!("blocks/3")),
+        Some(json!(0)),
+        Some(json!(-2)),
+        Some(json!(2.0)),
+        Some(json!("2.0")),
+        Some(json!("two")),
+        Some(json!("blocks/02")),
+        Some(json!(true)),
+        Some(json!([2])),
+    ] {
+        let mut config = json!({ "blocks": true });
+        if let Some(c) = &catalog {
+            config["blocks_catalog"] = c.clone();
+        }
+        let mut cards = Cards::default();
+        assert_eq!(declare(&mut cards, config), before, "{catalog:?}");
+        for (i, case) in top.iter().enumerate() {
+            let got = cards.call(&in_chat(&format!("s{i}"), &case["input"]), Instant::now());
+            let want = match (case.get("blocks_1"), case.get("error")) {
+                (Some(line), _) | (None, Some(line)) => Err(invalid(format!("{PREFIX}{}", line.as_str().unwrap()))),
+                (None, None) => Ok(case["result"].as_str().unwrap().to_string()),
+            };
+            assert_eq!(got, want, "{catalog:?}: {}", case["about"]);
+        }
+    }
+}
+
+/// `blocks_catalog` at 2 offers `blocks/2`: §2.6's four lines and `blocks/2`'s
+/// one, `blocks/2`'s schema, and `top.json`'s results and refusals. Blocks
+/// off, it offers nothing.
+#[test]
+fn blocks_catalog_2_offers_the_top_strip() {
+    for catalog in [json!(2), json!("2"), json!(" 2\n"), json!("blocks/2"), json!("BLOCKS/2")] {
+        let mut cards = Cards::default();
+        let init = declare(&mut cards, json!({ "blocks": "true", "blocks_catalog": catalog }));
+        assert_eq!(init["protocol_version"], 1);
+        let tools = init["capabilities"]["tools"].as_array().unwrap();
+        assert_eq!(tools.iter().map(|t| &t["name"]).collect::<Vec<_>>(), ["ui", "block"], "{catalog}");
+        assert_eq!(tools[0], initialize(false)["capabilities"]["tools"][0], "ui is unchanged");
+        let block = &tools[1];
+        assert_eq!(block["description"], format!("{}\n{}", DESCRIPTION.trim_end(), top_line()), "{catalog}");
+        assert_eq!(block["input_schema"], cards_spec::block::schema(cards_spec::block::CATALOG_TOP), "{catalog}");
+        assert_eq!(block.as_object().unwrap().len(), 3);
+        for (i, case) in cases("top").iter().enumerate() {
+            let got = cards.call(&in_chat(&format!("s{i}"), &case["input"]), Instant::now());
+            let want = match case.get("error") {
+                Some(line) => Err(invalid(format!("{PREFIX}{}", line.as_str().unwrap()))),
+                None => Ok(case["result"].as_str().unwrap().to_string()),
+            };
+            assert_eq!(got, want, "{catalog}: {}", case["about"]);
+        }
+    }
+    let mut cards = Cards::default();
+    assert_eq!(declare(&mut cards, json!({ "blocks": false, "blocks_catalog": 2 })), initialize(false));
+    let top = cases("top")[0]["input"].clone();
+    let off = "cards: no tool \"block\"; blocks are off (extension.cards.blocks)";
+    assert_eq!(cards.call(&in_chat("s", &top), Instant::now()).unwrap_err().message, off);
+    // Initialized again, at 1: back to blocks/1, the rate kept.
+    declare(&mut cards, json!({ "blocks": true, "blocks_catalog": 2 }));
+    for _ in 0..CALLS_PER_MINUTE {
+        cards.call(&in_chat("s", &top), Instant::now()).unwrap();
+    }
+    assert_eq!(declare(&mut cards, json!({ "blocks": true })), initialize(true));
+    let line = format!("{PREFIX}{}", cases("top")[0]["blocks_1"].as_str().unwrap());
+    assert_eq!(cards.call(&in_chat("s", &top), Instant::now()), Err(invalid(line)));
+    let rate = cards.call(&in_chat("s", &ops(1)), Instant::now()).unwrap_err();
+    assert_eq!(rate, refused(format!("{PREFIX}31 calls in the last minute; batch your ops or patch less")));
+}
+
+/// Under `blocks/2`, every `blocks/1` call of the corpus gets the result it
+/// gets under `blocks/1`, `blocks/1` included (the lowest catalog it is in),
+/// and every refusal is the same, but the one top call `blocks/2` takes.
+#[test]
+fn blocks_2_answers_every_blocks_1_call_as_blocks_1_does() {
+    let mut one = Cards::default();
+    declare(&mut one, json!({ "blocks": true }));
+    let mut two = Cards::default();
+    declare(&mut two, json!({ "blocks": true, "blocks_catalog": "2" }));
+    let mut differ = Vec::new();
+    for (i, case) in cases("valid").iter().chain(cases("invalid").iter()).chain(cases("limits").iter()).enumerate() {
+        let chat = format!("chat-{i}");
+        let a = one.call(&in_chat(&chat, &case["input"]), Instant::now());
+        let b = two.call(&in_chat(&chat, &case["input"]), Instant::now());
+        if a != b {
+            differ.push(case["about"].as_str().unwrap().to_string());
+            assert!(b.as_ref().is_ok_and(|r| r.contains("(blocks/2 #")), "{b:?}");
+        } else if let Ok(r) = &a {
+            assert_eq!(r, case["result"].as_str().unwrap());
+            assert_eq!(Receipt::parse(r).unwrap().catalog, CATALOG);
+        }
+    }
+    assert_eq!(differ, ["§1.1: at:\"top\" is blocks/2's"]);
+}
+
+/// The manifest declares `blocks_catalog` (B7): a number, 1 by default.
+#[test]
+fn the_manifest_declares_blocks_catalog_1() {
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(root().join(".synaps-plugin/plugin.json")).unwrap()).unwrap();
+    let entry = &manifest["extension"]["config"][1];
+    assert_eq!(entry["key"], "blocks_catalog");
+    assert_eq!(entry["type"], "number");
+    assert_eq!(entry["default"], 1);
+    assert!(entry["description"].as_str().unwrap().contains("blocks/2"));
+    assert!(entry.get("required").is_none_or(|r| r == false));
+    assert!(entry.get("secret_env").is_none());
+    let mut cards = Cards::default();
+    assert_eq!(declare(&mut cards, json!({ "blocks": true, "blocks_catalog": entry["default"] })), initialize(true));
 }

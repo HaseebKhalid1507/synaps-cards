@@ -417,6 +417,12 @@ pub enum Why {
     Rewritten,
     /// An edit of a block that is gone.
     Gone,
+    /// STUB (fail-first).
+    TopTaken,
+    /// STUB (fail-first).
+    TopKind,
+    /// STUB (fail-first).
+    OnTop,
 }
 
 /// Why one path of a patch was skipped (§1.4).
@@ -478,6 +484,11 @@ impl State {
 
     pub fn live(&self) -> usize {
         self.blocks.len()
+    }
+
+    /// STUB (fail-first): 5e1f872 has no strip.
+    pub fn top(&self) -> Option<&Block> {
+        None
     }
 
     /// Each place's list, in place order: transcript anchors in history

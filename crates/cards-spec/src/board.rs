@@ -230,6 +230,8 @@ impl Pos {
 pub enum Place {
     Transcript(usize),
     Rail(Slot),
+    /// STUB (fail-first): never placed.
+    Top(usize),
 }
 
 impl Place {
@@ -237,6 +239,7 @@ impl Place {
         match self {
             Place::Transcript(_) => block::Target::Transcript,
             Place::Rail(_) => block::Target::Rail,
+            Place::Top(_) => block::Target::Top,
         }
     }
 }
@@ -412,6 +415,16 @@ impl Board {
     pub fn generation(&self) -> Generation {
         self.state.generation
     }
+
+    /// STUB (fail-first): 5e1f872 reads blocks/1 only.
+    pub fn reading(self, _catalog: u32) -> Self {
+        self
+    }
+
+    /// STUB (fail-first).
+    pub fn catalog(&self) -> u32 {
+        block::CATALOG
+    }
 }
 
 /// The op a reference names, read back from the board's input (§1.8: a
@@ -525,6 +538,11 @@ impl<'a> Refold<'a> {
             board.state.pinned = Some(at);
         }
         Ok(Refold { events, target, until: until.min(events.len()), board, work: Work::Fold(None), visited: 0 })
+    }
+
+    /// STUB (fail-first): 5e1f872 reads blocks/1 only.
+    pub fn reading(self, _catalog: u32) -> Self {
+        self
     }
 
     /// Does up to `budget` more work, and never more than [`REFOLD_SLICE`]

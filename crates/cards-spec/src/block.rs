@@ -63,6 +63,15 @@ pub use tag::*;
 /// six kinds, the seven ops, the two targets and the two rail slots. A change
 /// to any of them, or to the normalizer, is a new catalog.
 pub const CATALOG: u32 = 1;
+/// STUB (fail-first): named only.
+pub const CATALOG_TOP: u32 = 2;
+/// STUB (fail-first): what 5e1f872 reads.
+pub const CATALOG_MAX: u32 = 1;
+
+/// STUB (fail-first): 5e1f872's one schema.
+pub fn schema(_catalog: u32) -> Value {
+    serde_json::from_str(SCHEMA).expect("schema-blocks.json is JSON")
+}
 
 /// The tool's input schema (`schema-blocks.json`), shallow by design (§2.6):
 /// the kinds' bodies are described, not spelled out. Validation is
@@ -317,6 +326,8 @@ impl Kind {
 pub enum Target {
     Transcript,
     Rail,
+    /// STUB (fail-first): never parsed.
+    Top,
 }
 
 impl Target {
@@ -324,6 +335,7 @@ impl Target {
         match self {
             Target::Transcript => "transcript",
             Target::Rail => "rail",
+            Target::Top => "top",
         }
     }
 }
@@ -367,6 +379,11 @@ impl Batch {
     pub fn receipt(&self) -> Receipt {
         Receipt { ops: self.ops.len(), catalog: CATALOG, digest: self.digest() }
     }
+
+    /// STUB (fail-first): 5e1f872 knows one catalog.
+    pub fn catalog(&self) -> u32 {
+        CATALOG
+    }
 }
 
 /// Validate and normalize one `cards_block` input (§1.3–§1.5, §7): the
@@ -407,6 +424,11 @@ pub fn parse_call(input: &Value) -> Result<Batch, Error> {
     Ok(Batch { ops })
 }
 
+/// STUB (fail-first): 5e1f872's one grammar.
+pub fn parse_call_in(input: &Value, _catalog: u32) -> Result<Batch, Error> {
+    parse_call(input)
+}
+
 /// A success result's line (§1.6): `ok 3 ops (blocks/1 #3f9a1c2e4b5d6f70)`,
 /// at most [`RESULT_MAX_BYTES`]. "ok" means valid, not applied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -440,6 +462,11 @@ impl Receipt {
     /// and none of its ops apply.
     pub fn binds(&self, batch: &Batch) -> bool {
         self.catalog == CATALOG && self.ops == batch.ops.len() && self.digest == batch.digest()
+    }
+
+    /// STUB (fail-first): 5e1f872's one rule.
+    pub fn binds_in(&self, batch: &Batch, _reads: u32) -> bool {
+        self.binds(batch)
     }
 }
 

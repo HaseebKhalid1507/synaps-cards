@@ -164,6 +164,8 @@ impl State {
         let home = match p.target {
             Target::Transcript => Place::Transcript(cx.call),
             Target::Rail => Place::Rail(p.slot.unwrap_or(Slot::Upper)),
+            // STUB (fail-first): never parsed.
+            Target::Top => Place::Transcript(cx.call),
         };
         let found = p.at.as_ref().map(|a| self.after(&a.after, |pl| same_list_kind(pl, home)));
         let (place, index, outcome) = match found {
@@ -479,6 +481,8 @@ impl State {
             (_, Some(s)) => Some(Place::Rail(s)),
             (Some(Target::Rail), None) => Some(Place::Rail(Slot::Upper)),
             (Some(Target::Transcript), None) => Some(Place::Transcript(cx.call)),
+            // STUB (fail-first): never parsed.
+            (Some(Target::Top), None) => Some(Place::Transcript(cx.call)),
             (None, None) if m.at.is_none() => Some(Place::Transcript(cx.call)),
             // Decision D5 (§1.2): `at` alone joins the `after` block's list.
             (None, None) => None,

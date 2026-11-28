@@ -1,0 +1,386 @@
+{
+  "cases": [
+    {
+      "about": "§6.4's strip: a status put on top",
+      "section": "§6.4",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "mission",
+            "kind": "status",
+            "title": "Close the refresh race",
+            "at": "top",
+            "body": {
+              "text": "Bisecting the cutoff",
+              "detail": "3 of 7 commits left",
+              "progress": {
+                "n": 3,
+                "of": 7
+              }
+            }
+          }
+        ]
+      },
+      "blocks_1": "ops[0].at: \"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here",
+      "normalized": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "mission",
+            "kind": "status",
+            "title": "Close the refresh race",
+            "at": "top",
+            "body": {
+              "text": "Bisecting the cutoff",
+              "detail": "3 of 7 commits left",
+              "progress": {
+                "n": 3,
+                "of": 7
+              },
+              "state": "working"
+            }
+          }
+        ]
+      },
+      "digest": "894753b2623f9c19",
+      "result": "ok 1 ops (blocks/2 #894753b2623f9c19)"
+    },
+    {
+      "about": "a note put on top: keys in any order, an empty title absent",
+      "section": "§6.4",
+      "input": {
+        "ops": [
+          {
+            "body": {
+              "text": "Ship the lock fix, then the retry"
+            },
+            "at": "top",
+            "title": "",
+            "kind": "note",
+            "id": "goal",
+            "op": "put"
+          }
+        ]
+      },
+      "blocks_1": "ops[0].at: \"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here",
+      "normalized": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "goal",
+            "kind": "note",
+            "at": "top",
+            "body": {
+              "text": "Ship the lock fix, then the retry"
+            }
+          }
+        ]
+      },
+      "digest": "908a7fe480130360",
+      "result": "ok 1 ops (blocks/2 #908a7fe480130360)"
+    },
+    {
+      "about": "a move to the top",
+      "section": "§1.2",
+      "input": {
+        "ops": [
+          {
+            "op": "move",
+            "id": "goal",
+            "at": "top"
+          }
+        ]
+      },
+      "blocks_1": "ops[0].at: \"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here",
+      "normalized": {
+        "ops": [
+          {
+            "op": "move",
+            "id": "goal",
+            "at": "top"
+          }
+        ]
+      },
+      "digest": "a5e6d17b4cf16397",
+      "result": "ok 1 ops (blocks/2 #a5e6d17b4cf16397)"
+    },
+    {
+      "about": "one top op among blocks/1 ops makes the call blocks/2",
+      "section": "§1.1",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "plan",
+            "kind": "plan",
+            "body": {
+              "steps": [
+                {
+                  "id": "fix",
+                  "label": "Serialize rotate() per session"
+                }
+              ]
+            }
+          },
+          {
+            "op": "move",
+            "id": "mission",
+            "at": "top"
+          },
+          {
+            "op": "patch",
+            "id": "mission",
+            "set": {
+              "text": "Fixing the race"
+            }
+          }
+        ]
+      },
+      "blocks_1": "ops[1].at: \"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here",
+      "normalized": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "plan",
+            "kind": "plan",
+            "target": "transcript",
+            "body": {
+              "steps": [
+                {
+                  "id": "fix",
+                  "label": "Serialize rotate() per session",
+                  "state": "todo"
+                }
+              ]
+            }
+          },
+          {
+            "op": "move",
+            "id": "mission",
+            "at": "top"
+          },
+          {
+            "op": "patch",
+            "id": "mission",
+            "set": {
+              "text": "Fixing the race"
+            }
+          }
+        ]
+      },
+      "digest": "7ae44b05c1794385",
+      "result": "ok 3 ops (blocks/2 #7ae44b05c1794385)"
+    },
+    {
+      "about": "a call with no top op keeps its blocks/1 result",
+      "section": "§1.1",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "cause",
+            "kind": "note",
+            "slot": "end",
+            "body": {
+              "text": "Two refreshes read one token"
+            }
+          },
+          {
+            "op": "move",
+            "id": "mission"
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "cause",
+            "kind": "note",
+            "target": "rail",
+            "slot": "end",
+            "body": {
+              "text": "Two refreshes read one token"
+            }
+          },
+          {
+            "op": "move",
+            "id": "mission"
+          }
+        ]
+      },
+      "digest": "cb73da4fe41b4c45",
+      "result": "ok 2 ops (blocks/1 #cb73da4fe41b4c45)"
+    },
+    {
+      "about": "top takes a note or a status, not a plan",
+      "section": "§6.4",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "plan",
+            "kind": "plan",
+            "at": "top",
+            "body": {
+              "steps": [
+                {
+                  "id": "fix",
+                  "label": "Fix"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "ops[0].at: \"top\" takes a note or a status, not a plan",
+      "blocks_1": "ops[0].at: \"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here"
+    },
+    {
+      "about": "top takes no target",
+      "section": "§6.4",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "mission",
+            "kind": "status",
+            "target": "transcript",
+            "at": "top",
+            "body": {
+              "text": "Bisecting the cutoff",
+              "detail": "3 of 7 commits left",
+              "progress": {
+                "n": 3,
+                "of": 7
+              }
+            }
+          }
+        ]
+      },
+      "error": "ops[0].at: \"top\" is a place of its own; leave target and slot out",
+      "blocks_1": "ops[0].at: \"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here"
+    },
+    {
+      "about": "top takes no slot",
+      "section": "§6.4",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "mission",
+            "kind": "note",
+            "slot": "end",
+            "at": "top",
+            "body": {
+              "text": "t"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].at: \"top\" is a place of its own; leave target and slot out",
+      "blocks_1": "ops[0].at: \"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here"
+    },
+    {
+      "about": "a move to the top takes no target",
+      "section": "§6.4",
+      "input": {
+        "ops": [
+          {
+            "op": "move",
+            "id": "mission",
+            "target": "rail",
+            "at": "top"
+          }
+        ]
+      },
+      "error": "ops[0].at: \"top\" is a place of its own; leave target and slot out",
+      "blocks_1": "ops[0].at: \"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here"
+    },
+    {
+      "about": "a card doesn't go on top",
+      "section": "§1.5",
+      "input": {
+        "ops": [
+          {
+            "op": "move",
+            "id": "card:c4f9x2a",
+            "at": "top"
+          }
+        ]
+      },
+      "error": "ops[0].at: cards don't go on top",
+      "blocks_1": "ops[0].at: \"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here"
+    },
+    {
+      "about": "at takes \"top\" only, not another word",
+      "section": "§1.2",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "x",
+            "kind": "note",
+            "at": "bottom",
+            "body": {
+              "text": "t"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].at: must be \"top\" or an object {\"after\":\"<id>\"}",
+      "blocks_1": "ops[0].at: must be an object {\"after\":\"<id>\"}"
+    },
+    {
+      "about": "\"top\" is lowercase",
+      "section": "§1.2",
+      "input": {
+        "ops": [
+          {
+            "op": "move",
+            "id": "x",
+            "at": "TOP"
+          }
+        ]
+      },
+      "error": "ops[0].at: must be \"top\" or an object {\"after\":\"<id>\"}",
+      "blocks_1": "ops[0].at: must be an object {\"after\":\"<id>\"}"
+    },
+    {
+      "about": "top isn't a target",
+      "section": "§1.2",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "x",
+            "kind": "note",
+            "target": "top",
+            "body": {
+              "text": "t"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].target: \"top\" is not a target; use transcript or rail, or \"at\":\"top\"",
+      "blocks_1": "ops[0].target: \"top\" is not a target; use transcript or rail"
+    },
+    {
+      "about": "at.top isn't a key, in either catalog",
+      "section": "§1.2",
+      "input": {
+        "ops": [
+          {
+            "op": "move",
+            "id": "x",
+            "at": {
+              "top": true
+            }
+          }
+        ]
+      },
+      "error": "ops[0].at.top: unknown key; at takes after"
+    }
+  ]
+}
