@@ -420,9 +420,8 @@ MUTATIONS = [
                          ("shelf-fees", '        self.assertEqual(again, before, "nothing more was waived, and nothing else changed")'))],
     ("check: shelf-import takes success output with its refusal (R6-3)", f"{CK}shelf-import.py",
      '        self.assertFalse([l for l in lines if l.startswith(("added", "bad lines"))], lines)\n        self.assertEqual(after, before,', "        self.assertEqual(after, before,"),
-    ("check: ledger-dupes takes a failure status (R6-3)", f"{CK}ledger-dupes.py",
-     '            status, out, err = cli_process("balance", *paths)\n            self.assertEqual(status, 0, err)\n',
-     '            status, out, err = cli_process("balance", *paths)\n'),
+    ("check: ledger-dupes reads every status as 0 (R6-3)", f"{CK}ledger-dupes.py",
+     "    return p.returncode, p.stdout.splitlines(), p.stderr", "    return 0, p.stdout.splitlines(), p.stderr"),
     # The definition control counts the engine's prefix as sent (review #14 round 6, R6-4)
     ("providers: a captured prefix's system flattened (R6-4)", P, '    return {"system": req.get("system") or "", "tools"',
      '    return {"system": _text(req.get("system")) if isinstance(req.get("system"), list) else req.get("system") or "", "tools"'),
