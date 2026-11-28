@@ -1,0 +1,6407 @@
+{
+ "about": "cards_block's answer at 5e1f872 to every call in the corpus, over the wire: the result line, or the JSON-RPC error. valid/invalid/limits are 5e1f872's fixtures; top is top.json's calls, as 5e1f872 refuses or answers them.",
+ "commit": "5e1f872d6875a08563eb4b55c525e09c5f1420b2",
+ "cases": [
+  {
+   "about": "valid: put: §1.3's example, with §1.5's plan sketch as its body (less its stop: the agent never names it)",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "plan",
+      "kind": "plan",
+      "title": "Close the refresh race",
+      "target": "rail",
+      "slot": "upper",
+      "at": {
+       "after": "cause"
+      },
+      "body": {
+       "steps": [
+        {
+         "id": "fix",
+         "label": "Serialize rotate() per session",
+         "state": "todo",
+         "note": "token_store.rs:118"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #c0c59da81819f740)"
+  },
+  {
+   "about": "valid: patch: §1.3's example, every part, its appended step written out",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "plan",
+      "set": {
+       "steps.fix.note": "token_store.rs:118"
+      },
+      "append": {
+       "steps": [
+        {
+         "id": "verify",
+         "label": "Verify in staging"
+        }
+       ]
+      },
+      "remove": [
+       "steps.bandaid"
+      ],
+      "order": {
+       "steps": [
+        "fix",
+        "test",
+        "deploy"
+       ]
+      },
+      "state": {
+       "fix": "done",
+       "test": "doing"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #534f2116ab912f5a)"
+  },
+  {
+   "about": "valid: replace: §1.3's example, with §1.5's note sketch",
+   "input": {
+    "ops": [
+     {
+      "op": "replace",
+      "id": "hyp",
+      "kind": "note",
+      "title": "Root cause",
+      "body": {
+       "text": "Two refreshes read the same token before either rotates it…"
+      },
+      "why": "first guess was wrong"
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #eb301f6331e143e3)"
+  },
+  {
+   "about": "valid: collapse: §1.3's three forms",
+   "input": {
+    "ops": [
+     {
+      "op": "collapse",
+      "id": "diff"
+     },
+     {
+      "op": "collapse",
+      "ids": [
+       "t1",
+       "t2"
+      ],
+      "open": true
+     },
+     {
+      "op": "collapse",
+      "run": true,
+      "summary": "Explored relay"
+     }
+    ]
+   },
+   "result": "ok 3 ops (blocks/1 #9aa19994096f0180)"
+  },
+  {
+   "about": "valid: merge: §1.3's example",
+   "input": {
+    "ops": [
+     {
+      "op": "merge",
+      "into": "research",
+      "title": "Why the cutoff belongs to the session family",
+      "ids": [
+       "schema",
+       "trace",
+       "note"
+      ]
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #435f768086c00d59)"
+  },
+  {
+   "about": "valid: move: §1.3's three forms (to the rail, to the end slot, here)",
+   "input": {
+    "ops": [
+     {
+      "op": "move",
+      "id": "plan",
+      "target": "rail"
+     },
+     {
+      "op": "move",
+      "id": "metric",
+      "slot": "end"
+     },
+     {
+      "op": "move",
+      "id": "plan"
+     }
+    ]
+   },
+   "result": "ok 3 ops (blocks/1 #b33033764f8c704e)"
+  },
+  {
+   "about": "valid: remove: §1.3's two forms",
+   "input": {
+    "ops": [
+     {
+      "op": "remove",
+      "id": "tests",
+      "why": "passed"
+     },
+     {
+      "op": "remove",
+      "ids": [
+       "t1",
+       "t2"
+      ]
+     }
+    ]
+   },
+   "result": "ok 2 ops (blocks/1 #9a32882deed0e71c)"
+  },
+  {
+   "about": "valid: §1.5's status, metric and file sketches (the metric's empty unit is absent)",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "status",
+      "kind": "status",
+      "body": {
+       "text": "Bisecting the cutoff",
+       "detail": "3 of 7 commits left",
+       "progress": {
+        "n": 3,
+        "of": 7
+       },
+       "state": "working"
+      }
+     },
+     {
+      "op": "put",
+      "id": "metric",
+      "kind": "metric",
+      "target": "rail",
+      "body": {
+       "label": "Upstream rotations per burst",
+       "value": "1.0",
+       "was": "2.0",
+       "unit": "",
+       "series": [
+        2,
+        2,
+        1.5,
+        1
+       ],
+       "state": "ok"
+      }
+     },
+     {
+      "op": "put",
+      "id": "file",
+      "kind": "file",
+      "body": {
+       "path": "crates/relay/src/token_store.rs",
+       "line": 84,
+       "note": "TokenStore::rotate",
+       "state": "editing"
+      }
+     }
+    ]
+   },
+   "result": "ok 3 ops (blocks/1 #367b9f83a53fd2c5)"
+  },
+  {
+   "about": "valid: §1.5's two diffs: an edit preview, and a proposal",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "preview",
+      "kind": "diff",
+      "body": {
+       "file": "crates/relay/src/token_store.rs",
+       "state": "editing",
+       "from": "edits"
+      }
+     },
+     {
+      "op": "put",
+      "id": "proposal",
+      "kind": "diff",
+      "body": {
+       "file": "crates/relay/src/token_store.rs",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "h1",
+         "at": "rotate()",
+         "lines": [
+          "- let t = …",
+          "+ let _g = slot.lock().await;"
+         ],
+         "state": "open"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 2 ops (blocks/1 #5407ecf14ce237a3)"
+  },
+  {
+   "about": "valid: §1.5: a finished card becomes its outcome, the card's first block incarnation",
+   "input": {
+    "ops": [
+     {
+      "op": "replace",
+      "id": "card:c4f9x2a",
+      "kind": "note",
+      "body": {
+       "text": "Lock wait set to 900 ms"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #3ba691c995098ad0)"
+  },
+  {
+   "about": "valid: §2.1's two-step tick, state sugar: the same normalized op as the next case",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "plan",
+      "state": {
+       "fix": "done",
+       "test": "doing"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #56ca03f6a62b3613)"
+  },
+  {
+   "about": "valid: the same tick spelled out with set, in another key order: the same digest as §2.1's",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "plan",
+      "set": {
+       "steps.test.state": "doing",
+       "steps.fix.state": "done"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #56ca03f6a62b3613)"
+  },
+  {
+   "about": "valid: every kind at its smallest: the defaults filled (state todo, working, neutral; target transcript)",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "p",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "a",
+         "label": "A"
+        }
+       ]
+      }
+     },
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "status",
+      "body": {
+       "text": "S"
+      }
+     },
+     {
+      "op": "put",
+      "id": "d",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "written"
+      }
+     },
+     {
+      "op": "put",
+      "id": "n",
+      "kind": "note",
+      "body": {
+       "text": "N"
+      }
+     },
+     {
+      "op": "put",
+      "id": "m",
+      "kind": "metric",
+      "body": {
+       "label": "L",
+       "value": "1"
+      }
+     },
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "file",
+      "body": {
+       "path": "p",
+       "state": "reading"
+      }
+     }
+    ]
+   },
+   "result": "ok 6 ops (blocks/1 #a32f4f198f88d499)"
+  },
+  {
+   "about": "valid: defaults spelled out, and optional strings left empty: the same digest as the next case",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "p",
+      "kind": "plan",
+      "title": "",
+      "target": "transcript",
+      "body": {
+       "steps": [
+        {
+         "id": "a",
+         "label": "A",
+         "state": "todo",
+         "note": ""
+        }
+       ]
+      }
+     },
+     {
+      "op": "collapse",
+      "id": "p",
+      "open": false,
+      "run": false
+     },
+     {
+      "op": "remove",
+      "id": "x",
+      "why": ""
+     }
+    ]
+   },
+   "result": "ok 3 ops (blocks/1 #7e2e65427e46eac6)"
+  },
+  {
+   "about": "valid: the same ops with the defaults left out",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "p",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "a",
+         "label": "A"
+        }
+       ]
+      }
+     },
+     {
+      "op": "collapse",
+      "id": "p"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     }
+    ]
+   },
+   "result": "ok 3 ops (blocks/1 #7e2e65427e46eac6)"
+  },
+  {
+   "about": "valid: every state of every kind an agent writes (a hunk's is open: kept and dropped are the user's, §3.4)",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "p",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "todo",
+         "label": "Todo",
+         "state": "todo"
+        },
+        {
+         "id": "doing",
+         "label": "Doing",
+         "state": "doing"
+        },
+        {
+         "id": "done",
+         "label": "Done",
+         "state": "done"
+        },
+        {
+         "id": "failed",
+         "label": "Failed",
+         "state": "failed"
+        },
+        {
+         "id": "skipped",
+         "label": "Skipped",
+         "state": "skipped"
+        }
+       ]
+      }
+     },
+     {
+      "op": "put",
+      "id": "s0",
+      "kind": "status",
+      "body": {
+       "text": "S",
+       "state": "working"
+      }
+     },
+     {
+      "op": "put",
+      "id": "s1",
+      "kind": "status",
+      "body": {
+       "text": "S",
+       "state": "waiting"
+      }
+     },
+     {
+      "op": "put",
+      "id": "s2",
+      "kind": "status",
+      "body": {
+       "text": "S",
+       "state": "blocked"
+      }
+     },
+     {
+      "op": "put",
+      "id": "s3",
+      "kind": "status",
+      "body": {
+       "text": "S",
+       "state": "done"
+      }
+     },
+     {
+      "op": "put",
+      "id": "d0",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "editing"
+      }
+     },
+     {
+      "op": "put",
+      "id": "d1",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed"
+      }
+     },
+     {
+      "op": "put",
+      "id": "d2",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "written"
+      }
+     },
+     {
+      "op": "put",
+      "id": "d3",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "reverted"
+      }
+     },
+     {
+      "op": "put",
+      "id": "h",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "open",
+         "lines": [
+          "+x"
+         ],
+         "state": "open"
+        }
+       ]
+      }
+     },
+     {
+      "op": "put",
+      "id": "m0",
+      "kind": "metric",
+      "body": {
+       "label": "L",
+       "value": "1",
+       "state": "ok"
+      }
+     },
+     {
+      "op": "put",
+      "id": "m1",
+      "kind": "metric",
+      "body": {
+       "label": "L",
+       "value": "1",
+       "state": "warn"
+      }
+     },
+     {
+      "op": "put",
+      "id": "m2",
+      "kind": "metric",
+      "body": {
+       "label": "L",
+       "value": "1",
+       "state": "bad"
+      }
+     },
+     {
+      "op": "put",
+      "id": "m3",
+      "kind": "metric",
+      "body": {
+       "label": "L",
+       "value": "1",
+       "state": "neutral"
+      }
+     }
+    ]
+   },
+   "result": "ok 14 ops (blocks/1 #dab19065741a105d)"
+  },
+  {
+   "about": "valid: file states, a whole-number line",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "f0",
+      "kind": "file",
+      "body": {
+       "path": "p",
+       "line": 1,
+       "state": "reading"
+      }
+     },
+     {
+      "op": "put",
+      "id": "f1",
+      "kind": "file",
+      "body": {
+       "path": "p",
+       "line": 1,
+       "state": "editing"
+      }
+     },
+     {
+      "op": "put",
+      "id": "f2",
+      "kind": "file",
+      "body": {
+       "path": "p",
+       "line": 1,
+       "state": "written"
+      }
+     },
+     {
+      "op": "put",
+      "id": "f3",
+      "kind": "file",
+      "body": {
+       "path": "p",
+       "line": 1,
+       "state": "done"
+      }
+     }
+    ]
+   },
+   "result": "ok 4 ops (blocks/1 #7e594a7c3cb59399)"
+  },
+  {
+   "about": "valid: §1.5 (amended at B1): numbers have no product ceiling: a file's line past 10^7 up to 2^64 - 1, and series numbers from 10^16 on (exponent form), up to the largest f64",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "file",
+      "body": {
+       "path": "p",
+       "line": 10000001,
+       "state": "reading"
+      }
+     },
+     {
+      "op": "patch",
+      "id": "g",
+      "set": {
+       "line": 18446744073709551615
+      }
+     },
+     {
+      "op": "put",
+      "id": "m",
+      "kind": "metric",
+      "body": {
+       "label": "L",
+       "value": "1",
+       "series": [
+        1000000000000000.0,
+        9999999999999998,
+        1e+16,
+        -1e+16,
+        12345678901234567890,
+        1.5e+300,
+        1.7976931348623157e+308
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 3 ops (blocks/1 #93f78a4ffc7a729b)"
+  },
+  {
+   "about": "valid: sanitized strings: CRLF and tabs, invisibles dropped, ZWJ kept; a note keeps its lines, a title folds them",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "n",
+      "kind": "note",
+      "title": "Root\tcause\r\nfound​",
+      "body": {
+       "text": "line one\r\nline\ttwo­\nfamily: 👨‍👩‍👧"
+      }
+     },
+     {
+      "op": "put",
+      "id": "p",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "a",
+         "label": "Fix⁠ it\nnow",
+         "note": "﻿note"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 2 ops (blocks/1 #9905f37202456515)"
+  },
+  {
+   "about": "valid: a status patched: text, detail, progress, state; and its detail cleared",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "s",
+      "set": {
+       "text": "Bisecting",
+       "detail": "4 of 7",
+       "progress": {
+        "n": 4,
+        "of": 7
+       },
+       "state": "waiting"
+      }
+     },
+     {
+      "op": "patch",
+      "id": "s",
+      "set": {
+       "detail": ""
+      }
+     }
+    ]
+   },
+   "result": "ok 2 ops (blocks/1 #12cfbae832d8ad1d)"
+  },
+  {
+   "about": "valid: a diff patched: hunks appended, lines appended, a hunk removed, hunks ordered, fields set (never a hunk's state: §3.4)",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "d",
+      "append": {
+       "hunks": [
+        {
+         "id": "h4",
+         "at": "refresh()",
+         "lines": [
+          "+ retry(3)"
+         ]
+        }
+       ],
+       "hunks.h2.lines": [
+        "+ drop(_g);",
+        ""
+       ]
+      },
+      "remove": [
+       "hunks.h3"
+      ],
+      "order": {
+       "hunks": [
+        "h4",
+        "h1"
+       ]
+      },
+      "set": {
+       "hunks.h2.at": "rotate() end",
+       "state": "proposed",
+       "file": "crates/relay/src/lib.rs"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #416bdee093e7fbff)"
+  },
+  {
+   "about": "valid: a metric patched: its series appended (canonical numbers), its value and was",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "m",
+      "append": {
+       "series": [
+        1.0,
+        -0.0,
+        0.5,
+        0.00012,
+        1e-05,
+        1e-07,
+        1.5e-07,
+        123456.75,
+        -3
+       ]
+      },
+      "set": {
+       "value": "0.9",
+       "was": "1.0",
+       "unit": "x",
+       "state": "warn",
+       "label": "Rotations"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #8d64494a208f7de3)"
+  },
+  {
+   "about": "valid: 17 significant digits read back exactly: serde_json reads numbers correctly rounded (float_roundtrip)",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "m",
+      "append": {
+       "series": [
+        0.0012000000000000001,
+        0.30000000000000004,
+        -123456789.12345679
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #6375ee04e01eebf1)"
+  },
+  {
+   "about": "valid: a file patched; a note's text keeps its line breaks; a group's title",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "f",
+      "set": {
+       "path": "src/lib.rs",
+       "line": 12,
+       "note": "",
+       "state": "written"
+      }
+     },
+     {
+      "op": "patch",
+      "id": "n",
+      "set": {
+       "text": "a\nb",
+       "title": "Findings"
+      }
+     },
+     {
+      "op": "patch",
+      "id": "g",
+      "set": {
+       "title": "Research"
+      }
+     }
+    ]
+   },
+   "result": "ok 3 ops (blocks/1 #93a81b5fd80ab356)"
+  },
+  {
+   "about": "valid: the agent patches the user's step (u- ids are the user's to mint, anyone's to name), and a step whose id is 0 (ids, never indices)",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "plan",
+      "set": {
+       "steps.u-k3x7qa.label": "Check staging logs (prod too)",
+       "steps.0.label": "Zeroth"
+      },
+      "state": {
+       "u-k3x7qa": "doing"
+      },
+      "order": {
+       "steps": [
+        "u-k3x7qa",
+        "0",
+        "fix"
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #739a66aae11eb036)"
+  },
+  {
+   "about": "valid: cards named where cards may be: collapse, remove, move in the transcript, at.after, patch",
+   "input": {
+    "ops": [
+     {
+      "op": "collapse",
+      "ids": [
+       "card:c4f9x2a",
+       "plan"
+      ],
+      "open": true
+     },
+     {
+      "op": "move",
+      "id": "card:c4f9x2a",
+      "target": "transcript",
+      "at": {
+       "after": "plan"
+      }
+     },
+     {
+      "op": "put",
+      "id": "after",
+      "kind": "note",
+      "at": {
+       "after": "card:c4f9x2a"
+      },
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "patch",
+      "id": "card:c4f9x2a",
+      "set": {
+       "text": "Lock wait set to 1200 ms"
+      }
+     },
+     {
+      "op": "remove",
+      "id": "card:c4f9x2a"
+     }
+    ]
+   },
+   "result": "ok 5 ops (blocks/1 #92ed68a4a3b47829)"
+  },
+  {
+   "about": "valid: merge into a live group: one member is enough for the extension",
+   "input": {
+    "ops": [
+     {
+      "op": "merge",
+      "into": "research",
+      "ids": [
+       "extra"
+      ]
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #86f7c01c42d566b9)"
+  },
+  {
+   "about": "valid: §1.3: merge with a card among its members: the fold skips the card, one by one, and the collapse still stands",
+   "input": {
+    "ops": [
+     {
+      "op": "merge",
+      "into": "g",
+      "ids": [
+       "a",
+       "card:c4f9x2a",
+       "b"
+      ]
+     },
+     {
+      "op": "collapse",
+      "id": "n"
+     }
+    ]
+   },
+   "result": "ok 2 ops (blocks/1 #1f186191d7ebc489)"
+  },
+  {
+   "about": "valid: a proposal's hunk with a blank context line and a tab",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "d",
+      "kind": "diff",
+      "title": "Fix: serialize rotation",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "h1",
+         "lines": [
+          "",
+          "\tlet x = 1;",
+          "+ y"
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #345577d3debdc7bb)"
+  },
+  {
+   "about": "invalid: §1.6's first refusal",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "plan",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "a",
+         "label": "A"
+        },
+        {
+         "id": "b",
+         "label": "B"
+        },
+        {
+         "id": "c",
+         "label": "C",
+         "state": "finished"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.steps[2].state: \"finished\" is not a plan state (todo, doing, done, failed, skipped)"
+   }
+  },
+  {
+   "about": "invalid: §1.6's second refusal",
+   "input": {
+    "ops": [
+     {
+      "op": "collapse",
+      "id": "diff"
+     },
+     {
+      "op": "patch",
+      "id": "plan",
+      "set": {
+       "steps.fix.state": "done"
+      },
+      "state": {
+       "fix": "done"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[1]: \"steps.fix.state\" is named twice (state and set)"
+   }
+  },
+  {
+   "about": "invalid: §1.5's plan sketch as it stands: stop is the user's, even false",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "plan",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "fix",
+         "label": "Serialize rotate() per session",
+         "state": "todo",
+         "note": "token_store.rs:118",
+         "stop": false
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.steps[0].stop: stop is the user's: an agent op can't name it"
+   }
+  },
+  {
+   "about": "invalid: §1.5's group sketch: a group is made by merge",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "g",
+      "kind": "group",
+      "body": {
+       "members": [
+        "schema",
+        "trace"
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].kind: a group is made by merge"
+   }
+  },
+  {
+   "about": "invalid: §1.2: a slot with the transcript",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "n",
+      "kind": "note",
+      "body": {
+       "text": "x"
+      },
+      "target": "transcript",
+      "slot": "end"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].slot: a slot places a block in the rail; leave it out, or use target rail"
+   }
+  },
+  {
+   "about": "invalid: §1.2: at.after naming the op's own id",
+   "input": {
+    "ops": [
+     {
+      "op": "move",
+      "id": "plan",
+      "at": {
+       "after": "plan"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].at.after: names this block itself; name another, or leave at out"
+   }
+  },
+  {
+   "about": "invalid: §1.1: at:\"top\" is blocks/2's",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "n",
+      "kind": "note",
+      "body": {
+       "text": "x"
+      },
+      "at": "top"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].at: \"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here"
+   }
+  },
+  {
+   "about": "invalid: §1.3: into listed in ids",
+   "input": {
+    "ops": [
+     {
+      "op": "merge",
+      "into": "research",
+      "ids": [
+       "schema",
+       "research"
+      ]
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].ids[1]: is into; a group can't be its own member"
+   }
+  },
+  {
+   "about": "invalid: §1.4: the agent can't mint u- ids",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "plan",
+      "append": {
+       "steps": [
+        {
+         "id": "u-k3x7qa",
+         "label": "Mine"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].append.steps[0].id: \"u-k3x7qa\" starts with u-, which is the user's; pick another id"
+   }
+  },
+  {
+   "about": "invalid: §1.4: an item set and removed",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "plan",
+      "remove": [
+       "steps.fix"
+      ],
+      "set": {
+       "steps.fix.label": "F"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0]: \"steps.fix.label\" sets a field of an item the patch removes"
+   }
+  },
+  {
+   "about": "invalid: §1.4: an item set and appended",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "plan",
+      "append": {
+       "steps": [
+        {
+         "id": "fix",
+         "label": "F"
+        }
+       ]
+      },
+      "state": {
+       "fix": "done"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0]: \"steps.fix.state\" sets a field of an item the patch appends"
+   }
+  },
+  {
+   "about": "invalid: §1.4: an item removed and appended",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "plan",
+      "append": {
+       "steps": [
+        {
+         "id": "fix",
+         "label": "F"
+        }
+       ]
+      },
+      "remove": [
+       "steps.fix"
+      ]
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0]: \"steps.fix\" is named twice (remove and append)"
+   }
+  },
+  {
+   "about": "invalid: §1.4: an id twice in one order",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "plan",
+      "order": {
+       "steps": [
+        "fix",
+        "test",
+        "fix"
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].order.steps[2]: \"fix\" is listed twice"
+   }
+  },
+  {
+   "about": "invalid: §1.4: indices are not paths",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "plan",
+      "set": {
+       "steps[0].label": "F"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].set.\"steps[0].label\": not a path: a field (title), or an item's field (steps.fix.label)"
+   }
+  },
+  {
+   "about": "invalid: §1.4: a path four deep",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "plan",
+      "set": {
+       "steps.fix.label.x": "F"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].set.\"steps.fix.label.x\": not a path: a field (title), or an item's field (steps.fix.label)"
+   }
+  },
+  {
+   "about": "invalid: the agent sets stop",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "plan",
+      "set": {
+       "steps.deploy.stop": true
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].set.\"steps.deploy.stop\": stop is the user's: an agent op can't name it"
+   }
+  },
+  {
+   "about": "invalid: paths of two kinds in one patch",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "x",
+      "set": {
+       "steps.fix.label": "F",
+       "file": "f"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0]: \"file\" and \"steps.fix.label\" are paths of different kinds"
+   }
+  },
+  {
+   "about": "invalid: a state word no kind with that field has",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "x",
+      "set": {
+       "state": "finished"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].set.state: \"finished\" is not a state of a status (working, waiting, blocked, done), a diff (editing, proposed, written, reverted), a metric (ok, warn, bad, neutral) or a file (reading, editing, written, done)"
+   }
+  },
+  {
+   "about": "invalid: state sugar keeping a hunk beside a plan's tick: a hunk's state is the user's (§3.4)",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "x",
+      "state": {
+       "fix": "done",
+       "h1": "kept"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].state.h1: a hunk's state is the user's keep or drop; an agent can't set it (remove the hunk to withdraw it)"
+   }
+  },
+  {
+   "about": "invalid: an empty patch",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "plan",
+      "set": {},
+      "state": {}
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0]: a patch needs set, append, remove, order or state"
+   }
+  },
+  {
+   "about": "invalid: set on a list",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "plan",
+      "set": {
+       "steps": []
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].set.steps: \"steps\" is a list: append to it, remove its items or order it"
+   }
+  },
+  {
+   "about": "invalid: a hunk's state named twice, by set and by sugar: the overlap rule speaks before the kind",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "d",
+      "set": {
+       "hunks.h1.state": "dropped"
+      },
+      "state": {
+       "h1": "kept"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0]: \"hunks.h1.state\" is named twice (state and set)"
+   }
+  },
+  {
+   "about": "invalid: lines appended to a hunk the patch removes",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "d",
+      "remove": [
+       "hunks.h1"
+      ],
+      "append": {
+       "hunks.h1.lines": [
+        "+x"
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0]: \"hunks.h1.lines\" appends to an item the patch removes"
+   }
+  },
+  {
+   "about": "invalid: remove names a field",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "d",
+      "remove": [
+       "hunks.h1.at"
+      ]
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].remove[0]: \"hunks.h1.at\" is not an item path (steps.fix)"
+   }
+  },
+  {
+   "about": "invalid: not an object",
+   "input": [
+    "put"
+   ],
+   "error": {
+    "code": -32602,
+    "message": "cards_block: input: must be a JSON object {\"ops\":[…]}"
+   }
+  },
+  {
+   "about": "invalid: an unknown parameter",
+   "input": {
+    "ops": [
+     {
+      "op": "remove",
+      "id": "x"
+     }
+    ],
+    "wait": true
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: wait: unknown parameter; a call takes ops only"
+   }
+  },
+  {
+   "about": "invalid: no ops",
+   "input": {
+    "ops": []
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops: at least 1 op"
+   }
+  },
+  {
+   "about": "invalid: an op that isn't an object",
+   "input": {
+    "ops": [
+     "remove x"
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0]: must be an object {op, …}"
+   }
+  },
+  {
+   "about": "invalid: an op without op",
+   "input": {
+    "ops": [
+     {
+      "id": "x"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].op: required: put, patch, replace, collapse, merge, move or remove"
+   }
+  },
+  {
+   "about": "invalid: an unknown op",
+   "input": {
+    "ops": [
+     {
+      "op": "restore",
+      "id": "x"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].op: \"restore\" is not an op; use put, patch, replace, collapse, merge, move or remove"
+   }
+  },
+  {
+   "about": "invalid: put: no kind",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "n",
+      "body": {
+       "text": "x"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].kind: required: plan, status, diff, note, metric or file"
+   }
+  },
+  {
+   "about": "invalid: put: no body",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "n",
+      "kind": "note"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body: required: the note's body"
+   }
+  },
+  {
+   "about": "invalid: put: a card id",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "card:c4f9x2a",
+      "kind": "note",
+      "body": {
+       "text": "x"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].id: a card is made by cards_ui; replace a finished card instead"
+   }
+  },
+  {
+   "about": "invalid: put: an id with a capital",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "Plan",
+      "kind": "note",
+      "body": {
+       "text": "x"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].id: \"Plan\" must match ^[a-z][a-z0-9_-]{0,23}$: a lowercase letter, then up to 23 lowercase letters, digits, _ or -"
+   }
+  },
+  {
+   "about": "invalid: put: an unknown key",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "n",
+      "kind": "note",
+      "body": {
+       "text": "x"
+      },
+      "why": "new"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].why: unknown key; a put takes id, kind, title, target, slot, at and body"
+   }
+  },
+  {
+   "about": "invalid: put: a control character in the title",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "n",
+      "kind": "note",
+      "body": {
+       "text": "x"
+      },
+      "title": "red\u001b[31m"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].title: holds U+001B (a control character); remove it"
+   }
+  },
+  {
+   "about": "invalid: put: a bidi override in a label",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "p",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "a",
+         "label": "txt.exe‮gpj"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.steps[0].label: holds U+202E (a bidi control); remove it"
+   }
+  },
+  {
+   "about": "invalid: put: a target that isn't one",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "n",
+      "kind": "note",
+      "body": {
+       "text": "x"
+      },
+      "target": "sidebar"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].target: \"sidebar\" is not a target; use transcript or rail"
+   }
+  },
+  {
+   "about": "invalid: put: a slot that isn't one",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "n",
+      "kind": "note",
+      "body": {
+       "text": "x"
+      },
+      "slot": "lower"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].slot: \"lower\" is not a slot; use upper or end"
+   }
+  },
+  {
+   "about": "invalid: put: at with another key",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "n",
+      "kind": "note",
+      "body": {
+       "text": "x"
+      },
+      "at": {
+       "after": "x",
+       "before": "y"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].at.before: unknown key; at takes after"
+   }
+  },
+  {
+   "about": "invalid: §1.3 (amended at B1): a replace with no kind is refused, even to keep the block's (Shady's example)",
+   "input": {
+    "ops": [
+     {
+      "op": "replace",
+      "id": "n",
+      "body": {
+       "text": "Corrected conclusion"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].kind: required, even to keep the block's: plan, status, diff, note, metric or file"
+   }
+  },
+  {
+   "about": "invalid: replace: a placement",
+   "input": {
+    "ops": [
+     {
+      "op": "replace",
+      "id": "hyp",
+      "kind": "note",
+      "target": "rail",
+      "body": {
+       "text": "x"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].target: unknown key; a replace takes id, kind, title, body and why"
+   }
+  },
+  {
+   "about": "invalid: collapse: run without a summary",
+   "input": {
+    "ops": [
+     {
+      "op": "collapse",
+      "run": true
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].summary: required with run: the run's title"
+   }
+  },
+  {
+   "about": "invalid: collapse: run with an id",
+   "input": {
+    "ops": [
+     {
+      "op": "collapse",
+      "run": true,
+      "id": "x",
+      "summary": "s"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].run: folds this call's tool run; give it without id or ids"
+   }
+  },
+  {
+   "about": "invalid: collapse: nothing named",
+   "input": {
+    "ops": [
+     {
+      "op": "collapse",
+      "open": true
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].id: required: id, or ids, or run:true with a summary"
+   }
+  },
+  {
+   "about": "invalid: collapse: id and ids",
+   "input": {
+    "ops": [
+     {
+      "op": "collapse",
+      "id": "a",
+      "ids": [
+       "b"
+      ]
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].ids: give id or ids, not both"
+   }
+  },
+  {
+   "about": "invalid: merge: a card as into (into names a block; a card among the ids is the fold's to skip)",
+   "input": {
+    "ops": [
+     {
+      "op": "merge",
+      "into": "card:c4f9x2a",
+      "ids": [
+       "a",
+       "b"
+      ]
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].into: \"card:c4f9x2a\" names a card; only a block can be here"
+   }
+  },
+  {
+   "about": "invalid: merge: a card listed twice among the ids",
+   "input": {
+    "ops": [
+     {
+      "op": "merge",
+      "into": "g",
+      "ids": [
+       "card:c4f9x2a",
+       "a",
+       "card:c4f9x2a"
+      ]
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].ids[2]: \"card:c4f9x2a\" is listed twice"
+   }
+  },
+  {
+   "about": "invalid: merge: no ids",
+   "input": {
+    "ops": [
+     {
+      "op": "merge",
+      "into": "g"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].ids: required: the 1 to 8 blocks to group"
+   }
+  },
+  {
+   "about": "invalid: move: a card to the rail",
+   "input": {
+    "ops": [
+     {
+      "op": "move",
+      "id": "card:c4f9x2a",
+      "slot": "end"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].slot: cards don't go to the rail"
+   }
+  },
+  {
+   "about": "invalid: remove: an id twice",
+   "input": {
+    "ops": [
+     {
+      "op": "remove",
+      "ids": [
+       "a",
+       "b",
+       "a"
+      ]
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].ids[2]: \"a\" is listed twice"
+   }
+  },
+  {
+   "about": "invalid: remove: a card id that isn't one",
+   "input": {
+    "ops": [
+     {
+      "op": "remove",
+      "id": "card:C4F9X2A"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].id: \"card:C4F9X2A\" must be a block id (^[a-z][a-z0-9_-]{0,23}$) or card:<card id> for a finished card"
+   }
+  },
+  {
+   "about": "invalid: plan: an unknown key",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "p",
+      "kind": "plan",
+      "body": {
+       "items": []
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.items: unknown key; a plan takes steps"
+   }
+  },
+  {
+   "about": "invalid: plan: no steps",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "p",
+      "kind": "plan",
+      "body": {
+       "steps": []
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.steps: at least 1 steps"
+   }
+  },
+  {
+   "about": "invalid: plan: a step id twice",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "p",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "a",
+         "label": "A"
+        },
+        {
+         "id": "a",
+         "label": "B"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.steps[1].id: \"a\" is used twice; item ids are unique in their list"
+   }
+  },
+  {
+   "about": "invalid: plan: a label of invisibles only",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "p",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "a",
+         "label": "​"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.steps[0].label: must not be empty (it holds only invisible characters)"
+   }
+  },
+  {
+   "about": "invalid: status: no text",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "status",
+      "body": {
+       "state": "done"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.text: required"
+   }
+  },
+  {
+   "about": "invalid: status: a plan's state",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "status",
+      "body": {
+       "text": "S",
+       "state": "doing"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.state: \"doing\" is not a status state (working, waiting, blocked, done)"
+   }
+  },
+  {
+   "about": "invalid: status: progress of 0",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "status",
+      "body": {
+       "text": "S",
+       "progress": {
+        "n": 0,
+        "of": 0
+       }
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.progress.of: must be a whole number from 1 to 1000000 (got 0)"
+   }
+  },
+  {
+   "about": "invalid: status: progress as a fraction",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "status",
+      "body": {
+       "text": "S",
+       "progress": {
+        "n": 1.5,
+        "of": 3
+       }
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.progress.n: must be a whole number from 0 to 1000000 (got 1.5)"
+   }
+  },
+  {
+   "about": "invalid: diff: no state (a diff has no neutral one)",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "d",
+      "kind": "diff",
+      "body": {
+       "file": "f"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.state: required: a diff state (editing, proposed, written, reverted)"
+   }
+  },
+  {
+   "about": "invalid: diff: from and hunks",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "d",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "from": "edits",
+       "hunks": [
+        {
+         "id": "h1",
+         "lines": [
+          "+x"
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.hunks: from:\"edits\" draws the session's edits; give hunks or from, not both"
+   }
+  },
+  {
+   "about": "invalid: diff: from something else",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "d",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "editing",
+       "from": "disk"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.from: \"disk\" is not a source; from takes \"edits\""
+   }
+  },
+  {
+   "about": "invalid: diff: a hunk without lines",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "d",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "h1"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.hunks[0].lines: required: the hunk's lines"
+   }
+  },
+  {
+   "about": "invalid: diff: a hunk's state",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "d",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "h1",
+         "lines": [
+          "+x"
+         ],
+         "state": "applied"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.hunks[0].state: \"applied\" is not a hunk state; an agent's hunk is open, so leave state out"
+   }
+  },
+  {
+   "about": "invalid: §3.4: an agent keeps a hunk by set (the keep is the user's)",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "d",
+      "set": {
+       "hunks.h1.state": "kept"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].set.\"hunks.h1.state\": a hunk's state is the user's keep or drop; an agent can't set it (remove the hunk to withdraw it)"
+   }
+  },
+  {
+   "about": "invalid: an agent sets a hunk back to open: not its path either",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "d",
+      "set": {
+       "hunks.h1.state": "open"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].set.\"hunks.h1.state\": a hunk's state is the user's keep or drop; an agent can't set it (remove the hunk to withdraw it)"
+   }
+  },
+  {
+   "about": "invalid: an agent drops a hunk by state sugar",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "d",
+      "state": {
+       "h1": "dropped"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].state.h1: a hunk's state is the user's keep or drop; an agent can't set it (remove the hunk to withdraw it)"
+   }
+  },
+  {
+   "about": "invalid: an agent puts a diff with a hunk kept",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "d",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "h1",
+         "lines": [
+          "+x"
+         ],
+         "state": "kept"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.hunks[0].state: \"kept\" is the user's keep or drop; an agent's hunk is open, so leave state out"
+   }
+  },
+  {
+   "about": "invalid: an agent replaces a diff with a hunk dropped",
+   "input": {
+    "ops": [
+     {
+      "op": "replace",
+      "id": "d",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "h1",
+         "lines": [
+          "+x"
+         ],
+         "state": "dropped"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.hunks[0].state: \"dropped\" is the user's keep or drop; an agent's hunk is open, so leave state out"
+   }
+  },
+  {
+   "about": "invalid: an agent appends a hunk kept",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "d",
+      "append": {
+       "hunks": [
+        {
+         "id": "h1",
+         "lines": [
+          "+x"
+         ],
+         "state": "kept"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].append.hunks[0].state: \"kept\" is the user's keep or drop; an agent's hunk is open, so leave state out"
+   }
+  },
+  {
+   "about": "invalid: note: no text",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "n",
+      "kind": "note",
+      "body": {}
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.text: required"
+   }
+  },
+  {
+   "about": "invalid: note: a markdown key",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "n",
+      "kind": "note",
+      "body": {
+       "text": "x",
+       "md": true
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.md: unknown key; a note takes text"
+   }
+  },
+  {
+   "about": "invalid: metric: no value",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "m",
+      "kind": "metric",
+      "body": {
+       "label": "L"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.value: required"
+   }
+  },
+  {
+   "about": "invalid: metric: a value as a number",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "m",
+      "kind": "metric",
+      "body": {
+       "label": "L",
+       "value": 1.0
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.value: must be a string"
+   }
+  },
+  {
+   "about": "invalid: metric: a series of strings",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "m",
+      "kind": "metric",
+      "body": {
+       "label": "L",
+       "value": "1",
+       "series": [
+        "1"
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.series[0]: must be a number (got \"1\")"
+   }
+  },
+  {
+   "about": "invalid: file: no state (a file has no neutral one)",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "file",
+      "body": {
+       "path": "p"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.state: required: a file state (reading, editing, written, done)"
+   }
+  },
+  {
+   "about": "invalid: file: line 0",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "file",
+      "body": {
+       "path": "p",
+       "line": 0,
+       "state": "reading"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.line: must be a whole number of at least 1 that fits 64 bits (got 0)"
+   }
+  },
+  {
+   "about": "limits: ops in a call (16): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     }
+    ]
+   },
+   "result": "ok 16 ops (blocks/1 #a883c380b1062606)"
+  },
+  {
+   "about": "limits: ops in a call (16): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     },
+     {
+      "op": "remove",
+      "id": "x"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops: at most 16 (got 17); split them over calls"
+   }
+  },
+  {
+   "about": "limits: a call's bytes (8192): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "n0",
+      "kind": "note",
+      "body": {
+       "text": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+      }
+     },
+     {
+      "op": "put",
+      "id": "n1",
+      "kind": "note",
+      "body": {
+       "text": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+      }
+     },
+     {
+      "op": "put",
+      "id": "n2",
+      "kind": "note",
+      "body": {
+       "text": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+      }
+     },
+     {
+      "op": "put",
+      "id": "n3",
+      "kind": "note",
+      "body": {
+       "text": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+      }
+     },
+     {
+      "op": "put",
+      "id": "n4",
+      "kind": "note",
+      "body": {
+       "text": "a"
+      }
+     }
+    ]
+   },
+   "result": "ok 5 ops (blocks/1 #77547979fcec4a21)"
+  },
+  {
+   "about": "limits: a call's bytes (8192): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "n0",
+      "kind": "note",
+      "body": {
+       "text": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+      }
+     },
+     {
+      "op": "put",
+      "id": "n1",
+      "kind": "note",
+      "body": {
+       "text": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+      }
+     },
+     {
+      "op": "put",
+      "id": "n2",
+      "kind": "note",
+      "body": {
+       "text": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+      }
+     },
+     {
+      "op": "put",
+      "id": "n3",
+      "kind": "note",
+      "body": {
+       "text": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééa"
+      }
+     },
+     {
+      "op": "put",
+      "id": "n4",
+      "kind": "note",
+      "body": {
+       "text": "a"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: input: over 8192 bytes; split the ops over calls or patch less"
+   }
+  },
+  {
+   "about": "limits: an op's depth (6, scalars counted): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "h",
+         "lines": [
+          "x"
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #2553a9a920b059d5)"
+  },
+  {
+   "about": "limits: an op's depth (6, scalars counted): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "h",
+         "lines": [
+          [
+           "x"
+          ]
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: input: nested too deep: an op nests at most 6 levels"
+   }
+  },
+  {
+   "about": "limits: a block id (24 characters): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "abbbbbbbbbbbbbbbbbbbbbbb",
+      "kind": "note",
+      "body": {
+       "text": "x"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #ccf4d77c64a0b1ef)"
+  },
+  {
+   "about": "limits: a block id (24 characters): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "abbbbbbbbbbbbbbbbbbbbbbbb",
+      "kind": "note",
+      "body": {
+       "text": "x"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].id: \"abbbbbbbbbbbbbbbbbbbbbbbb\" must match ^[a-z][a-z0-9_-]{0,23}$: a lowercase letter, then up to 23 lowercase letters, digits, _ or -"
+   }
+  },
+  {
+   "about": "limits: an item id (24 characters): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "000000000000000000000000",
+         "label": "L"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #72278d7935207799)"
+  },
+  {
+   "about": "limits: an item id (24 characters): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "0000000000000000000000000",
+         "label": "L"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.steps[0].id: \"0000000000000000000000000\" must match ^[a-z0-9][a-z0-9_-]{0,23}$: a lowercase letter or digit, then up to 23 of them, _ or -"
+   }
+  },
+  {
+   "about": "limits: a path's field name (16 characters; no kind has one this long): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "b",
+      "set": {
+       "aaaaaaaaaaaaaaaa": "x"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].set.aaaaaaaaaaaaaaaa: \"aaaaaaaaaaaaaaaa\" is not a field of any kind"
+   }
+  },
+  {
+   "about": "limits: a path's field name (16 characters; no kind has one this long): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "b",
+      "set": {
+       "aaaaaaaaaaaaaaaaa": "x"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].set.aaaaaaaaaaaaaaaaa: not a path: a field (title), or an item's field (steps.fix.label)"
+   }
+  },
+  {
+   "about": "limits: a title (80 characters): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "note",
+      "title": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "body": {
+       "text": "x"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #054f4f7cfb8a099f)"
+  },
+  {
+   "about": "limits: a title (80 characters): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "note",
+      "title": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      "body": {
+       "text": "x"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].title: at most 80 characters (got 81)"
+   }
+  },
+  {
+   "about": "limits: a why (80 characters): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "remove",
+      "id": "x",
+      "why": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #8af4a98dea3bbf27)"
+  },
+  {
+   "about": "limits: a why (80 characters): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "remove",
+      "id": "x",
+      "why": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].why: at most 80 characters (got 81)"
+   }
+  },
+  {
+   "about": "limits: a run's summary (80 characters): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "collapse",
+      "run": true,
+      "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #3150574f32a4f87b)"
+  },
+  {
+   "about": "limits: a run's summary (80 characters): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "collapse",
+      "run": true,
+      "summary": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].summary: at most 80 characters (got 81)"
+   }
+  },
+  {
+   "about": "limits: ids a collapse names (8): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "collapse",
+      "ids": [
+       "b0",
+       "b1",
+       "b2",
+       "b3",
+       "b4",
+       "b5",
+       "b6",
+       "b7"
+      ]
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #bdace3a8f3fccb0e)"
+  },
+  {
+   "about": "limits: ids a collapse names (8): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "collapse",
+      "ids": [
+       "b0",
+       "b1",
+       "b2",
+       "b3",
+       "b4",
+       "b5",
+       "b6",
+       "b7",
+       "b8"
+      ]
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].ids: at most 8 (got 9); use another op for the rest"
+   }
+  },
+  {
+   "about": "limits: ids a remove names (8): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "remove",
+      "ids": [
+       "b0",
+       "b1",
+       "b2",
+       "b3",
+       "b4",
+       "b5",
+       "b6",
+       "b7"
+      ]
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #c37a34f5903416be)"
+  },
+  {
+   "about": "limits: ids a remove names (8): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "remove",
+      "ids": [
+       "b0",
+       "b1",
+       "b2",
+       "b3",
+       "b4",
+       "b5",
+       "b6",
+       "b7",
+       "b8"
+      ]
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].ids: at most 8 (got 9); use another op for the rest"
+   }
+  },
+  {
+   "about": "limits: ids a merge names (8): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "merge",
+      "into": "g",
+      "ids": [
+       "b0",
+       "b1",
+       "b2",
+       "b3",
+       "b4",
+       "b5",
+       "b6",
+       "b7"
+      ]
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #42ad35d6fd0374f5)"
+  },
+  {
+   "about": "limits: ids a merge names (8): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "merge",
+      "into": "g",
+      "ids": [
+       "b0",
+       "b1",
+       "b2",
+       "b3",
+       "b4",
+       "b5",
+       "b6",
+       "b7",
+       "b8"
+      ]
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].ids: at most 8 (got 9); use another op for the rest"
+   }
+  },
+  {
+   "about": "limits: a plan's steps (20): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "s0",
+         "label": "L"
+        },
+        {
+         "id": "s1",
+         "label": "L"
+        },
+        {
+         "id": "s2",
+         "label": "L"
+        },
+        {
+         "id": "s3",
+         "label": "L"
+        },
+        {
+         "id": "s4",
+         "label": "L"
+        },
+        {
+         "id": "s5",
+         "label": "L"
+        },
+        {
+         "id": "s6",
+         "label": "L"
+        },
+        {
+         "id": "s7",
+         "label": "L"
+        },
+        {
+         "id": "s8",
+         "label": "L"
+        },
+        {
+         "id": "s9",
+         "label": "L"
+        },
+        {
+         "id": "s10",
+         "label": "L"
+        },
+        {
+         "id": "s11",
+         "label": "L"
+        },
+        {
+         "id": "s12",
+         "label": "L"
+        },
+        {
+         "id": "s13",
+         "label": "L"
+        },
+        {
+         "id": "s14",
+         "label": "L"
+        },
+        {
+         "id": "s15",
+         "label": "L"
+        },
+        {
+         "id": "s16",
+         "label": "L"
+        },
+        {
+         "id": "s17",
+         "label": "L"
+        },
+        {
+         "id": "s18",
+         "label": "L"
+        },
+        {
+         "id": "s19",
+         "label": "L"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #d2c9152aba0f3bfa)"
+  },
+  {
+   "about": "limits: a plan's steps (20): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "s0",
+         "label": "L"
+        },
+        {
+         "id": "s1",
+         "label": "L"
+        },
+        {
+         "id": "s2",
+         "label": "L"
+        },
+        {
+         "id": "s3",
+         "label": "L"
+        },
+        {
+         "id": "s4",
+         "label": "L"
+        },
+        {
+         "id": "s5",
+         "label": "L"
+        },
+        {
+         "id": "s6",
+         "label": "L"
+        },
+        {
+         "id": "s7",
+         "label": "L"
+        },
+        {
+         "id": "s8",
+         "label": "L"
+        },
+        {
+         "id": "s9",
+         "label": "L"
+        },
+        {
+         "id": "s10",
+         "label": "L"
+        },
+        {
+         "id": "s11",
+         "label": "L"
+        },
+        {
+         "id": "s12",
+         "label": "L"
+        },
+        {
+         "id": "s13",
+         "label": "L"
+        },
+        {
+         "id": "s14",
+         "label": "L"
+        },
+        {
+         "id": "s15",
+         "label": "L"
+        },
+        {
+         "id": "s16",
+         "label": "L"
+        },
+        {
+         "id": "s17",
+         "label": "L"
+        },
+        {
+         "id": "s18",
+         "label": "L"
+        },
+        {
+         "id": "s19",
+         "label": "L"
+        },
+        {
+         "id": "s20",
+         "label": "L"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.steps: at most 20 steps (got 21); split the plan or fold done steps into a note"
+   }
+  },
+  {
+   "about": "limits: a step's label (100 characters): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "a",
+         "label": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #10ece31c0e64d842)"
+  },
+  {
+   "about": "limits: a step's label (100 characters): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "a",
+         "label": "€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.steps[0].label: at most 100 characters (got 101); put the rest in its note"
+   }
+  },
+  {
+   "about": "limits: a step's note (80 characters): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "a",
+         "label": "L",
+         "note": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #8539321f9425e711)"
+  },
+  {
+   "about": "limits: a step's note (80 characters): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "a",
+         "label": "L",
+         "note": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.steps[0].note: at most 80 characters (got 81)"
+   }
+  },
+  {
+   "about": "limits: a plan's body (4096 bytes, normalized): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "s0",
+         "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        {
+         "id": "s1",
+         "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        {
+         "id": "s2",
+         "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        {
+         "id": "s3",
+         "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        {
+         "id": "s4",
+         "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        {
+         "id": "s5",
+         "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        {
+         "id": "s6",
+         "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        {
+         "id": "s7",
+         "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        {
+         "id": "s8",
+         "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        {
+         "id": "s9",
+         "label": "a"
+        },
+        {
+         "id": "s10",
+         "label": "a"
+        },
+        {
+         "id": "s11",
+         "label": "a"
+        },
+        {
+         "id": "s12",
+         "label": "a"
+        },
+        {
+         "id": "s13",
+         "label": "a"
+        },
+        {
+         "id": "s14",
+         "label": "a"
+        },
+        {
+         "id": "s15",
+         "label": "a"
+        },
+        {
+         "id": "s16",
+         "label": "a"
+        },
+        {
+         "id": "s17",
+         "label": "a"
+        },
+        {
+         "id": "s18",
+         "label": "a"
+        },
+        {
+         "id": "s19",
+         "label": "a"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #ac942b287b090fd8)"
+  },
+  {
+   "about": "limits: a plan's body (4096 bytes, normalized): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "s0",
+         "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        {
+         "id": "s1",
+         "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        {
+         "id": "s2",
+         "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        {
+         "id": "s3",
+         "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        {
+         "id": "s4",
+         "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        {
+         "id": "s5",
+         "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        {
+         "id": "s6",
+         "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        {
+         "id": "s7",
+         "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        {
+         "id": "s8",
+         "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀a"
+        },
+        {
+         "id": "s9",
+         "label": "a"
+        },
+        {
+         "id": "s10",
+         "label": "a"
+        },
+        {
+         "id": "s11",
+         "label": "a"
+        },
+        {
+         "id": "s12",
+         "label": "a"
+        },
+        {
+         "id": "s13",
+         "label": "a"
+        },
+        {
+         "id": "s14",
+         "label": "a"
+        },
+        {
+         "id": "s15",
+         "label": "a"
+        },
+        {
+         "id": "s16",
+         "label": "a"
+        },
+        {
+         "id": "s17",
+         "label": "a"
+        },
+        {
+         "id": "s18",
+         "label": "a"
+        },
+        {
+         "id": "s19",
+         "label": "a"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body: over 4096 bytes for a plan (got 4097, normalized); shorten it or split it over blocks"
+   }
+  },
+  {
+   "about": "limits: steps one append adds (20): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "b",
+      "append": {
+       "steps": [
+        {
+         "id": "s0",
+         "label": "L"
+        },
+        {
+         "id": "s1",
+         "label": "L"
+        },
+        {
+         "id": "s2",
+         "label": "L"
+        },
+        {
+         "id": "s3",
+         "label": "L"
+        },
+        {
+         "id": "s4",
+         "label": "L"
+        },
+        {
+         "id": "s5",
+         "label": "L"
+        },
+        {
+         "id": "s6",
+         "label": "L"
+        },
+        {
+         "id": "s7",
+         "label": "L"
+        },
+        {
+         "id": "s8",
+         "label": "L"
+        },
+        {
+         "id": "s9",
+         "label": "L"
+        },
+        {
+         "id": "s10",
+         "label": "L"
+        },
+        {
+         "id": "s11",
+         "label": "L"
+        },
+        {
+         "id": "s12",
+         "label": "L"
+        },
+        {
+         "id": "s13",
+         "label": "L"
+        },
+        {
+         "id": "s14",
+         "label": "L"
+        },
+        {
+         "id": "s15",
+         "label": "L"
+        },
+        {
+         "id": "s16",
+         "label": "L"
+        },
+        {
+         "id": "s17",
+         "label": "L"
+        },
+        {
+         "id": "s18",
+         "label": "L"
+        },
+        {
+         "id": "s19",
+         "label": "L"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #0b7c071ada48f2a5)"
+  },
+  {
+   "about": "limits: steps one append adds (20): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "b",
+      "append": {
+       "steps": [
+        {
+         "id": "s0",
+         "label": "L"
+        },
+        {
+         "id": "s1",
+         "label": "L"
+        },
+        {
+         "id": "s2",
+         "label": "L"
+        },
+        {
+         "id": "s3",
+         "label": "L"
+        },
+        {
+         "id": "s4",
+         "label": "L"
+        },
+        {
+         "id": "s5",
+         "label": "L"
+        },
+        {
+         "id": "s6",
+         "label": "L"
+        },
+        {
+         "id": "s7",
+         "label": "L"
+        },
+        {
+         "id": "s8",
+         "label": "L"
+        },
+        {
+         "id": "s9",
+         "label": "L"
+        },
+        {
+         "id": "s10",
+         "label": "L"
+        },
+        {
+         "id": "s11",
+         "label": "L"
+        },
+        {
+         "id": "s12",
+         "label": "L"
+        },
+        {
+         "id": "s13",
+         "label": "L"
+        },
+        {
+         "id": "s14",
+         "label": "L"
+        },
+        {
+         "id": "s15",
+         "label": "L"
+        },
+        {
+         "id": "s16",
+         "label": "L"
+        },
+        {
+         "id": "s17",
+         "label": "L"
+        },
+        {
+         "id": "s18",
+         "label": "L"
+        },
+        {
+         "id": "s19",
+         "label": "L"
+        },
+        {
+         "id": "s20",
+         "label": "L"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].append.steps: at most 20 steps (got 21)"
+   }
+  },
+  {
+   "about": "limits: a status's text (80 characters): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "status",
+      "body": {
+       "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #c1877f5aa68b5f8e)"
+  },
+  {
+   "about": "limits: a status's text (80 characters): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "status",
+      "body": {
+       "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.text: at most 80 characters (got 81); put the rest in detail"
+   }
+  },
+  {
+   "about": "limits: a status's detail (120 characters): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "status",
+      "body": {
+       "text": "T",
+       "detail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #f2294f83c9185b33)"
+  },
+  {
+   "about": "limits: a status's detail (120 characters): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "status",
+      "body": {
+       "text": "T",
+       "detail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.detail: at most 120 characters (got 121)"
+   }
+  },
+  {
+   "about": "limits: a status's progress (of 10^6): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "status",
+      "body": {
+       "text": "T",
+       "progress": {
+        "n": 1000000,
+        "of": 1000000
+       }
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #95650459e99ef961)"
+  },
+  {
+   "about": "limits: a status's progress (of 10^6): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "status",
+      "body": {
+       "text": "T",
+       "progress": {
+        "n": 1,
+        "of": 1000001
+       }
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.progress.of: must be a whole number from 1 to 1000000 (got 1000001)"
+   }
+  },
+  {
+   "about": "limits: a status's progress (n at most of): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "status",
+      "body": {
+       "text": "T",
+       "progress": {
+        "n": 7,
+        "of": 7
+       }
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #acc735065647bff2)"
+  },
+  {
+   "about": "limits: a status's progress (n at most of): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "status",
+      "body": {
+       "text": "T",
+       "progress": {
+        "n": 8,
+        "of": 7
+       }
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.progress.n: 8 is more than of (7)"
+   }
+  },
+  {
+   "about": "limits: a status's body (512 bytes, normalized): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "status",
+      "body": {
+       "text": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+       "detail": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀€"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #ce0f346aa43659cc)"
+  },
+  {
+   "about": "limits: a status's body (512 bytes, normalized): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "status",
+      "body": {
+       "text": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+       "detail": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body: over 512 bytes for a status (got 513, normalized); shorten it or split it over blocks"
+   }
+  },
+  {
+   "about": "limits: a diff's file (200 characters): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "diff",
+      "body": {
+       "file": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+       "state": "proposed"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #c7f4da7ee40d7aea)"
+  },
+  {
+   "about": "limits: a diff's file (200 characters): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "diff",
+      "body": {
+       "file": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+       "state": "proposed"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.file: at most 200 characters (got 201)"
+   }
+  },
+  {
+   "about": "limits: a diff's hunks (6): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "h0",
+         "lines": [
+          "+x"
+         ]
+        },
+        {
+         "id": "h1",
+         "lines": [
+          "+x"
+         ]
+        },
+        {
+         "id": "h2",
+         "lines": [
+          "+x"
+         ]
+        },
+        {
+         "id": "h3",
+         "lines": [
+          "+x"
+         ]
+        },
+        {
+         "id": "h4",
+         "lines": [
+          "+x"
+         ]
+        },
+        {
+         "id": "h5",
+         "lines": [
+          "+x"
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #ea465642f04731cb)"
+  },
+  {
+   "about": "limits: a diff's hunks (6): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "h0",
+         "lines": [
+          "+x"
+         ]
+        },
+        {
+         "id": "h1",
+         "lines": [
+          "+x"
+         ]
+        },
+        {
+         "id": "h2",
+         "lines": [
+          "+x"
+         ]
+        },
+        {
+         "id": "h3",
+         "lines": [
+          "+x"
+         ]
+        },
+        {
+         "id": "h4",
+         "lines": [
+          "+x"
+         ]
+        },
+        {
+         "id": "h5",
+         "lines": [
+          "+x"
+         ]
+        },
+        {
+         "id": "h6",
+         "lines": [
+          "+x"
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.hunks: at most 6 hunks (got 7); propose fewer at once"
+   }
+  },
+  {
+   "about": "limits: a diff's lines in all (120): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "h0",
+         "lines": [
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x"
+         ]
+        },
+        {
+         "id": "h1",
+         "lines": [
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x"
+         ]
+        },
+        {
+         "id": "h2",
+         "lines": [
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x"
+         ]
+        },
+        {
+         "id": "h3",
+         "lines": [
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x"
+         ]
+        },
+        {
+         "id": "h4",
+         "lines": [
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x"
+         ]
+        },
+        {
+         "id": "h5",
+         "lines": [
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x"
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #7533bfc70bd810cd)"
+  },
+  {
+   "about": "limits: a diff's lines in all (120): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "h0",
+         "lines": [
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x"
+         ]
+        },
+        {
+         "id": "h1",
+         "lines": [
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x"
+         ]
+        },
+        {
+         "id": "h2",
+         "lines": [
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x"
+         ]
+        },
+        {
+         "id": "h3",
+         "lines": [
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x"
+         ]
+        },
+        {
+         "id": "h4",
+         "lines": [
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x"
+         ]
+        },
+        {
+         "id": "h5",
+         "lines": [
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x"
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.hunks: at most 120 lines in all (got 121)"
+   }
+  },
+  {
+   "about": "limits: a hunk's lines (120): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "h",
+         "lines": [
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x"
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #3ce24074b1883119)"
+  },
+  {
+   "about": "limits: a hunk's lines (120): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "h",
+         "lines": [
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x",
+          "+x"
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.hunks[0].lines: at most 120 lines (got 121)"
+   }
+  },
+  {
+   "about": "limits: a diff line (160 characters): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "h",
+         "lines": [
+          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #dda62f514a92c409)"
+  },
+  {
+   "about": "limits: a diff line (160 characters): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "h",
+         "lines": [
+          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.hunks[0].lines[0]: at most 160 characters (got 161)"
+   }
+  },
+  {
+   "about": "limits: a hunk's at (80 characters): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "h",
+         "at": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+         "lines": [
+          "+x"
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #6c3b41ad6a686894)"
+  },
+  {
+   "about": "limits: a hunk's at (80 characters): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "h",
+         "at": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+         "lines": [
+          "+x"
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.hunks[0].at: at most 80 characters (got 81)"
+   }
+  },
+  {
+   "about": "limits: a diff's body (6144 bytes, normalized): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "h",
+         "lines": [
+          "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀a",
+          "a",
+          "a"
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #efe1b1a8823dd350)"
+  },
+  {
+   "about": "limits: a diff's body (6144 bytes, normalized): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "diff",
+      "body": {
+       "file": "f",
+       "state": "proposed",
+       "hunks": [
+        {
+         "id": "h",
+         "lines": [
+          "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀é",
+          "a",
+          "a"
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body: over 6144 bytes for a diff (got 6145, normalized); shorten it or split it over blocks"
+   }
+  },
+  {
+   "about": "limits: lines one append adds to a hunk (120): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "b",
+      "append": {
+       "hunks.h1.lines": [
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x"
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #3b259534085d3a89)"
+  },
+  {
+   "about": "limits: lines one append adds to a hunk (120): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "b",
+      "append": {
+       "hunks.h1.lines": [
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x",
+        "+x"
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].append.\"hunks.h1.lines\": at most 120 lines (got 121)"
+   }
+  },
+  {
+   "about": "limits: a note's text (1500 characters): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "note",
+      "body": {
+       "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #4df7d4ceed3cfa52)"
+  },
+  {
+   "about": "limits: a note's text (1500 characters): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "note",
+      "body": {
+       "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.text: at most 1500 characters (got 1501); split it over notes"
+   }
+  },
+  {
+   "about": "limits: a note's lines (30): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "note",
+      "body": {
+       "text": "l\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #7a359e3fb8783261)"
+  },
+  {
+   "about": "limits: a note's lines (30): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "note",
+      "body": {
+       "text": "l\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl\nl"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.text: at most 30 lines (got 31)"
+   }
+  },
+  {
+   "about": "limits: a note's body (2048 bytes, normalized): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "note",
+      "body": {
+       "text": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀a"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #7baefbc62cab35b9)"
+  },
+  {
+   "about": "limits: a note's body (2048 bytes, normalized): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "note",
+      "body": {
+       "text": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀é"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body: over 2048 bytes for a note (got 2049, normalized); shorten it or split it over blocks"
+   }
+  },
+  {
+   "about": "limits: a metric's label (60 characters): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "metric",
+      "body": {
+       "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+       "value": "1"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #d17c31446275cd92)"
+  },
+  {
+   "about": "limits: a metric's label (60 characters): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "metric",
+      "body": {
+       "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+       "value": "1"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.label: at most 60 characters (got 61)"
+   }
+  },
+  {
+   "about": "limits: a metric's value (16 characters): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "metric",
+      "body": {
+       "label": "L",
+       "value": "xxxxxxxxxxxxxxxx"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #f8fd8cfb82263fcb)"
+  },
+  {
+   "about": "limits: a metric's value (16 characters): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "metric",
+      "body": {
+       "label": "L",
+       "value": "xxxxxxxxxxxxxxxxx"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.value: at most 16 characters (got 17); format it shorter"
+   }
+  },
+  {
+   "about": "limits: a metric's was (16 characters): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "metric",
+      "body": {
+       "label": "L",
+       "value": "1",
+       "was": "xxxxxxxxxxxxxxxx"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #bb45204d801a1716)"
+  },
+  {
+   "about": "limits: a metric's was (16 characters): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "metric",
+      "body": {
+       "label": "L",
+       "value": "1",
+       "was": "xxxxxxxxxxxxxxxxx"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.was: at most 16 characters (got 17)"
+   }
+  },
+  {
+   "about": "limits: a metric's unit (16 characters): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "metric",
+      "body": {
+       "label": "L",
+       "value": "1",
+       "unit": "xxxxxxxxxxxxxxxx"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #d73423ec8944d722)"
+  },
+  {
+   "about": "limits: a metric's unit (16 characters): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "metric",
+      "body": {
+       "label": "L",
+       "value": "1",
+       "unit": "xxxxxxxxxxxxxxxxx"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.unit: at most 16 characters (got 17)"
+   }
+  },
+  {
+   "about": "limits: a metric's series (32): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "metric",
+      "body": {
+       "label": "L",
+       "value": "1",
+       "series": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #dfd02dc7c8db1a48)"
+  },
+  {
+   "about": "limits: a metric's series (32): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "metric",
+      "body": {
+       "label": "L",
+       "value": "1",
+       "series": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.series: at most 32 numbers (got 33); an append rolls off the oldest"
+   }
+  },
+  {
+   "about": "limits: numbers one append adds to a series (32): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "b",
+      "append": {
+       "series": [
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #334066a29236a390)"
+  },
+  {
+   "about": "limits: numbers one append adds to a series (32): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "patch",
+      "id": "b",
+      "append": {
+       "series": [
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].append.series: at most 32 numbers (got 33); an append rolls off the oldest"
+   }
+  },
+  {
+   "about": "limits: a metric's body (1024 bytes, normalized): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "metric",
+      "body": {
+       "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+       "value": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+       "was": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+       "unit": "😀😀😀😀😀😀😀😀😀😀a",
+       "series": [
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345
+       ]
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #5c6dc0ab9b04a07b)"
+  },
+  {
+   "about": "limits: a metric's body (1024 bytes, normalized): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "metric",
+      "body": {
+       "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+       "value": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+       "was": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+       "unit": "😀😀😀😀😀😀😀😀😀😀é",
+       "series": [
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345,
+        -123456789012345
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body: over 1024 bytes for a metric (got 1025, normalized); shorten it or split it over blocks"
+   }
+  },
+  {
+   "about": "limits: a file's path (200 characters): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "file",
+      "body": {
+       "path": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+       "state": "reading"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #107d8630404eb108)"
+  },
+  {
+   "about": "limits: a file's path (200 characters): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "file",
+      "body": {
+       "path": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+       "state": "reading"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.path: at most 200 characters (got 201)"
+   }
+  },
+  {
+   "about": "limits: a file's note (80 characters): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "file",
+      "body": {
+       "path": "p",
+       "state": "reading",
+       "note": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #32edd23c22b1ed60)"
+  },
+  {
+   "about": "limits: a file's note (80 characters): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "file",
+      "body": {
+       "path": "p",
+       "state": "reading",
+       "note": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.note: at most 80 characters (got 81)"
+   }
+  },
+  {
+   "about": "limits: a file's line: no ceiling, what 64 bits hold (2^64 - 1; 2^64 reads as a float): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "file",
+      "body": {
+       "path": "p",
+       "state": "reading",
+       "line": 18446744073709551615
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #a94ba7e6565b0e09)"
+  },
+  {
+   "about": "limits: a file's line: no ceiling, what 64 bits hold (2^64 - 1; 2^64 reads as a float): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "file",
+      "body": {
+       "path": "p",
+       "state": "reading",
+       "line": 18446744073709551616
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body.line: must be a whole number of at least 1 that fits 64 bits (got 1.8446744073709552e+19)"
+   }
+  },
+  {
+   "about": "limits: a file's body (512 bytes, normalized): at the bound",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "file",
+      "body": {
+       "path": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+       "note": "a",
+       "state": "reading"
+      }
+     }
+    ]
+   },
+   "result": "ok 1 ops (blocks/1 #ecd79d604fc748df)"
+  },
+  {
+   "about": "limits: a file's body (512 bytes, normalized): one past it",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "file",
+      "body": {
+       "path": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀a",
+       "note": "a",
+       "state": "reading"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].body: over 512 bytes for a file (got 513, normalized); shorten it or split it over blocks"
+   }
+  },
+  {
+   "about": "top: §6.4's strip: a status put on top",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "mission",
+      "kind": "status",
+      "title": "Close the refresh race",
+      "at": "top",
+      "body": {
+       "text": "Bisecting the cutoff",
+       "detail": "3 of 7 commits left",
+       "progress": {
+        "n": 3,
+        "of": 7
+       }
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].at: \"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here"
+   }
+  },
+  {
+   "about": "top: a note put on top: keys in any order, an empty title absent",
+   "input": {
+    "ops": [
+     {
+      "body": {
+       "text": "Ship the lock fix, then the retry"
+      },
+      "at": "top",
+      "title": "",
+      "kind": "note",
+      "id": "goal",
+      "op": "put"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].at: \"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here"
+   }
+  },
+  {
+   "about": "top: a move to the top",
+   "input": {
+    "ops": [
+     {
+      "op": "move",
+      "id": "goal",
+      "at": "top"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].at: \"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here"
+   }
+  },
+  {
+   "about": "top: one top op among blocks/1 ops makes the call blocks/2",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "plan",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "fix",
+         "label": "Serialize rotate() per session"
+        }
+       ]
+      }
+     },
+     {
+      "op": "move",
+      "id": "mission",
+      "at": "top"
+     },
+     {
+      "op": "patch",
+      "id": "mission",
+      "set": {
+       "text": "Fixing the race"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[1].at: \"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here"
+   }
+  },
+  {
+   "about": "top: a call with no top op keeps its blocks/1 result",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "cause",
+      "kind": "note",
+      "slot": "end",
+      "body": {
+       "text": "Two refreshes read one token"
+      }
+     },
+     {
+      "op": "move",
+      "id": "mission"
+     }
+    ]
+   },
+   "result": "ok 2 ops (blocks/1 #cb73da4fe41b4c45)"
+  },
+  {
+   "about": "top: top takes a note or a status, not a plan",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "plan",
+      "kind": "plan",
+      "at": "top",
+      "body": {
+       "steps": [
+        {
+         "id": "fix",
+         "label": "Fix"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].at: \"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here"
+   }
+  },
+  {
+   "about": "top: top takes no target",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "mission",
+      "kind": "status",
+      "target": "transcript",
+      "at": "top",
+      "body": {
+       "text": "Bisecting the cutoff",
+       "detail": "3 of 7 commits left",
+       "progress": {
+        "n": 3,
+        "of": 7
+       }
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].at: \"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here"
+   }
+  },
+  {
+   "about": "top: top takes no slot",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "mission",
+      "kind": "note",
+      "slot": "end",
+      "at": "top",
+      "body": {
+       "text": "t"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].at: \"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here"
+   }
+  },
+  {
+   "about": "top: a move to the top takes no target",
+   "input": {
+    "ops": [
+     {
+      "op": "move",
+      "id": "mission",
+      "target": "rail",
+      "at": "top"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].at: \"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here"
+   }
+  },
+  {
+   "about": "top: a card doesn't go on top",
+   "input": {
+    "ops": [
+     {
+      "op": "move",
+      "id": "card:c4f9x2a",
+      "at": "top"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].at: \"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here"
+   }
+  },
+  {
+   "about": "top: at takes \"top\" only, not another word",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "x",
+      "kind": "note",
+      "at": "bottom",
+      "body": {
+       "text": "t"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].at: must be an object {\"after\":\"<id>\"}"
+   }
+  },
+  {
+   "about": "top: \"top\" is lowercase",
+   "input": {
+    "ops": [
+     {
+      "op": "move",
+      "id": "x",
+      "at": "TOP"
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].at: must be an object {\"after\":\"<id>\"}"
+   }
+  },
+  {
+   "about": "top: top isn't a target",
+   "input": {
+    "ops": [
+     {
+      "op": "put",
+      "id": "x",
+      "kind": "note",
+      "target": "top",
+      "body": {
+       "text": "t"
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].target: \"top\" is not a target; use transcript or rail"
+   }
+  },
+  {
+   "about": "top: at.top isn't a key, in either catalog",
+   "input": {
+    "ops": [
+     {
+      "op": "move",
+      "id": "x",
+      "at": {
+       "top": true
+      }
+     }
+    ]
+   },
+   "error": {
+    "code": -32602,
+    "message": "cards_block: ops[0].at.top: unknown key; at takes after"
+   }
+  }
+ ]
+}

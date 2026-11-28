@@ -4,7 +4,8 @@
 use super::*;
 use crate::block::{
     Appended, Collapse, DiffState, FileState, GROUP_MAX, GROUP_MIN, GroupBody, HunkState, ITEM_IDS_MAX, LIVE_MAX, Merge, MetricState, Move,
-    Parts, Put, REVISIONS_MAX, Remove, Replace, SetValue, StatusState, StepState, Target, append_spec, order_spec, remove_spec, set_spec,
+    Parts, Put, REVISIONS_MAX, Remove, Replace, SetValue, StatusState, StepState, TOP_KINDS, Target, append_spec, order_spec, remove_spec,
+    set_spec,
 };
 use crate::fold::State as CardState;
 
@@ -140,14 +141,28 @@ impl State {
 
     /// `at.after` (§1.2): right after `x` in its list, if `x` is a live block
     /// in a place `want` takes. A group member is in no list, so it never
-    /// resolves. Resolved once.
+    /// resolves, and nothing goes after the top block: the strip holds one
+    /// (`blocks/2`, §6.4). Resolved once.
     fn after(&self, x: &Ref, want: impl Fn(Place) -> bool) -> Option<(Place, usize)> {
         let b = self.blocks.get(x)?;
-        if !want(b.place) {
+        if !want(b.place) || matches!(b.place, Place::Top(_)) {
             return None;
         }
         let i = self.lists.get(&b.place)?.iter().position(|r| r == x)?;
         Some((b.place, i + 1))
+    }
+
+    /// Why `id`, of `kind`, can't take the top strip (`blocks/2`, §6.4), if
+    /// it can't: the strip takes a note or a status, a block's own (a card
+    /// stays where it was asked, §1.5), and holds one.
+    fn top_refuses(&self, id: &Ref, kind: Kind) -> Option<Why> {
+        if !TOP_KINDS.contains(&kind) || matches!(id, Ref::Card(_)) {
+            Some(Why::TopKind)
+        } else if self.lists.iter().any(|(p, l)| matches!(p, Place::Top(_)) && l.iter().any(|r| r != id)) {
+            Some(Why::TopTaken)
+        } else {
+            None
+        }
     }
 
     fn put(&mut self, cx: &Cx, at: Pos, op: usize, p: &Put) {
@@ -164,12 +179,20 @@ impl State {
         let home = match p.target {
             Target::Transcript => Place::Transcript(cx.call),
             Target::Rail => Place::Rail(p.slot.unwrap_or(Slot::Upper)),
+            Target::Top => Place::Top(cx.call),
+        };
+        // A put the strip can't take goes here, marked, as one whose `at`
+        // doesn't resolve does (§6.4): another block holds it.
+        let (home, here) = match home {
+            Place::Top(_) if self.top_refuses(&id, p.kind).is_some() => (Place::Transcript(cx.call), true),
+            home => (home, false),
         };
         let found = p.at.as_ref().map(|a| self.after(&a.after, |pl| same_list_kind(pl, home)));
         let (place, index, outcome) = match found {
             Some(Some((pl, i))) => (pl, i, Outcome::Applied),
             // `at` that doesn't resolve sends a put here, marked (§1.2).
             Some(None) => (home, self.end_of(home), Outcome::Here),
+            None if here => (home, self.end_of(home), Outcome::Here),
             None => (home, self.end_of(home), Outcome::Applied),
         };
         let b = self.start(cx, at, op, id.clone(), p.kind, p.title.clone(), p.body.clone(), place);
@@ -181,6 +204,10 @@ impl State {
         let id = &r.id;
         match self.find(id, cx.cards) {
             Found::Live if self.blocks[id].kind == Kind::Group => self.skip(at, Did::Replace, id, Why::Group),
+            // The top block stays a note or a status (§6.4).
+            Found::Live if matches!(self.blocks[id].place, Place::Top(_)) && !TOP_KINDS.contains(&r.kind) => {
+                self.skip(at, Did::Replace, id, Why::TopKind);
+            }
             Found::Live => {
                 let old = self.blocks.remove(id).expect("live");
                 self.tombstone(&old, at);
@@ -332,6 +359,8 @@ impl State {
             Some(Why::Dismissed)
         } else if b.group.is_some() {
             Some(Why::InGroup)
+        } else if matches!(b.place, Place::Top(_)) {
+            Some(Why::OnTop)
         } else if place.is_some_and(|p| !same_list_kind(p, b.place)) {
             Some(Why::Elsewhere)
         } else {
@@ -476,6 +505,7 @@ impl State {
             return;
         }
         let dest: Option<Place> = match (m.target, m.slot) {
+            (Some(Target::Top), _) => Some(Place::Top(cx.call)),
             (_, Some(s)) => Some(Place::Rail(s)),
             (Some(Target::Rail), None) => Some(Place::Rail(Slot::Upper)),
             (Some(Target::Transcript), None) => Some(Place::Transcript(cx.call)),
@@ -494,6 +524,13 @@ impl State {
             None => None,
         };
         let place = after.as_ref().map_or_else(|| dest.expect("a place"), |(p, _)| *p);
+        // The strip takes one note or status (§6.4).
+        if matches!(place, Place::Top(_))
+            && let Some(why) = self.top_refuses(id, self.blocks[id].kind)
+        {
+            self.skip(at, Did::Move, id, why);
+            return;
+        }
         // A card stays in the transcript (§1.5), however `at` would place it.
         if matches!(id, Ref::Card(_)) && matches!(place, Place::Rail(_)) {
             self.skip(at, Did::Move, id, Why::Rail);
@@ -606,7 +643,7 @@ fn replaced_title(old: Option<String>, new: Option<String>) -> Option<String> {
 /// Whether two places are one target, and in the rail one slot.
 fn same_list_kind(a: Place, b: Place) -> bool {
     match (a, b) {
-        (Place::Transcript(_), Place::Transcript(_)) => true,
+        (Place::Transcript(_), Place::Transcript(_)) | (Place::Top(_), Place::Top(_)) => true,
         (Place::Rail(x), Place::Rail(y)) => x == y,
         _ => false,
     }

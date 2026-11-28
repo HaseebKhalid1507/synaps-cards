@@ -13,7 +13,10 @@ Written here, in Python, never by cards-spec, then checked byte for byte by
 - a message's body and notice lines (§3.5), read with a regular
   expression, the design's own pattern;
 - `limits.json`: every numeric bound at N and N+1, generated here (the
-  inputs, and the refusal each N+1 must get).
+  inputs, and the refusal each N+1 must get);
+- `top.json` (B7): `blocks/2`'s `at:"top"` (§1.1, §6.4), normalized with
+  no `target` or `slot`, and a result naming the lowest catalog the call
+  is in: `blocks/2` with a top op, `blocks/1` without.
 
 Validation is not reimplemented: a valid case is assumed valid (cards-spec
 checks that), and a refusal's text is written by hand, in the fixture or in
@@ -225,7 +228,13 @@ def title(out, o):
 def op(o):
     t = o["op"]
     d = {"op": t}
-    if t == "put":
+    if t == "put" and o.get("at") == "top":
+        d["id"] = o["id"]
+        d["kind"] = o["kind"]
+        title(d, o)
+        d["at"] = "top"
+        d["body"] = body(o["kind"], o["body"])
+    elif t == "put":
         d["id"] = o["id"]
         d["kind"] = o["kind"]
         title(d, o)
@@ -259,6 +268,9 @@ def op(o):
         d["into"] = o["into"]
         title(d, o)
         d["ids"] = list(o["ids"])
+    elif t == "move" and o.get("at") == "top":
+        d["id"] = o["id"]
+        d["at"] = "top"
     elif t == "move":
         d["id"] = o["id"]
         target = o.get("target") or ("rail" if "slot" in o else None)
@@ -287,8 +299,13 @@ def digest(normalized):
     return hashlib.sha256(canon(normalized).encode()).hexdigest()[:16]
 
 
+def catalog(normalized):
+    """The lowest catalog the call is in: 2 (`blocks/2`) with a top op."""
+    return 2 if any(o.get("at") == "top" for o in normalized["ops"]) else 1
+
+
 def result(normalized):
-    return f"ok {len(normalized['ops'])} ops (blocks/1 #{digest(normalized)})"
+    return f"ok {len(normalized['ops'])} ops (blocks/{catalog(normalized)} #{digest(normalized)})"
 
 
 def fill_call(case):
@@ -662,6 +679,7 @@ def fill(path, dump):
         {
             "valid.json": fill_call,
             "invalid.json": fill_call,
+            "top.json": fill_call,
             "tags.json": fill_tag,
             "edits.json": fill_edit,
             "notices.json": fill_notice,
@@ -670,4 +688,4 @@ def fill(path, dump):
 
 
 def files():
-    return [FIX / n for n in ("valid.json", "invalid.json", "limits.json", "tags.json", "edits.json", "look_alikes.json", "notices.json")]
+    return [FIX / n for n in ("valid.json", "invalid.json", "limits.json", "tags.json", "edits.json", "look_alikes.json", "notices.json", "top.json")]

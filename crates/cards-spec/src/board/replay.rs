@@ -82,12 +82,21 @@ pub(super) struct Replay<'e> {
     /// A call without its result was drawn (`View`): every call from it on
     /// is pending.
     pending: bool,
+    /// The newest catalog its board binds ([`Board::reading`]).
+    catalog: u32,
     ids: HashMap<&'e str, Seen>,
 }
 
 impl<'e> Replay<'e> {
     pub(super) fn new(open: usize, end: usize, mode: Mode, stop: Option<Pos>) -> Self {
-        Replay { end, mode, stop, at: open, to: open, scan: open, taking: true, more: false, pending: false, ids: HashMap::new() }
+        let catalog = block::CATALOG;
+        Replay { end, mode, stop, at: open, to: open, scan: open, taking: true, more: false, pending: false, catalog, ids: HashMap::new() }
+    }
+
+    /// The replay binding catalogs up to its board's ([`Board::reading`]).
+    pub(super) fn reading(mut self, catalog: u32) -> Self {
+        self.catalog = catalog;
+        self
     }
 
     /// Replays onto `state`, the card fold `cards` as the commit has it,
@@ -169,7 +178,9 @@ impl<'e> Replay<'e> {
             Some(s) if s.call == i => s.answer,
             _ => TAKEN,
         };
-        let batch = block::parse_call(input).ok();
+        // A call in a catalog the board doesn't read doesn't parse: a plain
+        // row, pending or not.
+        let batch = block::parse_call_in(input, self.catalog).ok();
         let binds = match (&batch, answer) {
             (None, _) | (_, TAKEN) => false,
             (Some(_), NO_RESULT) => match self.mode {
@@ -181,7 +192,7 @@ impl<'e> Replay<'e> {
                 }
             },
             (Some(b), at) => match &events[at] {
-                Event::Result { text, .. } => block::Receipt::parse(text).is_some_and(|r| r.binds(b)),
+                Event::Result { text, .. } => block::Receipt::parse(text).is_some_and(|r| r.binds_in(b, self.catalog)),
                 _ => false,
             },
         };

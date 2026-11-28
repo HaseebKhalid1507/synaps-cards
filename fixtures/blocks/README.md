@@ -1,4 +1,4 @@
-# The blocks corpus (`blocks/1`)
+# The blocks corpus (`blocks/1`, and `blocks/2` in `top.json`)
 
 The contract of `cards_spec::block` (B1, `docs/blocks.md` v1.3), as data.
 `crates/cards-spec/tests/blocks.rs` checks every case against the crate's
@@ -38,6 +38,25 @@ exactly: the oracle sizes the strings, with 1- to 4-byte characters. The
 bulkiest accepted cases keep their digest only, which still pins their
 bytes.
 
+## `top.json` (B7, `blocks/2`)
+
+`blocks/2` is `blocks/1` and `at:"top"` (§1.1, §6.4): one note or status
+pinned in the top strip, by a `put` or a `move`. Each case is a call
+(`input`) read under `blocks/2`, with `normalized`, `digest` and `result`,
+or its `error`, as in `valid.json` and `invalid.json`; and `blocks_1`, the
+refusal `blocks/1` gives instead, wherever the two differ. A case without
+`blocks_1` reads the same in both catalogs.
+
+- **Normalized,** a top op has `"at":"top"` where `at` goes, and no
+  `target` or `slot`.
+- **The result names the lowest catalog the call is in:** `blocks/2` with a
+  top op, `blocks/1` without, so a desk that knows only `blocks/1` binds
+  every call it can draw, and reads the rest as plain rows (§1.6).
+- **`blocks/1` is unchanged:** every case in the other files reads the same
+  under `blocks/2`, but one: `invalid.json`'s `§1.1: at:"top" is blocks/2's`,
+  a note put on top, which `blocks/2` accepts. (Its other new refusals, an
+  `at` that is another string and a `target` of `"top"`, are here.)
+
 ## `tags.json`
 
 A conversation's first message, then the generation (SHA-256 over its
@@ -67,3 +86,18 @@ A user's text, then what `message::split` reads: `body`, the notice
 neither). Includes the bounds (8 ids, versions 1 to 999,999,999), the
 wrappers that must stay whole (`<event>`, a compaction summary, an
 extension's saved block) and cut, spaced and look-alike lines.
+
+## `b5-baseline/` (frozen, not generated)
+
+What the agent sees at 5e1f872, the commit B5's measurement is calibrated
+against, captured there byte for byte: `description.md`,
+`description-block.md`, `schema.json` and `schema-blocks.json` as that
+commit has them; `initialize.json`, its `initialize` result with blocks off
+and on; and `outputs.json`, `cards_block`'s answer to every call of the
+corpus (5e1f872's `valid`, `invalid` and `limits`, then `top.json`'s calls,
+which `blocks/1` refuses or answers). No oracle writes them.
+`crates/cards-ext/tests/baseline.rs` drives the built extension against
+them under every setting that leaves `blocks/2` off, and runs unchanged at
+5e1f872 itself. A test that fails here is a change to what B5 measured:
+move the baseline only in a reviewed PR that says so (after B5b's tuning,
+say), never to make a test pass.
