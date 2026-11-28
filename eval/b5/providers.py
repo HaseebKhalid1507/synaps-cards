@@ -167,6 +167,8 @@ class Anthropic:
         self.on_usage = on_usage
 
     def headers(self):
+        if not self.key:  # run.py's broker auth, the pilot's: the daemon holds the credential, the harness none
+            raise RuntimeError("no provider key: under --auth broker the harness makes no provider call of its own")
         return {"x-api-key": self.key, "anthropic-version": ANTHROPIC_VERSION}
 
     def count(self, body):

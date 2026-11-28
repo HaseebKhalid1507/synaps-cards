@@ -625,8 +625,11 @@ def pilot_markdown(rep):
              f"Not measured: {', '.join(f'`{x}`' for x in s['unmeasured']) or 'none'}"
              + (f" (not single-agent: {', '.join(f'`{x}`' for x in s['not_single_agent'])})" if s["not_single_agent"] else "") + ". "
              f"Not run: {', '.join(f'`{x}`' for x in s['missing']) or 'none'}. "
-             "One off-run a task: a screen, not the experiment's two of three.", "",
-             "| Task | Rounds | Over 6 | Turns | Measured | Judged |", "|---|---|---|---|---|---|"]
+             "One off-run a task: a screen, not the experiment's two of three.", ""]
+    auth = (m.get("config") or {}).get("auth") or {}
+    if auth.get("deviation"):
+        lines += [f"**Disclosed deviation** ({auth.get('credential')}): {auth['deviation']}.", ""]
+    lines += ["| Task | Rounds | Over 6 | Turns | Measured | Judged |", "|---|---|---|---|---|---|"]
     for r in sorted(rep["tasks"], key=lambda r: (r["margin"], r["task"])):
         lines.append(f"| `{r['task']}` | {r['rounds']} | {r['margin']:+d} | {r['turns']} | {'yes' if r['measured'] else '**no**'} | "
                      f"{'-' if r['pass'] is None else 'pass' if r['pass'] else 'fail'} |")

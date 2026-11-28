@@ -63,6 +63,21 @@ their margin over 6, and the head, tree and task-set digest it ran.
 One off-run per task is a screen, not the two-of-three the experiment
 holds a task to.
 
+**The pilot's credential** is the provider's key (`ANTHROPIC_API_KEY`), or,
+with `--auth broker`, an OAuth login vended by a Synaps auth broker: the
+daemon gets the broker's `SYNAPS_AUTH_ENDPOINT` and `SYNAPS_MACHINE_TOKEN`
+from the environment (never the command line) in place of a key, and
+fetches its access tokens itself (SynapsCLI `0a71ea0d`, `core/config.rs`
+523-533). It still reaches the provider through the tap, and every
+response is still charged at list price, though OAuth isn't billed per
+call. **A disclosed infrastructure deviation, not a method change:** on
+OAuth the engine leads every request's `system` with Claude Code's
+transport identity, then Synaps's identity and its assistant guidance
+(`runtime/helpers.rs` 561-589), the same in every run, so the record says
+so (`config.auth`, and `pilot.md`). Broker auth is the pilot's only: it
+makes no provider call of its own, and a real run's (the counter, the
+calibration, the output control) take a key.
+
 **Every record says what made it** (`stamp`; review #14 round 3, R3-2):
 `records.jsonl`'s every line, a run the budget stopped included, carries
 the invocation's `mode` (`dry`, `real` or `pilot`) and `experiment`, an
@@ -119,6 +134,9 @@ def main(argv=None):
     ap.add_argument("--base-url", help="openai_compatible: the provider's base URL")
     ap.add_argument("--proxy", default="cl100k", help="the proxy tokenizer, without an endpoint: cl100k or o200k")
     ap.add_argument("--budget-usd", type=float)
+    ap.add_argument("--auth", choices=AUTHS, default="key",
+                    help="anthropic: the daemon's credential, the provider's key (ANTHROPIC_API_KEY) or a Synaps auth broker's "
+                         "OAuth (SYNAPS_AUTH_ENDPOINT, SYNAPS_MACHINE_TOKEN): the pilot's only (module docs)")
     ap.add_argument("--approved", help="MODEL@USD: the approval of this model and budget, written out")
     ap.add_argument("--desk", help="synaps-desk's b5-desk/1 adapter command")
     ap.add_argument("--json", action="store_true")
@@ -132,6 +150,9 @@ def main(argv=None):
         return 0
     if a.pilot and not a.provider:
         ap.error("--pilot runs on a provider: --provider and --model")
+    if a.auth == "broker" and not (a.pilot and a.provider == "anthropic"):
+        ap.error("--auth broker is the depth pilot's, on anthropic: a real run's own provider calls (the counter, "
+                 "the calibration, the output control) take the provider's key")
     if not a.synaps:
         ap.error("--synaps is required for a run")
     tasks = taskset.load()
@@ -253,6 +274,13 @@ def upstream(a, budget):
     """A real run's provider (its paid probes charged to `budget`), the tap
     the daemon reaches it through, the daemon's environment for it, and the
     model id the daemon is given."""
+    if a.provider == "anthropic" and getattr(a, "auth", "key") == "broker":
+        broker = {k: (os.environ.get(k) or "").strip() for k in BROKER_ENV}
+        if not all(broker.values()):
+            raise SystemExit(f"--auth broker takes {' and '.join(BROKER_ENV)} in the environment")
+        prov = providers.Anthropic(a.model, None, on_usage=budget.paid("probe"))  # no key: it makes no call
+        tap = providers.Tap(providers.ANTHROPIC)
+        return prov, tap, {**broker, "SYNAPS_ANTHROPIC_BASE_URL": tap.url}, a.model
     if a.provider == "anthropic":
         key = os.environ.get("ANTHROPIC_API_KEY")
         if not key:
@@ -319,6 +347,8 @@ def config(a, prov, the_desk, endpoint):
         exe = shlex.split(a.desk)[0]
         path = shutil.which(exe) or exe
         out["desk"]["executable"] = daemon.binary_digest(path) if os.path.isfile(path) else {"path": exe}
+    if getattr(a, "provider", None) == "anthropic":
+        out["auth"] = AUTH_RECORD[getattr(a, "auth", "key")]
     if getattr(a, "pilot", False):
         out["pilot"] = "the coding tasks, blocks off, once: no counter"
     elif not endpoint and not a.dry_run:
@@ -345,6 +375,16 @@ def _block_tools(iso):
 
 
 MODES = ("dry", "real", "pilot")
+AUTHS = ("key", "broker")
+BROKER_ENV = ("SYNAPS_AUTH_ENDPOINT", "SYNAPS_MACHINE_TOKEN")
+# The record's word for each (module docs, "The pilot's credential"): what it was, never its value.
+AUTH_RECORD = {
+    "key": {"credential": "the provider's key", "deviation": None},
+    "broker": {"credential": "OAuth, vended by a Synaps auth broker",
+               "deviation": "infrastructure, not method: on OAuth the engine leads every request's system with Claude Code's "
+                            "transport identity, then Synaps's identity and its assistant guidance, the same in every run; "
+                            "spend is at list price, though OAuth isn't billed per call"},
+}
 
 
 def stamp(mode):
