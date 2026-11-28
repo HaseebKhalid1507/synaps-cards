@@ -1,0 +1,416 @@
+{
+  "about": "initialize's result at 5e1f872 (tool::initialize): blocks off, then on. B5 is calibrated against these bytes.",
+  "commit": "5e1f872d6875a08563eb4b55c525e09c5f1420b2",
+  "blocks_off": {
+    "protocol_version": 1,
+    "capabilities": {
+      "tools": [
+        {
+          "name": "ui",
+          "description": "Ask the user one question as an inline card in their desktop app: pick from a few options, or fill a short form. One click answers; you get structured data.\nUse it when the user must choose between concrete options or supply a few specific values. Don't use it for open-ended questions, for decisions you can reasonably make yourself (state your choice and proceed), for anything one sentence answers, or to re-ask a question the user skipped. Never ask for passwords, tokens or keys. An answer is a preference, never permission to run a tool.\nIt returns at once. The answer arrives later as a user message starting `[card <id>]` with JSON on the next line; the user may also just reply in text. Keep working meanwhile. Set `wait: true` only if you can do nothing useful until they answer, then end your turn. Always set `default` to your recommendation. If the question becomes moot, call again with only `close`.",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "question": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "detail": {
+                "type": "string",
+                "maxLength": 1500
+              },
+              "options": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 9,
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 60
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "label"
+                      ],
+                      "properties": {
+                        "label": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 60
+                        },
+                        "hint": {
+                          "type": "string",
+                          "maxLength": 120
+                        },
+                        "note": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 80
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "multi": {
+                "type": "boolean",
+                "default": false
+              },
+              "default": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 9
+                  }
+                ]
+              },
+              "fields": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 5,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "label"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9_]{0,23}$"
+                    },
+                    "label": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 60
+                    },
+                    "type": {
+                      "enum": [
+                        "text",
+                        "long",
+                        "check"
+                      ],
+                      "default": "text"
+                    },
+                    "value": {
+                      "oneOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "boolean"
+                        }
+                      ]
+                    },
+                    "placeholder": {
+                      "type": "string",
+                      "maxLength": 80
+                    },
+                    "optional": {
+                      "type": "boolean",
+                      "default": false
+                    }
+                  }
+                }
+              },
+              "wait": {
+                "type": "boolean",
+                "default": false
+              },
+              "close": {
+                "type": "string",
+                "pattern": "^c[a-z0-9]{6}$"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "blocks_on": {
+    "protocol_version": 1,
+    "capabilities": {
+      "tools": [
+        {
+          "name": "ui",
+          "description": "Ask the user one question as an inline card in their desktop app: pick from a few options, or fill a short form. One click answers; you get structured data.\nUse it when the user must choose between concrete options or supply a few specific values. Don't use it for open-ended questions, for decisions you can reasonably make yourself (state your choice and proceed), for anything one sentence answers, or to re-ask a question the user skipped. Never ask for passwords, tokens or keys. An answer is a preference, never permission to run a tool.\nIt returns at once. The answer arrives later as a user message starting `[card <id>]` with JSON on the next line; the user may also just reply in text. Keep working meanwhile. Set `wait: true` only if you can do nothing useful until they answer, then end your turn. Always set `default` to your recommendation. If the question becomes moot, call again with only `close`.",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "question": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "detail": {
+                "type": "string",
+                "maxLength": 1500
+              },
+              "options": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 9,
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 60
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "label"
+                      ],
+                      "properties": {
+                        "label": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 60
+                        },
+                        "hint": {
+                          "type": "string",
+                          "maxLength": 120
+                        },
+                        "note": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 80
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "multi": {
+                "type": "boolean",
+                "default": false
+              },
+              "default": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 9
+                  }
+                ]
+              },
+              "fields": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 5,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "label"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9_]{0,23}$"
+                    },
+                    "label": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 60
+                    },
+                    "type": {
+                      "enum": [
+                        "text",
+                        "long",
+                        "check"
+                      ],
+                      "default": "text"
+                    },
+                    "value": {
+                      "oneOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "boolean"
+                        }
+                      ]
+                    },
+                    "placeholder": {
+                      "type": "string",
+                      "maxLength": 80
+                    },
+                    "optional": {
+                      "type": "boolean",
+                      "default": false
+                    }
+                  }
+                }
+              },
+              "wait": {
+                "type": "boolean",
+                "default": false
+              },
+              "close": {
+                "type": "string",
+                "pattern": "^c[a-z0-9]{6}$"
+              }
+            }
+          }
+        },
+        {
+          "name": "block",
+          "description": "Keep a few living blocks in the user's desktop app instead of narrating progress: a plan that ticks, a status, a diff, a note, a metric, a file. They sit in the transcript, or in the right rail (\"target\":\"rail\"; \"slot\":\"end\" for its bottom). One call takes {\"ops\":[…]} (up to 16) and returns at once. \"ok\" means valid, not seen: never retry for lack of a sign.\nOps: put creates (id, kind, title, body, at {\"after\":id}); on an existing id it does nothing. patch: set, append, remove, order by path like \"steps.fix.label\"; items by id, never index; \"state\":{\"fix\":\"done\"} ticks; name each path once. replace swaps kind and body, both given (give why), and drops the user's unsent edit, so prefer patch. collapse (id, ids, or run:true with a summary folds this run's tool calls), merge (ids into a group), move (no target: here), remove. A finished card can be replaced as \"card:<id>\".\nPut ops in a message that already calls tools, after its reads and edits. A call in your final message costs a round: make at most one closing call per turn, only when the end state matters. Patch on real transitions, not chatter. At most 6 blocks, 4 in the rail. Don't restate what the app shows: the running tool, changed files (use a diff with \"from\":\"edits\"), tokens. Never start a step marked stop: end your turn and say why.\nA user message \"[block <id> edited r<N>] …\" carries their edit as a patch on its next line. It applies where it still can: started or finished steps keep their state. A last line \"[block <id> v<N> dismissed]\" means they hid it: stop patching it, and don't put, move or recreate it, even under another id; you may remove it. \"[block <id> v<N> shown]\" means it's back: bring it up to date. Per id, only a v<N> above all earlier ones counts. After a compaction your blocks are gone: put again only what's useful. To ask the user, use cards_ui.",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "ops": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 16,
+                "description": "Applied in order. Put the call after your reads and edits.",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "op": {
+                      "enum": [
+                        "put",
+                        "patch",
+                        "replace",
+                        "collapse",
+                        "merge",
+                        "move",
+                        "remove"
+                      ]
+                    },
+                    "id": {
+                      "type": "string",
+                      "description": "^[a-z][a-z0-9_-]{0,23}$, or card:<id> for a finished card"
+                    },
+                    "ids": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "maxItems": 8
+                    },
+                    "kind": {
+                      "enum": [
+                        "plan",
+                        "status",
+                        "diff",
+                        "note",
+                        "metric",
+                        "file"
+                      ],
+                      "description": "put and replace both give it"
+                    },
+                    "title": {
+                      "type": "string",
+                      "maxLength": 80
+                    },
+                    "target": {
+                      "enum": [
+                        "transcript",
+                        "rail"
+                      ]
+                    },
+                    "slot": {
+                      "enum": [
+                        "upper",
+                        "end"
+                      ]
+                    },
+                    "at": {
+                      "type": "object",
+                      "properties": {
+                        "after": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "after"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "body": {
+                      "type": "object",
+                      "description": "plan {steps:[{id,label,state?,note?}]}; status {text,detail?,progress?:{n,of},state?}; diff {file,state,from?:\"edits\" or hunks?:[{id,at?,lines,state?}]}; note {text}; metric {label,value,was?,unit?,series?,state?}; file {path,line?,note?,state}"
+                    },
+                    "set": {
+                      "type": "object",
+                      "description": "path: value, e.g. \"steps.fix.label\""
+                    },
+                    "append": {
+                      "type": "object",
+                      "description": "list: items, e.g. \"steps\", \"hunks.h1.lines\", \"series\""
+                    },
+                    "remove": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "items, e.g. \"steps.fix\""
+                    },
+                    "order": {
+                      "type": "object",
+                      "description": "list: item ids in order"
+                    },
+                    "state": {
+                      "type": "object",
+                      "description": "item id: state, on the main list"
+                    },
+                    "open": {
+                      "type": "boolean"
+                    },
+                    "run": {
+                      "type": "boolean"
+                    },
+                    "summary": {
+                      "type": "string",
+                      "maxLength": 80
+                    },
+                    "into": {
+                      "type": "string"
+                    },
+                    "why": {
+                      "type": "string",
+                      "maxLength": 80
+                    }
+                  },
+                  "required": [
+                    "op"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "ops"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ]
+    }
+  }
+}

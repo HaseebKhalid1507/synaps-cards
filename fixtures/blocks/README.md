@@ -86,3 +86,18 @@ A user's text, then what `message::split` reads: `body`, the notice
 neither). Includes the bounds (8 ids, versions 1 to 999,999,999), the
 wrappers that must stay whole (`<event>`, a compaction summary, an
 extension's saved block) and cut, spaced and look-alike lines.
+
+## `b5-baseline/` (frozen, not generated)
+
+What the agent sees at 5e1f872, the commit B5's measurement is calibrated
+against, captured there byte for byte: `description.md`,
+`description-block.md`, `schema.json` and `schema-blocks.json` as that
+commit has them; `initialize.json`, its `initialize` result with blocks off
+and on; and `outputs.json`, `cards_block`'s answer to every call of the
+corpus (5e1f872's `valid`, `invalid` and `limits`, then `top.json`'s calls,
+which `blocks/1` refuses or answers). No oracle writes them.
+`crates/cards-ext/tests/baseline.rs` drives the built extension against
+them under every setting that leaves `blocks/2` off, and runs unchanged at
+5e1f872 itself. A test that fails here is a change to what B5 measured:
+move the baseline only in a reviewed PR that says so (after B5b's tuning,
+say), never to make a test pass.

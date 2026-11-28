@@ -474,6 +474,15 @@ fn top_line() -> String {
     quote[0].to_string()
 }
 
+/// B5's baseline, frozen at 5e1f872 (`fixtures/blocks/b5-baseline/`).
+fn baseline(name: &str) -> String {
+    std::fs::read_to_string(root().join("fixtures/blocks/b5-baseline").join(name)).unwrap()
+}
+
+fn baseline_json(name: &str) -> Value {
+    serde_json::from_str(&baseline(name)).unwrap()
+}
+
 fn declare(cards: &mut Cards, config: Value) -> Value {
     cards.initialize(&json!({ "synaps_version": "0.12.0", "extension_protocol_version": 1, "config": config }))
 }
@@ -483,14 +492,16 @@ fn invalid(message: String) -> Refusal {
 }
 
 /// B5's constraint: unless `blocks_catalog` offers `blocks/2`, the agent
-/// sees what it saw at 5e1f872, byte for byte. The declaration is
-/// `initialize(true)`'s, §2.6's four lines and `schema-blocks.json`; a top
-/// call gets `blocks/1`'s refusal, and every other call its old result.
+/// sees what it saw at 5e1f872, byte for byte: the declaration frozen there
+/// (`b5-baseline/initialize.json`), not today's; a top call gets
+/// `blocks/1`'s refusal, and every other call its old result.
+/// (`tests/baseline.rs` checks the same on the wire, every call included.)
 #[test]
 fn the_agent_sees_blocks_1_unless_blocks_2_is_offered() {
-    let before = initialize(true);
-    assert_eq!(before["capabilities"]["tools"][1]["description"], DESCRIPTION.trim_end());
-    assert_eq!(before["capabilities"]["tools"][1]["input_schema"], serde_json::from_str::<Value>(cards_spec::block::SCHEMA).unwrap());
+    let before = baseline_json("initialize.json")["blocks_on"].clone();
+    assert_eq!(before["capabilities"]["tools"][1]["description"], baseline("description-block.md").trim_end());
+    assert_eq!(before["capabilities"]["tools"][1]["input_schema"], baseline_json("schema-blocks.json"));
+    assert_eq!(initialize(true), before);
     let top = cases("top");
     for catalog in [
         None,
@@ -540,9 +551,15 @@ fn blocks_catalog_2_offers_the_top_strip() {
         assert_eq!(init["protocol_version"], 1);
         let tools = init["capabilities"]["tools"].as_array().unwrap();
         assert_eq!(tools.iter().map(|t| &t["name"]).collect::<Vec<_>>(), ["ui", "block"], "{catalog}");
-        assert_eq!(tools[0], initialize(false)["capabilities"]["tools"][0], "ui is unchanged");
+        assert_eq!(tools[0], baseline_json("initialize.json")["blocks_off"]["capabilities"]["tools"][0], "ui is unchanged");
         let block = &tools[1];
-        assert_eq!(block["description"], format!("{}\n{}", DESCRIPTION.trim_end(), top_line()), "{catalog}");
+        // 5e1f872's description and schema, plus exactly blocks/2's line and
+        // `at`'s "top".
+        assert_eq!(block["description"], format!("{}\n{}", baseline("description-block.md").trim_end(), top_line()), "{catalog}");
+        let mut schema = baseline_json("schema-blocks.json");
+        let at = &mut schema["properties"]["ops"]["items"]["properties"]["at"];
+        *at = json!({ "oneOf": [at.clone(), { "enum": ["top"] }] });
+        assert_eq!(block["input_schema"], schema, "{catalog}");
         assert_eq!(block["input_schema"], cards_spec::block::schema(cards_spec::block::CATALOG_TOP), "{catalog}");
         assert_eq!(block.as_object().unwrap().len(), 3);
         for (i, case) in cases("top").iter().enumerate() {

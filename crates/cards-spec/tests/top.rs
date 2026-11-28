@@ -172,11 +172,14 @@ fn a_result_binds_only_where_its_catalog_is_read() {
     assert_eq!(one.receipt().to_string(), format!("ok 1 ops (blocks/1 #{})", one.digest()));
 }
 
-/// The schema: `blocks/1`'s is `schema-blocks.json`; `blocks/2`'s differs
+/// The schema: `blocks/1`'s is `schema-blocks.json` as 5e1f872 has it (B5's
+/// baseline, frozen in `fixtures/blocks/b5-baseline/`); `blocks/2`'s differs
 /// only in `at`, which takes `"top"` as well.
 #[test]
 fn the_schemas() {
-    let one: Value = serde_json::from_str(block::SCHEMA).unwrap();
+    let p = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/blocks/b5-baseline/schema-blocks.json"));
+    let one: Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(block::SCHEMA).unwrap(), one);
     assert_eq!(block::schema(CATALOG), one);
     let mut two = block::schema(CATALOG_TOP);
     let at = &mut two["properties"]["ops"]["items"]["properties"]["at"];
