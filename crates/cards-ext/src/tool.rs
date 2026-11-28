@@ -67,14 +67,23 @@ impl Refusal {
 
 /// `initialize`'s result: protocol 1 and the tools, `ui` with cards-spec's
 /// `schema.json` as its input schema (§1.4), then, when `blocks` is on,
-/// `block` with `schema-blocks.json` (`docs/blocks.md` §1.1). Off, `block`
-/// isn't declared at all, so its description costs nothing.
+/// `block` with `schema-blocks.json` (`docs/blocks.md` §1.1): [`declare`]
+/// in `blocks/1`. Off, `block` isn't declared at all, so its description
+/// costs nothing.
 pub fn initialize(blocks: bool) -> Value {
+    declare(blocks.then_some(cards_spec::block::CATALOG))
+}
+
+/// [`initialize`]'s result with `block` offered in a catalog (B7), or off
+/// (`None`): its description ([`block::description`]) and its schema
+/// (`cards_spec::block::schema`) are the catalog's. In `blocks/1` they are
+/// the ones `initialize(true)` always declared.
+pub fn declare(blocks: Option<u32>) -> Value {
     let schema: Value = serde_json::from_str(cards_spec::SCHEMA).expect("cards-spec's schema.json is JSON");
     let mut tools = vec![json!({ "name": NAME, "description": DESCRIPTION.trim_end(), "input_schema": schema })];
-    if blocks {
-        let schema: Value = serde_json::from_str(cards_spec::block::SCHEMA).expect("cards-spec's schema-blocks.json is JSON");
-        tools.push(json!({ "name": block::NAME, "description": block::DESCRIPTION.trim_end(), "input_schema": schema }));
+    if let Some(catalog) = blocks {
+        let schema = cards_spec::block::schema(catalog);
+        tools.push(json!({ "name": block::NAME, "description": block::description(catalog), "input_schema": schema }));
     }
     json!({ "protocol_version": PROTOCOL_VERSION, "capabilities": { "tools": tools } })
 }
@@ -89,15 +98,21 @@ pub struct Cards {
 
 impl Cards {
     /// `initialize`: read the gate from `params.config` (`docs/blocks.md`
-    /// §1.1), then declare the tools. The host resolves the config when it
-    /// starts the process, so the gate holds for the process's life; a
-    /// change takes `synaps daemon reload-extension cards`.
+    /// §1.1), and with it on the catalog offered (B7), then declare the
+    /// tools. The host resolves the config when it starts the process, so
+    /// the gate holds for the process's life; a change takes `synaps daemon
+    /// reload-extension cards`.
     pub fn initialize(&mut self, params: &Value) -> Value {
-        let on = block::gate(params.get("config"));
+        let config = params.get("config");
+        let on = block::gate(config);
         if on != self.blocks.is_some() {
             self.blocks = on.then(Blocks::default);
         }
-        initialize(on)
+        let offered = self.blocks.as_mut().map(|b| {
+            b.offer(block::catalog(config));
+            b.catalog()
+        });
+        declare(offered)
     }
 
     /// One `tool.call`: the result text, or why not.

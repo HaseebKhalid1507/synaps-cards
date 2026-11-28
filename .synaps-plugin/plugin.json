@@ -17,6 +17,12 @@
         "type": "bool",
         "description": "Offer the agent cards_block: living blocks (a plan, a status, a diff, a note, a metric, a file) that synaps-desk draws in the transcript and the right rail. Off by default; keep it off where only the TUI runs, which shows each call as JSON. Takes effect at synaps daemon reload-extension cards.",
         "default": false
+      },
+      {
+        "key": "blocks_catalog",
+        "type": "number",
+        "description": "Which blocks catalog cards_block offers while blocks is on: 1, blocks/1 (the default), or 2, blocks/2, which adds the pinned top strip (\"at\":\"top\"). Set 2 only where every desk attached draws the strip. Takes effect at synaps daemon reload-extension cards.",
+        "default": 1
       }
     ]
   }

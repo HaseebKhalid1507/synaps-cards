@@ -8,6 +8,15 @@
 //! Declared only when the manifest's `blocks` config is on
 //! ([`gate`]); off by default until the desk renders blocks (§1.1, §9.5).
 //!
+//! **Its catalog** (B7, §1.1): `blocks/1` unless `blocks_catalog` offers
+//! `blocks/2` ([`catalog`]). Under `blocks/1` the agent sees what it saw
+//! before B7, byte for byte: the description, the schema, every refusal and
+//! every result. Under `blocks/2` the schema's `at` takes `"top"`, the
+//! description gains [`DESCRIPTION_TOP`] ([`description`]), and a call with
+//! a top op returns `ok N ops (blocks/2 #…)`; a call without one still
+//! returns `blocks/1`, the lowest catalog it is in, so a desk that reads
+//! only `blocks/1` binds every call it can draw.
+//!
 //! **Readings** (agent-visible, where `docs/blocks.md` leaves a choice):
 //! - the counts in the rate refusals include the refused call, as §1.6's
 //!   example does (`31 calls in the last minute` at a limit of 30); the ops
@@ -20,11 +29,17 @@
 //!   again in 37 s`, the wait until the chat idle longest leaves ([`Rate`]);
 //! - the gate is on for JSON `true`, or a string the host reads as on
 //!   (`1`, `true`, `yes`, `on`, any case, spaces trimmed); anything else is
-//!   off, and a value that is neither on nor off is logged ([`gate`]).
+//!   off, and a value that is neither on nor off is logged ([`gate`]);
+//! - `blocks_catalog` offers `blocks/2` for the JSON number 2, or a string
+//!   `2` or `blocks/2` (any case, spaces trimmed); anything else offers
+//!   `blocks/1`, and a value that is neither absent, empty, 1 nor 2 is
+//!   logged ([`catalog`]).
 
 use std::time::{Duration, Instant};
 
-use cards_spec::block::{RESULT_MAX_BYTES, parse_call};
+#[cfg(test)]
+use cards_spec::block::parse_call;
+use cards_spec::block::{CATALOG, CATALOG_TOP, RESULT_MAX_BYTES, parse_call_in};
 use serde_json::Value;
 
 #[cfg(test)]
@@ -39,6 +54,12 @@ pub const NAME: &str = "block";
 pub const DESCRIPTION: &str = include_str!("description-block.md");
 /// The manifest's config key (`extension.cards.blocks`), default `false`.
 pub const GATE: &str = "blocks";
+/// `blocks/2`'s line (`docs/blocks.md` §2.6, B7): the description's last,
+/// only where `blocks/2` is offered.
+pub const DESCRIPTION_TOP: &str = include_str!("description-block-top.md");
+/// The manifest's config key for the catalog offered (B7,
+/// `extension.cards.blocks_catalog`), default 1.
+pub const CATALOG_KEY: &str = "blocks_catalog";
 
 /// What every refusal starts with: the model reads it as the call's output.
 pub const PREFIX: &str = "cards_block: ";
@@ -74,18 +95,76 @@ pub fn gate(config: Option<&Value>) -> bool {
     }
 }
 
-#[derive(Default)]
+/// The tool's description in `catalog`: §2.6's four lines; under
+/// `blocks/2`, then [`DESCRIPTION_TOP`].
+pub fn description(catalog: u32) -> String {
+    let mut text = DESCRIPTION.trim_end().to_string();
+    if catalog >= CATALOG_TOP {
+        text.push('\n');
+        text.push_str(DESCRIPTION_TOP.trim_end());
+    }
+    text
+}
+
+/// The catalog `initialize`'s `params.config` offers: `blocks/2` for 2,
+/// given as the host passes it (the manifest's default as JSON, the
+/// environment's or a config file's as a string), else `blocks/1`.
+pub fn catalog(config: Option<&Value>) -> u32 {
+    let given = config.and_then(|c| c.get(CATALOG_KEY));
+    let read = match given {
+        None | Some(Value::Null) => return CATALOG,
+        Some(Value::Number(n)) => n.as_u64(),
+        Some(Value::String(s)) => {
+            let s = s.trim().to_ascii_lowercase();
+            if s.is_empty() {
+                return CATALOG;
+            }
+            let digits = s.strip_prefix("blocks/").unwrap_or(&s);
+            if digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) { None } else { digits.parse().ok() }
+        }
+        Some(_) => None,
+    };
+    match read {
+        Some(1) => CATALOG,
+        Some(2) => CATALOG_TOP,
+        _ => {
+            let shown = given.map_or_else(String::new, Value::to_string);
+            eprintln!("cards: extension.cards.{CATALOG_KEY} is {shown}, not 1 or 2; blocks/1 is offered");
+            CATALOG
+        }
+    }
+}
+
 pub struct Blocks {
     rate: Rate,
+    /// The catalog offered ([`catalog`]).
+    catalog: u32,
+}
+
+impl Default for Blocks {
+    fn default() -> Self {
+        Blocks { rate: Rate::default(), catalog: CATALOG }
+    }
 }
 
 impl Blocks {
+    /// Offer `catalog` from now on (a new `initialize`); the rate is kept.
+    pub fn offer(&mut self, catalog: u32) {
+        self.catalog = catalog;
+    }
+
+    /// The catalog offered.
+    pub fn catalog(&self) -> u32 {
+        self.catalog
+    }
+
     /// One `tool.call` of `block`: the receipt, or why not. Who calls is
     /// checked first, so a worker can't validate its way in; then the batch
     /// (the first failure is the refusal, §1.3); then the rate.
     pub fn call(&mut self, params: &Value, now: Instant) -> Result<String, Refusal> {
         let chat = chat_of(params).ok_or_else(|| Refusal::refused(WORKER.to_string()))?;
-        let batch = parse_call(params.get("input").unwrap_or(&Value::Null)).map_err(|e| Refusal::invalid(format!("{PREFIX}{e}")))?;
+        let input = params.get("input").unwrap_or(&Value::Null);
+        let batch = parse_call_in(input, self.catalog).map_err(|e| Refusal::invalid(format!("{PREFIX}{e}")))?;
         self.rate.admit(&chat, batch.ops.len(), now).map_err(Refusal::refused)?;
         let receipt = batch.receipt().to_string();
         debug_assert!(receipt.len() <= RESULT_MAX_BYTES, "{receipt}");

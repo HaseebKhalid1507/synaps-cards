@@ -3,7 +3,8 @@
 //! **Normalized form**, each op's keys in schema order after `op`:
 //! - `put`: `id`, `kind`, `title`, `target`, `slot`, `at`, `body`. `target`
 //!   is always written (`transcript` by default) and `slot` exactly when the
-//!   target is the rail (`upper` by default);
+//!   target is the rail (`upper` by default); on top (`blocks/2`), neither,
+//!   and `"at":"top"` where `at` goes;
 //! - `patch`: `id`, then the parts in byte order (`append`, `order`,
 //!   `remove`, `set`), `state` sugar inside `set` ([`Parts`]);
 //! - `replace`: `id`, `kind`, `title`, `body`, `why`;
@@ -11,7 +12,7 @@
 //!   its `summary`;
 //! - `merge`: `into`, `title`, `ids`;
 //! - `move`: `id`, `target`, `slot`, `at`, as given, except that a `slot`
-//!   writes its target, the rail;
+//!   writes its target, the rail; to the top, `id` and `"at":"top"`;
 //! - `remove`: `id` or `ids`, `why`.
 //!
 //! An empty optional string (`title`, `why`) is absent, and a flag at its
@@ -30,6 +31,18 @@
 //!   skip, one by one (§1.3), never the call's to refuse: the other members
 //!   and the other ops still land. A `put`, a merge's `into` and a `move`
 //!   to the rail (cards don't go there) name blocks only.
+//!
+//! **`blocks/2`'s `at:"top"`** (B7, §6.4) is a place, as `target` is: the
+//! op holds it as [`Target::Top`], and writes it back as `"at":"top"`.
+//! **Readings:**
+//! - `"top"` takes no `target` and no `slot`, even ones that agree: it is a
+//!   place of its own;
+//! - a `put` on top must be a note or a status ([`TOP_KINDS`]), which a
+//!   stateless check can see; a `move`'s kind is the fold's to check;
+//! - a card doesn't go on top, as it doesn't go to the rail (§1.5);
+//! - under `blocks/1`, `at` and `target` refuse as they did; under
+//!   `blocks/2`, an `at` string other than `"top"`, and a `target` of
+//!   `"top"`, teach `"at":"top"`.
 
 use serde::ser::SerializeMap;
 
@@ -56,18 +69,48 @@ pub struct At {
 }
 
 /// Create only: a new incarnation at r1, or nothing on a live id (§1.3).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+/// On top ([`Target::Top`]), `slot` and `at` are `None`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Put {
     pub id: BlockId,
     pub kind: Kind,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub target: Target,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub slot: Option<Slot>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<At>,
     pub body: Body,
+}
+
+impl Serialize for Put {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut m = s.serialize_map(None)?;
+        m.serialize_entry("id", &self.id)?;
+        m.serialize_entry("kind", &self.kind)?;
+        if let Some(t) = &self.title {
+            m.serialize_entry("title", t)?;
+        }
+        place(&mut m, Some(self.target), self.slot, self.at.as_ref())?;
+        m.serialize_entry("body", &self.body)?;
+        m.end()
+    }
+}
+
+/// A place's keys in schema order: `target`, `slot`, `at`; on top, `at`
+/// alone, `"top"`.
+fn place<M: SerializeMap>(m: &mut M, target: Option<Target>, slot: Option<Slot>, at: Option<&At>) -> Result<(), M::Error> {
+    if target == Some(Target::Top) {
+        return m.serialize_entry("at", "top");
+    }
+    if let Some(t) = target {
+        m.serialize_entry("target", &t)?;
+    }
+    if let Some(s) = slot {
+        m.serialize_entry("slot", &s)?;
+    }
+    if let Some(a) = at {
+        m.serialize_entry("at", a)?;
+    }
+    Ok(())
 }
 
 /// Paths in the current incarnation (§1.4).
@@ -124,16 +167,34 @@ pub struct Merge {
     pub ids: Vec<Ref>,
 }
 
-/// Re-place a block (§1.2): with no target, slot or at, here.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+/// Re-place a block (§1.2): with no target, slot or at, here. To the top
+/// (`target` [`Target::Top`]), `slot` and `at` are `None`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Move {
     pub id: Ref,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<Target>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub slot: Option<Slot>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<At>,
+}
+
+impl Serialize for Move {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut m = s.serialize_map(None)?;
+        m.serialize_entry("id", &self.id)?;
+        place(&mut m, self.target, self.slot, self.at.as_ref())?;
+        m.end()
+    }
+}
+
+impl Op {
+    /// Whether it places a block on top: `blocks/2`'s (§6.4).
+    pub fn is_top(&self) -> bool {
+        match self {
+            Op::Put(p) => p.target == Target::Top,
+            Op::Move(m) => m.target == Some(Target::Top),
+            _ => false,
+        }
+    }
 }
 
 /// End incarnations: `id` or `ids` (§1.3).
@@ -149,20 +210,20 @@ pub struct Remove {
 
 const OPS: &str = "put, patch, replace, collapse, merge, move or remove";
 
-/// One op at `path` (`ops[2]`).
-pub(crate) fn parse(v: &Value, path: &str) -> Result<Op, Error> {
+/// One op at `path` (`ops[2]`), in `catalog`.
+pub(crate) fn parse(v: &Value, path: &str, catalog: u32) -> Result<Op, Error> {
     let o = object(v, path, "{op, …}")?;
     let p = join(path, "op");
     let Some(name) = o.get("op") else {
         return Err(Error::new(p, format!("required: {OPS}")));
     };
     Ok(match name.as_str() {
-        Some("put") => Op::Put(put(o, path)?),
+        Some("put") => Op::Put(put(o, path, catalog)?),
         Some("patch") => Op::Patch(patch(o, path)?),
         Some("replace") => Op::Replace(replace(o, path)?),
         Some("collapse") => Op::Collapse(collapse(o, path)?),
         Some("merge") => Op::Merge(merge(o, path)?),
-        Some("move") => Op::Move(moving(o, path)?),
+        Some("move") => Op::Move(moving(o, path, catalog)?),
         Some("remove") => Op::Remove(remove(o, path)?),
         _ => return Err(Error::new(p, format!("{} is not an op; use {OPS}", crate::doc::json_quote(name)))),
     })
@@ -193,13 +254,17 @@ fn body(o: &Map<String, Value>, path: &str, kind: Kind) -> Result<Body, Error> {
 }
 
 /// `target` and `slot` as given; a slot with the transcript is refused.
-fn place(o: &Map<String, Value>, path: &str) -> Result<(Option<Target>, Option<Slot>), Error> {
+fn target_slot(o: &Map<String, Value>, path: &str, catalog: u32) -> Result<(Option<Target>, Option<Slot>), Error> {
     let target = match o.get("target") {
         None => None,
         Some(v) if v == "transcript" => Some(Target::Transcript),
         Some(v) if v == "rail" => Some(Target::Rail),
         Some(v) => {
-            return Err(Error::new(join(path, "target"), format!("{} is not a target; use transcript or rail", crate::doc::json_quote(v))));
+            let top = if catalog >= CATALOG_TOP && v == "top" { ", or \"at\":\"top\"" } else { "" };
+            return Err(Error::new(
+                join(path, "target"),
+                format!("{} is not a target; use transcript or rail{top}", crate::doc::json_quote(v)),
+            ));
         }
     };
     let slot = match o.get("slot") {
@@ -214,14 +279,39 @@ fn place(o: &Map<String, Value>, path: &str) -> Result<(Option<Target>, Option<S
     Ok((target, slot))
 }
 
-/// `at`: `{"after":"<id>"}`, never this op's own block.
-fn at(o: &Map<String, Value>, path: &str, own: &Ref) -> Result<Option<At>, Error> {
+/// What `at` says: right after a block, or (`blocks/2`) the top.
+enum Where {
+    After(At),
+    Top,
+}
+
+impl Where {
+    fn after(self) -> Option<At> {
+        match self {
+            Where::After(a) => Some(a),
+            Where::Top => None,
+        }
+    }
+}
+
+/// `at`: `{"after":"<id>"}`, never this op's own block; in `blocks/2`, or
+/// `"top"`, with no `target` or `slot` beside it.
+fn at(o: &Map<String, Value>, path: &str, own: &Ref, catalog: u32) -> Result<Option<Where>, Error> {
     let p = join(path, "at");
     let Some(v) = o.get("at") else {
         return Ok(None);
     };
-    if v == "top" {
-        return Err(Error::new(p, "\"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here"));
+    if catalog < CATALOG_TOP {
+        if v == "top" {
+            return Err(Error::new(p, "\"top\" is not in blocks/1; use {\"after\":\"<id>\"}, or leave at out to place it here"));
+        }
+    } else if v == "top" {
+        if o.contains_key("target") || o.contains_key("slot") {
+            return Err(Error::new(p, "\"top\" is a place of its own; leave target and slot out"));
+        }
+        return Ok(Some(Where::Top));
+    } else if v.is_string() {
+        return Err(Error::new(p, "must be \"top\" or an object {\"after\":\"<id>\"}"));
     }
     let a = object(v, &p, "{\"after\":\"<id>\"}")?;
     known(a, &["after"], &p, "at takes after")?;
@@ -229,14 +319,14 @@ fn at(o: &Map<String, Value>, path: &str, own: &Ref) -> Result<Option<At>, Error
     if after == *own {
         return Err(Error::new(join(&p, "after"), "names this block itself; name another, or leave at out"));
     }
-    Ok(Some(At { after }))
+    Ok(Some(Where::After(At { after })))
 }
 
 fn title(o: &Map<String, Value>, path: &str) -> Result<Option<String>, Error> {
     optional(o, "title", path, TITLE_MAX)
 }
 
-fn put(o: &Map<String, Value>, path: &str) -> Result<Put, Error> {
+fn put(o: &Map<String, Value>, path: &str, catalog: u32) -> Result<Put, Error> {
     known(
         o,
         &["op", "id", "kind", "title", "target", "slot", "at", "body"],
@@ -250,10 +340,18 @@ fn put(o: &Map<String, Value>, path: &str) -> Result<Put, Error> {
     };
     let kind = kind(o, path, false)?;
     let title = title(o, path)?;
-    let (target, slot) = place(o, path)?;
-    let target = target.unwrap_or(if slot.is_some() { Target::Rail } else { Target::Transcript });
-    let slot = (target == Target::Rail).then(|| slot.unwrap_or(Slot::Upper));
-    let at = at(o, path, &Ref::Block(id.clone()))?;
+    let (target, slot) = target_slot(o, path, catalog)?;
+    let (target, slot, at) = match at(o, path, &Ref::Block(id.clone()), catalog)? {
+        Some(Where::Top) if !TOP_KINDS.contains(&kind) => {
+            return Err(Error::new(join(path, "at"), format!("\"top\" takes a note or a status, not a {kind}")));
+        }
+        Some(Where::Top) => (Target::Top, None, None),
+        after => {
+            let target = target.unwrap_or(if slot.is_some() { Target::Rail } else { Target::Transcript });
+            let slot = (target == Target::Rail).then(|| slot.unwrap_or(Slot::Upper));
+            (target, slot, after.and_then(Where::after))
+        }
+    };
     let body = body(o, path, kind)?;
     Ok(Put { id, kind, title, target, slot, at, body })
 }
@@ -325,17 +423,20 @@ fn merge(o: &Map<String, Value>, path: &str) -> Result<Merge, Error> {
     Ok(Merge { into, title, ids })
 }
 
-fn moving(o: &Map<String, Value>, path: &str) -> Result<Move, Error> {
+fn moving(o: &Map<String, Value>, path: &str, catalog: u32) -> Result<Move, Error> {
     known(o, &["op", "id", "target", "slot", "at"], path, "a move takes id, target, slot and at")?;
     let id = reference(o.get("id"), &join(path, "id"))?;
-    let (target, slot) = place(o, path)?;
+    let (target, slot) = target_slot(o, path, catalog)?;
     let target = target.or(slot.map(|_| Target::Rail));
     if matches!(id, Ref::Card(_)) && target == Some(Target::Rail) {
         let at = if slot.is_some() { "slot" } else { "target" };
         return Err(Error::new(join(path, at), "cards don't go to the rail"));
     }
-    let at = at(o, path, &id)?;
-    Ok(Move { id, target, slot, at })
+    match at(o, path, &id, catalog)? {
+        Some(Where::Top) if matches!(id, Ref::Card(_)) => Err(Error::new(join(path, "at"), "cards don't go on top")),
+        Some(Where::Top) => Ok(Move { id, target: Some(Target::Top), slot: None, at: None }),
+        after => Ok(Move { id, target, slot, at: after.and_then(Where::after) }),
+    }
 }
 
 fn remove(o: &Map<String, Value>, path: &str) -> Result<Remove, Error> {

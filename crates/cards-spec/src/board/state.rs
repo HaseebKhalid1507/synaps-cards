@@ -417,11 +417,13 @@ pub enum Why {
     Rewritten,
     /// An edit of a block that is gone.
     Gone,
-    /// STUB (fail-first).
+    /// `blocks/2` (§6.4): a move to the top while another block holds it.
     TopTaken,
-    /// STUB (fail-first).
+    /// `blocks/2`: the top strip takes a note or a status, and a block's
+    /// own (not a card's); a move of another, or a replace of the top
+    /// block with another kind, is skipped.
     TopKind,
-    /// STUB (fail-first).
+    /// `blocks/2`: the top block joins no group.
     OnTop,
 }
 
@@ -486,13 +488,16 @@ impl State {
         self.blocks.len()
     }
 
-    /// STUB (fail-first): 5e1f872 has no strip.
+    /// The block on top (`blocks/2`, §6.4), if one is: at most one, a note
+    /// or a status. Its place, [`Place::Top`], is where the op that put it
+    /// there sits.
     pub fn top(&self) -> Option<&Block> {
-        None
+        let (_, list) = self.lists.iter().find(|(p, _)| matches!(p, Place::Top(_)))?;
+        self.blocks.get(list.first()?)
     }
 
     /// Each place's list, in place order: transcript anchors in history
-    /// order, then the rail's slots.
+    /// order, then the rail's slots, then the top strip's one block.
     pub fn lists(&self) -> impl Iterator<Item = (Place, &[Ref])> {
         self.lists.iter().map(|(p, l)| (*p, l.as_slice()))
     }

@@ -224,13 +224,14 @@ impl Pos {
 
 /// Where a block draws (§1.2): at a call's anchor in the transcript (the
 /// position of the op that last placed it; a converted card's is its call),
-/// or in a rail slot. Each place holds a list, in the order blocks were
-/// placed there.
+/// in a rail slot, or (`blocks/2`, §6.4) in the top strip, anchored at the
+/// op that placed it there, which is where the desk draws it once the user
+/// unpins it. Each place holds a list, in the order blocks were placed
+/// there; the strip's holds one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Place {
     Transcript(usize),
     Rail(Slot),
-    /// STUB (fail-first): never placed.
     Top(usize),
 }
 
@@ -266,12 +267,22 @@ pub struct Board {
     /// A result has been read since the open batch began.
     results: bool,
     at: usize,
+    /// The newest catalog it binds ([`Board::reading`]).
+    catalog: u32,
 }
 
 impl Board {
     /// An empty board of `generation` (§1.2).
     pub fn new(generation: Generation) -> Self {
-        Board { state: State::new(generation), cards: Fold::default(), open: 0, calls: false, results: false, at: 0 }
+        Board {
+            state: State::new(generation),
+            cards: Fold::default(),
+            open: 0,
+            calls: false,
+            results: false,
+            at: 0,
+            catalog: block::CATALOG,
+        }
     }
 
     /// The board of a history (`api_messages`, Full), and its events: its
@@ -359,7 +370,7 @@ impl Board {
     fn commit(&mut self, events: &[Event], end: usize) {
         if self.calls {
             let mut all = usize::MAX;
-            Replay::new(self.open, end, Mode::Commit, None).run(&self.cards, &mut self.state, events, &mut all);
+            Replay::new(self.open, end, Mode::Commit, None).reading(self.catalog).run(&self.cards, &mut self.state, events, &mut all);
         }
         self.close(end);
     }
@@ -397,7 +408,7 @@ impl Board {
         let mut s = self.state.clone();
         if self.calls {
             let mut all = usize::MAX;
-            Replay::new(self.open, self.at, mode, None).run(&self.cards, &mut s, self.history(events), &mut all);
+            Replay::new(self.open, self.at, mode, None).reading(self.catalog).run(&self.cards, &mut s, self.history(events), &mut all);
         }
         s
     }
@@ -416,20 +427,33 @@ impl Board {
         self.state.generation
     }
 
-    /// STUB (fail-first): 5e1f872 reads blocks/1 only.
-    pub fn reading(self, _catalog: u32) -> Self {
+    /// The board that reads catalogs up to `catalog` (§1.1): a call binds
+    /// only if this reader reads its result's catalog
+    /// ([`block::Receipt::binds_in`]), and one it doesn't is a plain row,
+    /// none of its ops applied. A new board reads [`block::CATALOG`]; a desk
+    /// that draws the top strip (D9) reads [`block::CATALOG_TOP`]. A
+    /// catalog past [`block::CATALOG_MAX`] reads that much.
+    ///
+    /// # Panics
+    ///
+    /// If the board has read events: another catalog is another fold.
+    pub fn reading(mut self, catalog: u32) -> Self {
+        assert_eq!(self.at, 0, "a board reads one catalog for its whole history: fold it again");
+        self.catalog = catalog.clamp(block::CATALOG, block::CATALOG_MAX);
         self
     }
 
-    /// STUB (fail-first).
+    /// The newest catalog it reads ([`Board::reading`]).
     pub fn catalog(&self) -> u32 {
-        block::CATALOG
+        self.catalog
     }
 }
 
 /// The op a reference names, read back from the board's input (§1.8: a
 /// record never holds its op): the call at `at.event`, parsed again, and
-/// its op `at.op`. `None` if that isn't a block call's op.
+/// its op `at.op`. `None` if that isn't a block call's op. Parsed in
+/// [`block::CATALOG_MAX`]: a call bound in a catalog reads the same in
+/// every later one.
 pub fn op_at(events: &[Event], at: Pos) -> Option<Op> {
     let Event::Call { name, input, .. } = events.get(at.event)? else {
         return None;
@@ -437,7 +461,7 @@ pub fn op_at(events: &[Event], at: Pos) -> Option<Op> {
     if !block::NAMES.contains(&name.as_str()) {
         return None;
     }
-    block::parse_call(input).ok()?.ops.into_iter().nth(usize::from(at.op?))
+    block::parse_call_in(input, block::CATALOG_MAX).ok()?.ops.into_iter().nth(usize::from(at.op?))
 }
 
 /// The edit a hand-back's reference names, read back (§1.8: an outcome
@@ -540,8 +564,16 @@ impl<'a> Refold<'a> {
         Ok(Refold { events, target, until: until.min(events.len()), board, work: Work::Fold(None), visited: 0 })
     }
 
-    /// STUB (fail-first): 5e1f872 reads blocks/1 only.
-    pub fn reading(self, _catalog: u32) -> Self {
+    /// The re-fold reading catalogs up to `catalog`, as the board it
+    /// re-folds does ([`Board::reading`]); [`block::CATALOG`] unless told.
+    /// Before its first step.
+    ///
+    /// # Panics
+    ///
+    /// If it has stepped.
+    pub fn reading(mut self, catalog: u32) -> Self {
+        assert_eq!(self.visited, 0, "a re-fold reads one catalog: start it again");
+        self.board = self.board.reading(catalog);
         self
     }
 
@@ -583,7 +615,7 @@ impl<'a> Refold<'a> {
                     let op = matches!(target, Target::Revision(Pos { op: Some(_), .. }));
                     if (at < self.until || op && at == self.until && at < events.len()) && b.commits(&events[at]) {
                         if b.calls {
-                            *commit = Some(Replay::new(b.open, at, Mode::Commit, None));
+                            *commit = Some(Replay::new(b.open, at, Mode::Commit, None).reading(b.catalog));
                             continue;
                         }
                         b.close(at);
@@ -602,9 +634,11 @@ impl<'a> Refold<'a> {
                             _ => Work::Done(Ok(false)),
                         },
                         Target::Revision(Pos { op: None, .. }) if b.calls => {
-                            Work::Target(Replay::new(b.open, self.until, Mode::Bound, None))
+                            Work::Target(Replay::new(b.open, self.until, Mode::Bound, None).reading(b.catalog))
                         }
-                        Target::Outcome(_) if b.calls => Work::Target(Replay::new(b.open, events.len(), Mode::View, None)),
+                        Target::Outcome(_) if b.calls => {
+                            Work::Target(Replay::new(b.open, events.len(), Mode::View, None).reading(b.catalog))
+                        }
                         _ => Work::Done(Ok(true)),
                     }
                 }
@@ -638,7 +672,7 @@ impl<'a> Refold<'a> {
                         b.cards.apply(&events[*at]);
                         *at += 1;
                     }
-                    Work::Target(Replay::new(b.open, *end, *mode, Some(target_at(target))))
+                    Work::Target(Replay::new(b.open, *end, *mode, Some(target_at(target))).reading(b.catalog))
                 }
                 Work::Target(job) => {
                     let Some(reached) = job.run(&b.cards, &mut b.state, events, left) else { return };

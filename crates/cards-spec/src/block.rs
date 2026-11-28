@@ -11,6 +11,11 @@
 //!   (§1.4); [`set_spec`] and friends, what each kind's paths take.
 //! - [`Generation`] and [`Tag`]: the incarnation tag (§1.2).
 //! - [`message`]: the edit message and the notice lines (§3.3, §3.5).
+//! - **Catalogs** (§1.1): [`CATALOG`], `blocks/1`, and [`CATALOG_TOP`],
+//!   `blocks/2` (B7): `blocks/1` and `at:"top"`, the pinned top strip
+//!   (§6.4). [`parse_call`] reads `blocks/1`, as it always has;
+//!   [`parse_call_in`] reads a catalog, and [`Receipt::binds_in`] binds for
+//!   a reader of one.
 //!
 //! The fold (B2, `cards_spec::board`) is not here. Everything that needs a
 //! board (whether an id is live, the 32-block cap, guards, item-id reuse,
@@ -59,18 +64,35 @@ pub use op::*;
 pub use patch::*;
 pub use tag::*;
 
-/// The catalog this module implements: `blocks/1` in a result (§1.1): the
-/// six kinds, the seven ops, the two targets and the two rail slots. A change
-/// to any of them, or to the normalizer, is a new catalog.
+/// `blocks/1` in a result (§1.1): the six kinds, the seven ops, the two
+/// targets and the two rail slots. A change to any of them, or to the
+/// normalizer, is a new catalog. It is the default on both sides: what the
+/// extension offers and a reader binds unless told otherwise.
 pub const CATALOG: u32 = 1;
-/// STUB (fail-first): named only.
+/// `blocks/2` (B7, §1.1, §6.4): `blocks/1` and `at:"top"`, on a `put` and a
+/// `move`, for the pinned top strip: one note or status. It only adds: a
+/// call `blocks/1` takes reads the same under `blocks/2`, normalized to the
+/// same bytes, and a call is in `blocks/2` only if it places a block on top
+/// ([`Batch::catalog`]).
 pub const CATALOG_TOP: u32 = 2;
-/// STUB (fail-first): what 5e1f872 reads.
-pub const CATALOG_MAX: u32 = 1;
+/// The newest catalog this module implements. A reader asked for more reads
+/// this much.
+pub const CATALOG_MAX: u32 = CATALOG_TOP;
 
-/// STUB (fail-first): 5e1f872's one schema.
-pub fn schema(_catalog: u32) -> Value {
-    serde_json::from_str(SCHEMA).expect("schema-blocks.json is JSON")
+/// The kinds the top strip takes (§6.4).
+pub const TOP_KINDS: [Kind; 2] = [Kind::Note, Kind::Status];
+
+/// The tool's input schema in `catalog`: `schema-blocks.json` for
+/// `blocks/1`; for `blocks/2`, the same with `at` taking `"top"` too
+/// (`{"oneOf":[<blocks/1's at>, {"enum":["top"]}]}`), and nothing else
+/// changed.
+pub fn schema(catalog: u32) -> Value {
+    let mut schema: Value = serde_json::from_str(SCHEMA).expect("schema-blocks.json is JSON");
+    if catalog >= CATALOG_TOP {
+        let at = &mut schema["properties"]["ops"]["items"]["properties"]["at"];
+        *at = serde_json::json!({ "oneOf": [at.take(), { "enum": ["top"] }] });
+    }
+    schema
 }
 
 /// The tool's input schema (`schema-blocks.json`), shallow by design (§2.6):
@@ -326,7 +348,8 @@ impl Kind {
 pub enum Target {
     Transcript,
     Rail,
-    /// STUB (fail-first): never parsed.
+    /// `blocks/2`'s top strip (§6.4), written `"at":"top"` on the wire, with
+    /// no `target` or `slot`: never a `target` value.
     Top,
 }
 
@@ -377,24 +400,35 @@ impl Batch {
 
     /// The success result the extension returns for this batch.
     pub fn receipt(&self) -> Receipt {
-        Receipt { ops: self.ops.len(), catalog: CATALOG, digest: self.digest() }
+        Receipt { ops: self.ops.len(), catalog: self.catalog(), digest: self.digest() }
     }
 
-    /// STUB (fail-first): 5e1f872 knows one catalog.
+    /// The lowest catalog the batch is in: [`CATALOG_TOP`] if an op places
+    /// a block on top, else [`CATALOG`]. Its receipt names it, so a reader
+    /// of `blocks/1` binds every call it can draw.
     pub fn catalog(&self) -> u32 {
-        CATALOG
+        if self.ops.iter().any(Op::is_top) { CATALOG_TOP } else { CATALOG }
     }
 }
 
-/// Validate and normalize one `cards_block` input (§1.3–§1.5, §7): the
-/// extension runs it on the call, and the desk on the same call in the
-/// transcript, to bind it (§1.6).
+/// Validate and normalize one `cards_block` input (§1.3–§1.5, §7) in
+/// `blocks/1`: the extension runs it on the call, and the desk on the same
+/// call in the transcript, to bind it (§1.6). [`parse_call_in`] reads
+/// another catalog.
 ///
 /// Checks run cheapest first: depth, then bytes (counted, never built),
 /// then each op in array order; the first failure is the refusal. Within an
 /// op, keys are checked in schema order, and a map's entries in byte order,
 /// so every build names the same failure.
 pub fn parse_call(input: &Value) -> Result<Batch, Error> {
+    parse_call_in(input, CATALOG)
+}
+
+/// [`parse_call`] in `catalog`: [`CATALOG`]'s grammar, or [`CATALOG_TOP`]'s,
+/// which takes `at:"top"` too. A catalog past [`CATALOG_MAX`] reads as
+/// [`CATALOG_MAX`].
+pub fn parse_call_in(input: &Value, catalog: u32) -> Result<Batch, Error> {
+    let catalog = catalog.clamp(CATALOG, CATALOG_MAX);
     if deeper_than(input, CALL_MAX_DEPTH) {
         return Err(Error::new("input", format!("nested too deep: an op nests at most {OP_MAX_DEPTH} levels")));
     }
@@ -420,13 +454,8 @@ pub fn parse_call(input: &Value) -> Result<Batch, Error> {
     if n > OPS_MAX {
         return Err(Error::new("ops", format!("at most {OPS_MAX} (got {n}); split them over calls")));
     }
-    let ops = items.iter().enumerate().map(|(i, v)| op::parse(v, &format!("ops[{i}]"))).collect::<Result<Vec<_>, _>>()?;
+    let ops = items.iter().enumerate().map(|(i, v)| op::parse(v, &format!("ops[{i}]"), catalog)).collect::<Result<Vec<_>, _>>()?;
     Ok(Batch { ops })
-}
-
-/// STUB (fail-first): 5e1f872's one grammar.
-pub fn parse_call_in(input: &Value, _catalog: u32) -> Result<Batch, Error> {
-    parse_call(input)
 }
 
 /// A success result's line (§1.6): `ok 3 ops (blocks/1 #3f9a1c2e4b5d6f70)`,
@@ -456,17 +485,26 @@ impl Receipt {
         (rest == ")").then_some(Receipt { ops: usize::try_from(ops).ok()?, catalog, digest })
     }
 
-    /// Whether this is the receipt of exactly `batch` (§1.6): this build's
-    /// catalog, its op count, and the digest of the call's own input as
-    /// [`parse_call`] normalizes it. Anything else draws as a plain row,
-    /// and none of its ops apply.
+    /// Whether this is the receipt of exactly `batch` for a `blocks/1`
+    /// reader (§1.6): [`Receipt::binds_in`] at [`CATALOG`], the rule this
+    /// function always had. Anything else draws as a plain row, and none of
+    /// its ops apply.
     pub fn binds(&self, batch: &Batch) -> bool {
-        self.catalog == CATALOG && self.ops == batch.ops.len() && self.digest == batch.digest()
+        self.binds_in(batch, CATALOG)
     }
 
-    /// STUB (fail-first): 5e1f872's one rule.
-    pub fn binds_in(&self, batch: &Batch, _reads: u32) -> bool {
-        self.binds(batch)
+    /// Whether this is the receipt of exactly `batch` (§1.6) for a reader
+    /// of catalogs up to `reads`: the batch's own catalog
+    /// ([`Batch::catalog`]), one the reader reads, its op count, and the
+    /// digest of the call's own input as [`parse_call_in`] normalizes it.
+    /// So a `blocks/1` reader reads a `blocks/2` call as a plain row, and
+    /// no reader binds a receipt stamped with another catalog than its
+    /// batch's.
+    pub fn binds_in(&self, batch: &Batch, reads: u32) -> bool {
+        self.catalog == batch.catalog()
+            && self.catalog <= reads.clamp(CATALOG, CATALOG_MAX)
+            && self.ops == batch.ops.len()
+            && self.digest == batch.digest()
     }
 }
 
