@@ -1989,6 +1989,36 @@ class OnBroker(unittest.TestCase):
             with self.assertRaises(ValueError):
                 providers.Broker(*bad)
 
+    def test_a_captured_oauth_prefix_is_counted_as_sent_with_one_identity(self):
+        # Review #14 round 6, R6-4: the definition control counts the engine's
+        # first request as it was sent (providers.from_anthropic): on OAuth
+        # its system leads with the identity already, so neither request of
+        # the control adds another. A probe's neutral body still gets one.
+        system = [{"type": "text", "text": providers.IDENTITY},
+                  {"type": "text", "text": "You are Synaps.\n\nGuidance.", "cache_control": {"type": "ephemeral"}}]
+        tools = [{"name": "read", "description": "Read a file.", "input_schema": {"type": "object"}},
+                 {"name": count.BLOCK_TOOL, "description": "Blocks.", "input_schema": {"type": "object"}}]
+        first = {"role": "user", "content": [{"type": "text", "text": "Fix the importer."}]}
+        captured = {"model": "claude-sonnet-5-5", "max_tokens": 32000, "stream": True, "system": system, "tools": tools,
+                    "messages": [first, {"role": "assistant", "content": [{"type": "text", "text": "On it."}]}]}
+        neutral = providers.from_anthropic(captured)
+        up = _Upstream([(200, {}, {"input_tokens": 1234}), (200, {}, {"input_tokens": 1000}), (200, {}, {"input_tokens": 7})])
+        try:
+            prov, _, _ = self.provider(up)
+            self.assertEqual(count.definition(prov.count, neutral), 234)
+            prov.count(self.BODY)
+        finally:
+            up.close()
+        on, off, probe = [body for _, _, body in up.posts()]
+        for body in (on, off):
+            self.assertEqual(json.dumps(body).count(providers.IDENTITY), 1, "the identity, once")
+            self.assertEqual(body["system"], system)
+            self.assertEqual(body["messages"], [first])
+        self.assertEqual(neutral, {"system": system, "tools": tools, "messages": captured["messages"]})
+        self.assertEqual(providers.from_anthropic({"system": "Key-mode system.", "messages": []})["system"], "Key-mode system.")
+        self.assertEqual(([t["name"] for t in on["tools"]], [t["name"] for t in off["tools"]]), (["read", count.BLOCK_TOOL], ["read"]))
+        self.assertEqual(probe["system"], [{"type": "text", "text": providers.IDENTITY}, {"type": "text", "text": self.BODY["system"]}])
+
     def test_a_real_run_on_the_broker_takes_its_flag_written_out(self):
         real = ["--provider", "anthropic", "--synaps", "/x", "--model", "claude-sonnet-5-5", "--budget-usd", "70",
                 "--approved", "claude-sonnet-5-5@70", "--desk", "/x", "--auth", "broker", "--broker-account", "inference2"]

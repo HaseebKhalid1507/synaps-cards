@@ -52,7 +52,11 @@ engine's OAuth requests do (SynapsCLI `0a71ea0d`, `runtime/helpers.rs`
 50-55 and 561-589), with the engine's OAuth betas (`request.rs`
 409-418). Every count the method takes is a difference of two requests
 that both carry it, so it cancels; a forced call's output is what the
-output control reads. The account is shared, so these calls are paced
+output control reads. The identity is added to the harness's own
+bodies only (the probes', the forced calls'): the definition control
+counts the engine's first request as it was sent (`from_anthropic`),
+whose system leads with it already, so it carries one, never two
+(review #14 round 6, R6-4). The account is shared, so these calls are paced
 (`Broker.pace`) and a 429, 529 or overloaded answer is waited out (its
 `retry-after`, or 5 s doubling to 120 s), at most 6 tries, never in a
 tight loop.
@@ -155,12 +159,11 @@ def from_chat(req):
 
 def from_anthropic(req):
     """An Anthropic request (as the engine sent it) in the neutral form: the
-    same, cut to what counts. `cache_control` marks are left in: they don't
-    change a count."""
-    system = req.get("system")
-    if isinstance(system, list):
-        system = _text(system)
-    return {"system": system or "", "tools": req.get("tools") or [], "messages": req.get("messages") or []}
+    same, cut to what counts. Its `system` stays as it was sent, blocks and
+    all: on OAuth its first block is the transport identity already, so a
+    count of it adds none (`Anthropic._system`; review #14 round 6, R6-4).
+    `cache_control` marks are left in: they don't change a count."""
+    return {"system": req.get("system") or "", "tools": req.get("tools") or [], "messages": req.get("messages") or []}
 
 
 # ── Providers ──────────────────────────────────────────────────────────────
@@ -271,8 +274,15 @@ class Anthropic:
         return {"x-api-key": self.key, "anthropic-version": ANTHROPIC_VERSION}
 
     def _system(self, b, system):
-        """`b` with `system`, led by the transport identity on OAuth (module docs)."""
-        if self.broker is not None:
+        """`b` with `system`. A captured prefix's (a list of blocks: the
+        engine's own request, `from_anthropic`) goes as it was sent: on
+        OAuth it leads with the identity already. A neutral body's (a
+        string: the probes', the forced calls') is led by the transport
+        identity on OAuth (module docs), once."""
+        if isinstance(system, list):
+            if system:
+                b["system"] = system
+        elif self.broker is not None:
             b["system"] = [{"type": "text", "text": IDENTITY}] + ([{"type": "text", "text": system}] if system else [])
         elif system:
             b["system"] = system

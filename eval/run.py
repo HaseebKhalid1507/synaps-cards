@@ -79,9 +79,11 @@ its own, so it holds no credential at all. **A real run on the broker is
 refused** unless `--allow-real-run-on-broker` says so, written out: its
 own provider calls (the calibration, the counter, the output control and
 the definition control) then go through the broker too (b5/providers.py,
-`Broker`), each led by the same identity block, which every count's
-difference cancels; the record and `report.md` disclose it as for the
-pilot. **The account is pinned**
+`Broker`), each led by the same identity block, once, which every count's
+difference cancels: the harness adds it to its own probes and forced
+calls, and the definition control counts the engine's first request as
+it was sent, its identity already in it (review #14 round 6, R6-4). The
+record and `report.md` disclose it as for the pilot. **The account is pinned**
 (`--broker-account LABEL`, required): the broker may hold several logins
 of the provider, and the daemon is given `SYNAPS_ACCOUNT_ANTHROPIC`, so
 every token it fetches is that account's (SynapsCLI `0a71ea0d`,
@@ -413,7 +415,8 @@ AUTH_RECORD = {
                     "deviation": "infrastructure, not method: on OAuth the engine leads every request's system with Claude Code's "
                                  "transport identity, then Synaps's identity and its assistant guidance, the same in every run and "
                                  "both arms; the harness's own calls (the calibration, the counter, the output and definition "
-                                 "controls) lead with the same identity block, and every count is a difference of two requests "
+                                 "controls) lead with the same identity block, once (the definition control's is the engine's "
+                                 "own: it counts the engine's first request as sent), and every count is a difference of two requests "
                                  "that both carry it; spend is at list price, though OAuth isn't billed per call"},
 }
 
