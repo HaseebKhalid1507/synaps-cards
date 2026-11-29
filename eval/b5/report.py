@@ -114,7 +114,9 @@ before it not included).
   `experiment` isn't the meta's, is named, and so is a meta with no
   experiment, so a pilot's records can't be reused in a report that says
   it is real; a counter that can flip the default (the endpoint, or a fitted proxy:
-  count.py); the frozen task set (its digest); exactly three repeats;
+  count.py); a definition control that was counted (one whose counting
+  failed is unavailable, its row too, never a number made up: run.py's
+  `finish`, review #14 round 8, R8-4); the frozen task set (its digest); exactly three repeats;
   **the frozen set's whole matrix** (`required`): every task of the set,
   the D8 hand-backs included, × both arms × repeats 1–3, each run there
   once, none stopped. The matrix is the set's, never the caller's: a plan
@@ -358,6 +360,8 @@ def eligibility(records, turn_rows, counter, meta, plan, shape):
     c = counter.describe()
     if not c.get("can_flip_default"):
         out.append(f"the counter is {c.get('kind')}, which can't flip the default" + (f": {c['why_not']}" if c.get("why_not") else ""))
+    if meta.get("definition_unavailable"):  # its counting failed: the row is unavailable, never a number made up (R8-4)
+        out.append(f"the definition is unavailable: {meta['definition_unavailable']}")
     frozen = taskset.FROZEN.read_text().split()[0]
     if meta.get("taskset") != frozen:
         out.append(f"task set {str(meta.get('taskset'))[:12]}, not the frozen {frozen[:12]}")

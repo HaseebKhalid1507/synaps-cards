@@ -812,7 +812,14 @@ class _Iso:
     cards_eval = "cards-eval"
 
     def __init__(self, outputs):
-        self.outputs, self.sessions = list(outputs), []
+        self.outputs, self.sessions, self.contained = list(outputs), [], []
+
+    def contain(self, argv, cwd, writable, readable=(), env=None, input=None, timeout=120, net=False):
+        """The harness's steps in a sandbox (daemon.py's `Isolated.contain`), here run on the host, each recorded."""
+        self.contained.append({"argv": [str(x) for x in argv], "cwd": str(cwd), "writable": [str(w) for w in writable]})
+        for w in writable:  # the sandbox's own directories, which its install made
+            Path(w).mkdir(parents=True, exist_ok=True)
+        return taskset.on_host(argv, cwd, env=env, input=input, timeout=timeout)
 
     def blocks(self, on):
         return ["read"] + (["cards_block"] if on else [])
@@ -1449,13 +1456,20 @@ class SingleAgent(unittest.TestCase):
 
         def fake(cmd, **k):
             out = json.dumps({"ok": True, "report": reload}) if "reload-extension" in cmd else "abc\n"
+            if cmd[0] == "cargo":  # the build: its binary, where it puts it
+                Path(k["cwd"], "target", "release").mkdir(parents=True)
+                Path(k["cwd"], "target", "release", "cards-eval").write_text("")
             return type("R", (), {"returncode": 0, "stdout": out, "stderr": ""})()
+
+        def contain(argv, cwd, writable, readable=(), env=None, input=None, timeout=120, net=False):  # here, on the host
+            return fake(argv) if "reload-extension" in argv else saved(argv, cwd=cwd, env=env, input=input, capture_output=True, text=True)
         daemon.subprocess.run = fake
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 synaps = Path(tmp, "synaps")
                 synaps.write_text("")
                 iso = daemon.Isolated(synaps, tmp)
+                iso.contain = contain
                 iso.install()
                 self.assertEqual(iso.config.read_text(), line, "the config the daemon boots from")
                 self.assertEqual(iso.record["disabled_tools"], list(turns.DELEGATION_TOOLS))

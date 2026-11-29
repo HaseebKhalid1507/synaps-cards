@@ -107,7 +107,9 @@ the harness, its relay and every other process of the user's are not
 there to read; a filesystem with the system's directories read-only and
 the run's own home, workspaces and runtime directory, so the user's home,
 `~/.synaps-cli` and the machine token's file don't exist in it; and
-nothing in it outlives the daemon. Every session's tools spawn with the
+nothing in it outlives the daemon; nor does any step of the harness's
+on the sandbox's files run out here (b5/daemon.py's "The harness's own
+steps"; round 8, R8-1). Every session's tools spawn with the
 daemon's own variables, none of the provider's (b5/daemon.py's "The
 tools' environment"), so a shell's `env` shows no credential, the run's
 token included. And a credential is taken out of the harness's own
@@ -150,7 +152,9 @@ platform). Credentials are never in it.
 
 Everything a run makes is under `--work`: `records.jsonl`, `report.json`,
 `report.md`, `calibration.json`, `paid.jsonl` (a real run's), the daemon's
-log and each run's workspace.
+log and each run's workspace. A `--work` a sandbox has had is refused
+(b5/daemon.py's "The harness's own steps"): what an agent left there is
+never built, run or trusted again, so each run takes a new one.
 """
 
 import argparse
@@ -251,28 +255,29 @@ def dry(a, tasks, frozen):
     d = desk.StandIn()
     d.hello()
     started, st = time.time(), stamp("dry")
-    try:
-        iso.install()
-        iso.start()
-        # The calibration, against the scripted model with its own tokenizer.
-        calls, _ = calibrate.load()
-        tools = _block_tools(iso)
-        prov = providers.OpenAICompatible("stub", model.url)
-        fit, pairs = calibrate.calibrate(calls, tools, lambda b: prov.count(b), proxy.bytes4, "bytes4")
-        out = calibrate.output_control(calls, tools, prov.force, lambda s: fit.ratio * proxy.bytes4(s))
-        fit.models = tuple(sorted(prov.models))
-        counter = count.Scripted(fit, proxy.bytes4, out)
-        (work / "calibration.json").write_text(json.dumps({"config": calibrate.config(prov, tools), "counter": counter.describe(),
-                                                           "fit": fit.summary(), **pairs, "output_control": out}, indent=1))
-        model.requests.clear()
-        records = []
-        definition = run_all(a, tasks, iso, "local/stub", d, work, records, model=model, dry=True,
-                             count_request=lambda body: prov.count(body), stamp=st)
+    try:  # the scripted model outlives the daemon until the report is written: the definition control counts on it (`finish`)
+        try:
+            iso.install()
+            iso.start()
+            # The calibration, against the scripted model with its own tokenizer.
+            calls, _ = calibrate.load()
+            tools = _block_tools(iso)
+            prov = providers.OpenAICompatible("stub", model.url)
+            fit, pairs = calibrate.calibrate(calls, tools, lambda b: prov.count(b), proxy.bytes4, "bytes4")
+            out = calibrate.output_control(calls, tools, prov.force, lambda s: fit.ratio * proxy.bytes4(s))
+            fit.models = tuple(sorted(prov.models))
+            counter = count.Scripted(fit, proxy.bytes4, out)
+            (work / "calibration.json").write_text(json.dumps({"config": calibrate.config(prov, tools), "counter": counter.describe(),
+                                                               "fit": fit.summary(), **pairs, "output_control": out}, indent=1))
+            model.requests.clear()
+            records = []
+            firsts = run_all(a, tasks, iso, "local/stub", d, work, records, model=model, dry=True, stamp=st)
+        finally:
+            rec = iso.stop()
+        return finish(a, work, records, counter, firsts, tasks, frozen, rec, started, st, "local/stub (scripted)",
+                      config(a, prov, d, endpoint=False), count_request=lambda body: prov.count(body))
     finally:
-        rec = iso.stop()
         model.close()
-    return finish(a, work, records, counter, definition, tasks, frozen, rec, started, st, "local/stub (scripted)",
-                  config(a, prov, d, endpoint=False))
 
 
 def real(a, tasks, frozen):
@@ -292,6 +297,7 @@ def real(a, tasks, frozen):
     # On the broker, the account's headroom is read first (b5/broker.py): refused, nothing has started.
     prov, tap, env, model_id, guard = upstream(a, budget, work)
     try:
+        iso = daemon.Isolated(a.synaps, work, env=env, hide=hidden(a))  # its sandbox's mounts checked first (R8-2)
         the_desk = desk.for_real_run(desk.Process(a.desk))
     except BaseException:
         close(tap, guard)
@@ -300,9 +306,8 @@ def real(a, tasks, frozen):
     for t in tasks:
         if has_d8 and t["needs"] == ["D8"]:
             t["needs"] = []
-    iso = daemon.Isolated(a.synaps, work, env=env, hide=hidden(a))
     started = time.time()
-    records, definition, stopped, st = [], None, None, stamp("real")
+    records, firsts, stopped, st = [], None, None, stamp("real")
     counter = count.NoCounter("the run stopped before its calibration finished")
     # The relay outlives the daemon until the report is written: its counting may need a token (review #14 round 7,
     # R7-5), and nothing the agent started is left to use it (daemon.py's "The sandbox"). Then it is revoked, whatever happened.
@@ -332,8 +337,7 @@ def real(a, tasks, frozen):
             (work / "calibration.json").write_text(json.dumps({"config": calibrate.config(prov, tools), "counter": counter.describe(),
                                                                **body}, indent=1))
             tap.take()
-            definition = run_all(a, tasks, iso, model_id, the_desk, work, records, tap=tap, budget=budget,
-                                 count_request=prov.count, stamp=st, guard=guard)
+            firsts = run_all(a, tasks, iso, model_id, the_desk, work, records, tap=tap, budget=budget, stamp=st, guard=guard)
         except (spend.OverBudget, broker.NoHeadroom) as e:
             stopped = stop_reason(e)
             print(f"stopped: {e}", file=sys.stderr)
@@ -344,8 +348,8 @@ def real(a, tasks, frozen):
                 tap.close()
                 the_desk.close()
         rec["spent_usd"], rec["stopped"] = round(budget.spent, 4), stopped
-        return finish(a, work, records, counter, definition, tasks, frozen, rec, started, st, a.model,
-                      config(a, prov, the_desk, endpoint=prov.has_endpoint), guard=guard)
+        return finish(a, work, records, counter, firsts, tasks, frozen, rec, started, st, a.model,
+                      config(a, prov, the_desk, endpoint=prov.has_endpoint), guard=guard, count_request=prov.count)
     finally:
         if guard is not None:
             guard.close()
@@ -381,6 +385,9 @@ def upstream(a, budget, work=None):
         except broker.NoHeadroom as e:
             guard.close()
             raise SystemExit(f"nothing ran, nothing was spent: {e}") from None
+        except BaseException:  # whatever else: the relay is revoked all the same (review #14 round 8, R8-3)
+            guard.close()
+            raise
         # The pilot holds no credential: it makes no call. A real run's own calls take the broker's tokens, through the relay.
         own = None if getattr(a, "pilot", False) else providers.Broker(relay.url, relay.token, a.broker_account)
         prov = providers.Anthropic(a.model, None, base=providers.ANTHROPIC, on_usage=budget.paid("probe"), broker=own)
@@ -544,8 +551,9 @@ BOUNDARY_RECORD = {
     "credential": "the machine token is read from its 0600 file, never the environment, and stays in the harness's relay; the "
                   "daemon and the harness's own calls get the relay and a token minted for the run, revoked when the run's report "
                   "is written; no credential-bearing request follows a redirect; the daemon and every tool run in a sandbox (a PID "
-                  "namespace and a filesystem of their own: no process or file of the user's outside it), and every session's tools "
-                  "get the daemon's own variables, none of the provider's",
+                  "namespace and a filesystem of their own: no process or file of the user's outside it, every mount checked), and so "
+                  "does every step of the harness's on the sandbox's files (its workspaces, judges, config and client commands); the "
+                  "harness's cards-eval is its own copy; every session's tools get the daemon's own variables, none of the provider's",
     "residual": "inside the sandbox, the daemon's own environment holds the relay's address and the run's token, so a tool can "
                 "fetch an access token of the pinned account, short-lived, while the run lasts; nothing long-lived is in reach",
     "headroom": {"refuse_at_percent": broker.REFUSE_AT, "max_age_s": broker.MAX_AGE_MS // 1000, "skew_s": broker.SKEW_MS // 1000,
@@ -562,11 +570,12 @@ def stamp(mode):
 
 
 def run_all(a, tasks, iso, model_id, the_desk, work, records, *, stamp, model=None, tap=None, budget=None, dry=False,
-            count_request=None, order=None, guard=None):
+            order=None, guard=None):
     """Every run of the plan (or of `order`, the pilot's), each record
     stamped (`stamp`, module docs) and appended to `records` and to
     `records.jsonl` as it finishes, a run the budget stopped included (it
-    raises on, its record kept): the definition control's count. With a
+    raises on, its record kept). Returns each arm's first request, in the
+    neutral form, for the definition control (`finish` counts it). With a
     `guard` (b5/broker.py), the account's headroom is read before every
     run: none raises `NoHeadroom` before the run starts."""
     if order is None:
@@ -618,22 +627,41 @@ def run_all(a, tasks, iso, model_id, the_desk, work, records, *, stamp, model=No
             print(f"{n + 1}/{len(order)} {task['id']} {arm} r{r + 1}: {'pass' if rec['judge']['pass'] else 'FAIL'}", flush=True)
     finally:
         out.close()
-    definition = None
-    if "on" in firsts:
-        definition = count.definition(count_request, firsts["on"])
-        if "off" in firsts:
-            (work / "definition.json").write_text(json.dumps({"tokens": definition,
-                                                              "else_differs": count.prefix_diff(firsts["on"], firsts["off"])}))
-    return definition
+    return firsts
 
 
-def finish(a, work, records, counter, definition, tasks, frozen, daemon_rec, started, st, model, cfg=None, guard=None):
+def definition_control(count_request, firsts, work):
+    """The definition control (count.definition), of the on-arm's first
+    request, and why it is unavailable if it is (review #14 round 8,
+    R8-4): `(tokens, None)`, or `(None, why)` when no on-run sent one or
+    its counting failed. `definition.json` holds it, and what else differs
+    from the off-arm's, when both arms ran."""
+    if not firsts or "on" not in firsts:
+        return None, None
+    try:
+        tokens = count.definition(count_request, firsts["on"])
+    except count.Uncounted as e:
+        return None, f"the definition control's counting failed ({e})"
+    except ValueError as e:  # the on-run's first request declares no block tool: no control to make
+        return None, f"the definition control can't be made ({e})"
+    if "off" in firsts:
+        (work / "definition.json").write_text(json.dumps({"tokens": tokens, "else_differs": count.prefix_diff(firsts["on"], firsts["off"])}))
+    return tokens, None
+
+
+def finish(a, work, records, counter, firsts, tasks, frozen, daemon_rec, started, st, model, cfg=None, guard=None, count_request=None):
+    """The report, whatever the run's counting does (review #14 round 7,
+    R7-5; round 8, R8-4): the definition control of `firsts` (a completed
+    run's; a stopped one has none) and the turns' attribution are the
+    last counts, and either failing is written into the report, unavailable
+    and ineligible, the records and the stop kept."""
     # Eligibility checks the runs against the prescribed plan: three repeats, whatever --repeats was.
     order, not_run = harness.plan(tasks, len(report.REPEATS))
+    definition, unavailable = definition_control(count_request, firsts, work)
     meta = {"mode": st["mode"], "experiment": st["experiment"], "model": model, "head": daemon_rec.get("head"), "taskset": frozen, "repeats": a.repeats,
             "synaps": daemon_rec.get("synaps_version"), "synaps_sha256": daemon_rec.get("synaps_sha256"),
             "head_dirty": daemon_rec.get("head_dirty"), "daemon": daemon_rec, "config": cfg or {},
-            "secs": round(time.time() - started, 1), "stopped": daemon_rec.get("stopped")}
+            "secs": round(time.time() - started, 1), "stopped": daemon_rec.get("stopped"), "definition_unavailable": unavailable}
     plan = [(t["id"], arm, r + 1) for r, t, arm in order]
     try:
         rep = report.build(records, counter, definition, not_run, meta, plan=plan)

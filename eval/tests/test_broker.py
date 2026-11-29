@@ -678,7 +678,7 @@ class Preflight(unittest.TestCase):
                 self.assertNotIn(MACHINE, json.dumps(lines))
 
     def test_a_run_or_pilot_with_headroom_goes_on(self):
-        for argv_of, next_step in ((real_argv, "the desk"), (pilot_argv, "the daemon")):
+        for argv_of, next_step in ((real_argv, "the daemon"), (pilot_argv, "the daemon")):  # its mounts checked first (R8-2)
             (what, msg), lines, fb = self.main(argv_of, lambda: (200, snapshot()))
             self.assertEqual((what, msg), ("reached", next_step))
             self.assertEqual([(x["when"], x["headroom"]) for x in lines], [("before the run", True)])
@@ -787,7 +787,7 @@ class ReportCounting(unittest.TestCase):
             records.append({"task": tasks[0]["id"], "category": tasks[0].get("category"), "arm": "on", "repeat": 1, "events": w.done().events,
                             "fold": {"lines": []}, "judge": {"pass": True}, "steps": [], "sent": [], "requests": [], **k["stamp"]})
             if ending == "completed":
-                return 900
+                return {}  # no first request to control (the definition's own tests are `FinalCounts`')
             raise ending
 
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()), \
@@ -860,6 +860,283 @@ class ReportCounting(unittest.TestCase):
         self.assertEqual(at["close"][0], len(fb.seen))
 
 
+def outcome(f):
+    """What `f()` gives, or what it raised (its type, and a refusal's
+    message): so a test compares outcomes, and a crash fails it as a
+    wrong answer would."""
+    try:
+        return f()
+    except (RuntimeError, ValueError, SystemExit, broker.NoHeadroom) as e:
+        return f"refused: {e}"
+    except Exception as e:
+        return f"raised {type(e).__name__}"
+
+
+class FinalCounts(unittest.TestCase):
+    """Review #14 round 8, R8-4 (and R8-3's late stop): a paid run is never
+    left without its report. On the public path (`run.main`, a real run on
+    a fake broker and provider, the real endpoint counter, the real
+    `run_all` and `finish`), two stand-in runs, an on-run with a block call
+    the counter hasn't counted and an off-run, each with the first request
+    the engine sent. At the loop's end the definition control counts the
+    on-run's; then the report counts the turns.
+
+    Whatever the count endpoint does instead of a count (a 401 after its
+    renewal, an answer cut short by its length or a chunk, null, a string,
+    true, a negative or a fraction, not an object), the report is written,
+    both files, every record kept: the control's failure makes the
+    definition unavailable, never a number, and the run ineligible, the
+    reason named; a failure of the turns' counts makes them unattributed,
+    the counter none. On a late stop, the stop is kept too. The relay is
+    revoked after its last use, the report's."""
+
+    TOOLS = [{"name": "cards_block", "description": "A block.", "input_schema": {"type": "object"}}]
+    READ = {"name": "read", "description": "Read a file.", "input_schema": {"type": "object"}}
+    FIRST = "b5-first-message-4e0a"  # the engine's first message: the definition control's bodies, and only theirs
+    REPLIES = {"a 401 after its renewal": ("status", 401), "cut short by its length": ("cut", "length"),
+               "cut short in a chunk": ("cut", "chunked"), "null": ("json", {"input_tokens": None}),
+               "a string": ("json", {"input_tokens": "12"}), "true": ("json", {"input_tokens": True}),
+               "negative": ("json", {"input_tokens": -3}), "a fraction": ("json", {"input_tokens": 1.5}), "not an object": ("json", [])}
+
+    def main(self, count_reply=None, usage=None):
+        fb = FakeBroker(usage=usage)
+        self.addCleanup(fb.close)
+        fb.count_reply = count_reply
+        made, at, ran = [], {"slept": []}, []
+        task = next(t for t in run.taskset.load() if t["category"] == "coding")
+        order, tools, read, first = [(0, task, "on"), (0, task, "off")], self.TOOLS, self.READ, self.FIRST
+
+        class Quick(providers.Broker):
+            def __init__(self, *a, **k):
+                super().__init__(*a, **{**k, "sleep": at["slept"].append})
+
+        class Relay(broker.Relay):
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                made.append(self)
+
+            def close(self):
+                if "close" not in at:
+                    at["close"] = (len(fb.seen), Path(tmp, "report.json").exists())
+                super().close()
+
+        class Desk(desk.StandIn):
+            def __init__(self):
+                super().__init__()
+                self.hello()
+
+        class Iso:
+            def __init__(self, *a, **k):
+                pass
+
+            def install(self):
+                return self
+
+            def start(self):
+                return self
+
+            def stop(self):
+                at["stop"] = len(fb.seen)
+                return {"head": "abc1234", "daemon_exit": 0, "runtime_dir_left": False}
+
+        class Runner:  # harness.Runner's stand-in: each run a record, as the real one makes it
+            def __init__(self, *a, **k):
+                pass
+
+            def run(self, n, repeat, task, arm):
+                ran.append((n, arm))
+                w = Wire().start()
+                if arm == "on":
+                    w.results(w.round([("cards_block", {"ops": [{"op": "put", "id": f"b5-final-{n}", "kind": "note", "text": "not counted yet"}]})]))
+                w.round(text="Done.")
+                offered = [read] + (tools if arm == "on" else [])
+                request = {"model": MODEL, "system": [{"type": "text", "text": "b5's system"}], "tools": offered,
+                           "messages": [{"role": "user", "content": [{"type": "text", "text": first}]}]}
+                return {"n": n, "task": task["id"], "category": task["category"], "arm": arm, "repeat": repeat + 1, "events": w.done().events,
+                        "fold": {"lines": []}, "judge": {"pass": True}, "steps": [], "sent": [], "requests": [{"request": request}],
+                        "offered": [x["name"] for x in offered], "not_single_agent": [], "tools": [x["name"] for x in offered]}
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()), \
+                unittest.mock.patch.dict(run.os.environ, fb.env()), \
+                unittest.mock.patch.object(run.providers, "ANTHROPIC", fb.url), \
+                unittest.mock.patch.object(run.broker, "Relay", Relay), \
+                unittest.mock.patch.object(run.providers, "Broker", Quick), \
+                unittest.mock.patch.object(run.desk, "for_real_run", lambda d: Desk()), \
+                unittest.mock.patch.object(run.desk, "Process", lambda cmd: None), \
+                unittest.mock.patch.object(run.daemon, "Isolated", Iso), \
+                unittest.mock.patch.object(run.harness, "Runner", Runner), \
+                unittest.mock.patch.object(run.harness, "plan", lambda tasks, repeats=3: (order, [])), \
+                unittest.mock.patch.object(run, "_block_tools", lambda iso: self.TOOLS), \
+                unittest.mock.patch.object(run.calibrate, "endpoint", lambda calls, tools, count: (7.0, {})), \
+                unittest.mock.patch.object(run.calibrate, "output_control", lambda *a: None), \
+                unittest.mock.patch.object(run.count.Endpoint, "why_not", lambda self: ["a test's calibration"]):
+            raised = None
+            try:
+                run.main(real_argv(tmp))
+            except BaseException as e:  # a crash is an answer too: the test says it's the wrong one
+                raised = e
+            out = {"report": json.loads(Path(tmp, "report.json").read_text()) if Path(tmp, "report.json").exists() else None,
+                   "md": Path(tmp, "report.md").exists(), "definition.json": Path(tmp, "definition.json").exists(),
+                   "records": [json.loads(x) for x in Path(tmp, "records.jsonl").read_text().splitlines()] if Path(tmp, "records.jsonl").exists() else [],
+                   "headroom": [json.loads(x) for x in Path(tmp, "headroom.jsonl").read_text().splitlines()] if Path(tmp, "headroom.jsonl").exists() else []}
+        return out, fb, made, at, ran, raised
+
+    def kept(self, name, out, fb, made, at, raised, runs=2):
+        """The report written, both files, every record of the `runs` run, the relay revoked after its last use."""
+        rep = out["report"]
+        self.assertIsNotNone(rep, f"{name}: report.json was written ({type(raised).__name__ if raised else 'no error'})")
+        self.assertTrue(out["md"], f"{name}: report.md was written")
+        self.assertEqual(len(out["records"]), runs, f"{name}: records.jsonl")
+        self.assertEqual(len({(r["task"], r["arm"], r["repeat"]) for r in rep["turn_rows"]}), runs, f"{name}: the report's runs")
+        self.assertEqual(at["close"], (len(fb.seen), True), f"{name}: the relay was revoked after the report, its last use")
+        self.assertTrue(made[0].closed, name)
+        self.assertFalse(rep["eligible_for_b6"], name)
+        for secret in (MACHINE, ACCESS, made[0].token):
+            self.assertNotIn(secret, json.dumps(rep), name)
+        return rep
+
+    def test_a_definition_control_that_fails_for_good_leaves_the_report_its_definition_unavailable(self):
+        for name, reply in self.REPLIES.items():
+            out, fb, made, at, ran, raised = self.main(count_reply=lambda body, reply=reply: reply if self.FIRST in json.dumps(body) else None)
+            rep = self.kept(name, out, fb, made, at, raised)
+            self.assertIsNone(rep["gate"]["definition"]["pooled"]["tokens"], f"{name}: the definition is unavailable, not made up")
+            self.assertTrue(rep["meta"]["definition_unavailable"].startswith("the definition control's counting failed ("), name)
+            self.assertIn(f"the definition is unavailable: {rep['meta']['definition_unavailable']}", rep["not_eligible_because"], name)
+            self.assertFalse(out["definition.json"], name)
+            self.assertIsNone(rep["meta"]["stopped"], name)
+            (row,) = [r for r in rep["turn_rows"] if r["arm"] == "on"]
+            self.assertEqual(row["attributed"]["block_calls"], 1, f"{name}: the turns were counted all the same")
+            self.assertEqual([s for s in at["slept"] if s > providers.Broker.PACE], [], f"{name}: nothing waited out")
+        # And with the endpoint counting, the control is made and recorded, as before.
+        out, fb, made, at, ran, raised = self.main()
+        rep = self.kept("counted", out, fb, made, at, raised)
+        self.assertEqual((rep["gate"]["definition"]["pooled"]["tokens"], rep["meta"]["definition_unavailable"], out["definition.json"]), (0, None, True))
+
+    def test_a_count_cut_short_or_not_a_count_leaves_the_turns_unattributed(self):
+        reads = []
+
+        def late():  # the 4th reading, before the second run, has no headroom
+            reads.append(1)
+            return 200, snapshot(windows=[window(percent=95.0 if len(reads) >= 4 else 14.0)])
+
+        for ending in ("completed", "a late headroom stop"):
+            for name in ("cut short by its length", "cut short in a chunk", "null", "a string"):
+                reads.clear()
+                reply = self.REPLIES[name]
+                out, fb, made, at, ran, raised = self.main(count_reply=lambda body, reply=reply: reply, usage=late if ending != "completed" else None)
+                runs = 2 if ending == "completed" else 1
+                rep = self.kept(f"{ending}, {name}", out, fb, made, at, raised, runs=runs)
+                (row,) = [r for r in rep["turn_rows"] if r["arm"] == "on"]
+                self.assertIsNone(row["attributed"], f"{ending}, {name}")
+                self.assertEqual(rep["meta"]["counter"]["kind"], "none", f"{ending}, {name}")
+                self.assertTrue(any("the report's counting failed" in w for w in rep["not_eligible_because"]), (ending, name))
+                if ending == "completed":
+                    self.assertTrue(rep["meta"]["definition_unavailable"], name)
+                else:
+                    self.assertRegex(rep["meta"]["stopped"], r"^no headroom: account inference2 before run 1 of 2: window seven_day: 95% used")
+                    self.assertIsNone(rep["meta"]["definition_unavailable"], "a stopped run makes no control")
+
+    def test_a_late_malformed_reading_stops_the_run_with_its_report(self):
+        bad = {"a list for a scope's kind": window(wid="extra", scope={"kind": []}),
+               "an object for a scope's kind": window(wid="extra", scope={"kind": {"account": 1}}),
+               "a 401-digit percent": window(wid="extra", used_percent={"state": "valid", "percent": 10 ** 400}),
+               "a negative 401-digit percent": window(wid="extra", used_percent={"state": "valid", "percent": -10 ** 400})}
+        for name, extra in list(bad.items()) + [("a 401-digit observed_at", None)]:
+            reads = []
+
+            def usage(extra=extra):
+                reads.append(1)
+                if len(reads) < 4:
+                    return 200, snapshot()
+                return 200, (snapshot(windows=[window(), extra]) if extra else snapshot(observed_at=10 ** 400))
+
+            out, fb, made, at, ran, raised = self.main(usage=usage)
+            rep = self.kept(name, out, fb, made, at, raised, runs=1)
+            self.assertEqual(ran, [(0, "on")], f"{name}: nothing ran after the refusal")
+            self.assertTrue(rep["meta"]["stopped"].startswith("no headroom: account inference2 before run 1 of 2: "), (name, rep["meta"]["stopped"]))
+            last = out["headroom"][-1]
+            self.assertEqual((last["when"], last["headroom"]), ("before run 1 of 2", False), name)
+            self.assertTrue(last["why"] and all(isinstance(w, str) and len(w) < 200 for w in last["why"]), (name, last["why"]))
+            refused = [i for i, s in enumerate(fb.seen) if s["route"] == "/usage/snapshot"][3]
+            self.assertNotIn("/v1/messages", [s["route"] for s in fb.seen[refused:]], f"{name}: no inference after the refusal")
+
+    def test_a_malformed_reading_at_the_preflight_refuses_with_its_record(self):
+        for name, snap in (("a list for a scope's kind", snapshot(windows=[window(), window(wid="extra", scope={"kind": []})])),
+                           ("a 401-digit percent", snapshot(windows=[window(percent=10 ** 400)])),
+                           ("a 401-digit observed_at", snapshot(observed_at=-10 ** 400)),
+                           ("cut short", ("cut", "length"))):
+            usage = (lambda: snap) if isinstance(snap, tuple) else (lambda snap=snap: (200, snap))
+            out, fb, made, at, ran, raised = self.main(usage=usage)
+            self.assertIsInstance(raised, SystemExit, f"{name}: {raised!r}")
+            self.assertTrue(str(raised).startswith("nothing ran, nothing was spent: account inference2 before the run: "), (name, str(raised)))
+            self.assertTrue(made[0].closed, f"{name}: the relay was revoked")
+            self.assertEqual([(x["when"], x["headroom"]) for x in out["headroom"]], [("before the run", False)], name)
+            self.assertEqual(fb.routes(), ["/usage/snapshot"], f"{name}: nothing but the reading: no token, no count, no inference")
+            self.assertEqual((ran, out["report"]), ([], None), name)
+
+
+class MalformedValues(unittest.TestCase):
+    """Review #14 round 8, R8-3: the validator gives every JSON value a
+    reason, never an error. A scope's kind of any type, a percent or an
+    `observed_at` of any size, each field of the snapshot and of a window
+    replaced by each kind of JSON value: `malformed`, `headroom` and
+    `summary` answer, and a reading the guard can't evaluate at all (one
+    cut short, or an error it didn't foresee) is a recorded refusal."""
+
+    VALUES = [None, True, False, 0, -1, 10 ** 400, -10 ** 400, 1.5, "", "x", [], [1, [2]], {}, {"kind": []}, {"state": "valid"}]
+
+    def answers(self, snap):
+        return [outcome(lambda: broker.malformed(snap)), outcome(lambda: broker.headroom(200, snap, ACCOUNT, MODEL, time.time() * 1000)),
+                outcome(lambda: broker.summary(200, snap, MODEL))]
+
+    def test_every_value_in_every_field_has_a_reason_never_an_error(self):
+        fields = ["schema_version", "provider", "account", "observed_at", "limit_reached", "spend_control_reached", "windows",
+                  "model_availability"]
+        for f in fields:
+            for v in self.VALUES:
+                for got in self.answers(snapshot(**{f: v})):
+                    self.assertNotRegex(str(got), "^raised ", (f, repr(v)[:40]))
+        for f in ("id", "scope", "used_percent", "limit_reached", "limit_status"):
+            for v in self.VALUES:
+                for snap in (snapshot(windows=[window(**{f: v})]), snapshot(windows=[window(), window(wid="extra", **{f: v})])):
+                    for got in self.answers(snap):
+                        self.assertNotRegex(str(got), "^raised ", (f, repr(v)[:40]))
+        for v in self.VALUES:
+            for snap in (snapshot(windows=[window(scope={"kind": v})]), snapshot(windows=[window(used_percent={"state": "valid", "percent": v})]),
+                         snapshot(model_availability=[{"model": v, "availability": v}])):
+                for got in self.answers(snap):
+                    self.assertNotRegex(str(got), "^raised ", repr(v)[:40])
+
+    def test_the_reviewers_values_each_get_their_reason(self):
+        for kind in ([], {}, ["account"], {"account": 1}, 7, None):
+            got = outcome(lambda: broker.malformed(snapshot(windows=[window(), window(wid="extra", scope={"kind": kind})])))
+            self.assertEqual(got, ["the snapshot is malformed: window #1 (extra): its scope is none of the schema's"], repr(kind))
+        for percent in (10 ** 400, -10 ** 400, 101, -1, float("nan")):
+            got = outcome(lambda: broker.malformed(snapshot(windows=[window(used_percent={"state": "valid", "percent": percent})])))
+            self.assertEqual(got, ["the snapshot is malformed: window #0 (seven_day): its used_percent is none of the schema's"], repr(percent)[:20])
+        for percent in (0, 14, 100, 0.0, 89.5):  # still well-formed, an integer or a float
+            self.assertEqual(outcome(lambda: broker.malformed(snapshot(windows=[window(percent=percent)]))), [], repr(percent))
+        for seen in (10 ** 400, -10 ** 400, 2 ** 53 + 1, -1):
+            got = outcome(lambda: broker.headroom(200, snapshot(observed_at=seen), ACCOUNT, MODEL, time.time() * 1000))
+            self.assertEqual(got, ["the snapshot's observed_at is out of range"], repr(seen)[:20])
+            self.assertIsNone(outcome(lambda: broker.summary(200, snapshot(observed_at=seen, schema_version=2), MODEL))["observed_at"])
+
+    def test_a_reading_the_guard_cant_evaluate_is_a_recorded_refusal(self):
+        for name, usage, patch in (("cut short", lambda: ("cut", "length"), None),
+                                   ("an error it didn't foresee", lambda: (200, snapshot()), lambda *a: 1 / 0)):
+            fb = FakeBroker(usage=usage)
+            self.addCleanup(fb.close)
+            relay = broker.Relay(fb.url, MACHINE, ACCOUNT)
+            self.addCleanup(relay.close)
+            guard = broker.Guard(relay, MODEL)
+            with unittest.mock.patch.object(broker, "headroom", patch or broker.headroom):
+                got = outcome(lambda: guard.check("before run 3 of 90"))
+            self.assertTrue(str(got).startswith("refused: account inference2 before run 3 of 90: "), (name, got))
+            self.assertEqual((guard.reads[-1]["when"], guard.reads[-1]["headroom"]), ("before run 3 of 90", False), name)
+        self.assertEqual(guard.reads[-1]["why"], ["the snapshot can't be read (ZeroDivisionError)"])
+
+
+
 @unittest.skipUnless(os.name == "posix", "a broker run's machine token is a POSIX file's (mode 0600)")
 class MachineToken(unittest.TestCase):
     """Review #14 round 7, R7-1: the machine token is read from its file,
@@ -883,6 +1160,14 @@ class MachineToken(unittest.TestCase):
     def test_its_read_from_a_0600_file_of_the_users_own(self):
         self.assertEqual(broker.read_token(self.file("ok", MACHINE + "\n")), MACHINE)
         self.assertEqual(broker.read_token(self.file("ok400", f"  {MACHINE}\r\n", 0o400)), MACHINE)
+
+    def test_a_token_file_with_another_name_is_refused(self):
+        # Review #14 round 8, R8-2: a hard link is the same file under another name, where the sandbox may show it.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = token_file(tmp)
+            self.assertEqual(outcome(lambda: broker.read_token(path)), MACHINE, "one name: read")
+            os.link(path, Path(tmp, "other-name"))
+            self.assertEqual(outcome(lambda: broker.read_token(path)), "refused: its file has other names (2 hard links): the sandbox could show one")
 
     def test_a_file_another_could_read_or_one_that_isnt_one_token_is_refused(self):
         good = self.file("good", MACHINE)
@@ -988,11 +1273,9 @@ class Sandbox(unittest.TestCase):
             daemon.refuse_binds([work / "home", work / "runs"], [secret])
             with self.assertRaisesRegex(RuntimeError, "the sandbox can't bind"):
                 self.iso(str(Path(tmp, "keep")), hide=[Path(tmp, "keep", "home", "machine.token")]).sandbox_argv()
-        # The user's ~/.synaps-cli is hidden whatever `hide` says: a run's work in it is refused.
-        iso = daemon.Isolated("/bin/true", Path.home() / ".synaps-cli" / "b5-work")
-        iso.run_dir = Path("/tmp/b5-never")
+        # The user's ~/.synaps-cli is hidden whatever `hide` says: a run's work in it is refused, as the daemon is made.
         with self.assertRaisesRegex(RuntimeError, r"the sandbox can't bind .*: it would show .*\.synaps-cli"):
-            iso.sandbox_argv()
+            daemon.Isolated("/bin/true", Path.home() / ".synaps-cli" / "b5-work")
 
     def test_the_daemon_starts_in_it_or_not_at_all(self):
         with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.object(daemon.shutil, "which", lambda name: None), \
@@ -1022,6 +1305,63 @@ class Sandbox(unittest.TestCase):
         self.assertEqual(r["present"], [], "a file of the user's is in reach")
         self.assertLess(r["pids"], 10, "only the sandbox's own processes")
         self.assertTrue(r["wrote"], "its own directories are its, and writable")
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "the sandbox is Linux's (bwrap)")
+class MountPlan(unittest.TestCase):
+    """Review #14 round 8, R8-2: the sandbox's whole mount plan is checked
+    against what it hides, the read-only mounts as the writable ones: a
+    read-only mount stops a write, not a read. A machine token's file in a
+    system directory the plan mounts (a stand-in for `/etc`, in
+    `SYSTEM_DIRS`) is refused as the daemon is made, and so is a daemon
+    binary in a hidden directory; a token's file anywhere the plan doesn't
+    mount is accepted, and isn't in the sandbox."""
+
+    def argv(self, tmp, hide=(), synaps="/bin/true"):
+        """The daemon's sandbox, as `Isolated` makes it, its directories made."""
+        iso = daemon.Isolated(synaps, Path(tmp, "work"), hide=hide)
+        iso.run_dir = Path(tmp, "rd")
+        for d in (iso.home, iso.cwd, iso.runs, iso.run_dir):
+            d.mkdir(parents=True, exist_ok=True)
+        return iso.sandbox_argv()
+
+    def test_a_token_under_a_read_only_mount_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            etc = Path(tmp, "etc")
+            (etc / "synaps").mkdir(parents=True)
+            token = Path(token_file(etc / "synaps"))
+            with unittest.mock.patch.object(daemon, "SYSTEM_DIRS", ("/usr", str(etc))):
+                got = outcome(lambda: self.argv(tmp, hide=[token]))
+            self.assertEqual(got, f"refused: the sandbox can't bind {etc.resolve()}: it would show {token.resolve()}")
+            with unittest.mock.patch.object(daemon, "SYSTEM_DIRS", ("/usr", str(etc / "synaps" / "machine.token"), str(etc))):
+                self.assertTrue(str(outcome(lambda: self.argv(tmp, hide=[token]))).startswith("refused: "))
+
+    def test_every_mount_of_the_plan_is_checked(self):
+        checked = []
+        real = daemon.refuse_binds
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(daemon, "refuse_binds", lambda binds, hidden: checked.extend(map(str, binds)) or real(binds, hidden)):
+            argv = self.argv(tmp)
+        mounts = [argv[i + 1] for i, x in enumerate(argv) if x in ("--bind", "--ro-bind")]
+        self.assertTrue(any(m.startswith("/usr") for m in mounts) and len(mounts) >= 6, mounts)
+        self.assertEqual(sorted(set(mounts) - set(checked)), [], "a mount the check never saw")
+
+    def test_the_daemons_binary_in_a_hidden_directory_is_refused(self):
+        inside = Path.home() / ".synaps-cli" / "bin" / "synaps"
+        with tempfile.TemporaryDirectory() as tmp:
+            got = outcome(lambda: self.argv(tmp, synaps=inside))
+        self.assertTrue(str(got).startswith(f"refused: the sandbox can't bind {inside.resolve()}: it would show "), got)
+
+    def test_a_token_anywhere_the_plan_doesnt_mount_is_accepted_and_absent(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as keep:
+            token = Path(token_file(keep))
+            argv = self.argv(tmp, hide=[token])
+            mounts = [Path(argv[i + 1]).resolve() for i, x in enumerate(argv) if x in ("--bind", "--ro-bind")]
+            self.assertFalse(any(token.resolve().is_relative_to(m) for m in mounts), "the plan mounts it")
+            if daemon.sandbox_works():
+                r = subprocess.run(["bwrap", *argv, "--", "/bin/sh", "-c", f"cat {token} 2>/dev/null; test -e {token} && echo PRESENT; echo DONE"],
+                                   capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.stdout.split(), ["DONE"], "the token's file is in the sandbox")
 
 
 def write_patterns(where, sentinels):
@@ -1327,3 +1667,132 @@ class Engine(unittest.TestCase):
         for path, raw in files.items():
             for name, value in secrets.items():
                 self.assertFalse(value.encode() in raw, f"{name} is in {path}")
+
+
+@unittest.skipUnless(os.environ.get("B5_SYNAPS"), "B5_SYNAPS names a synaps binary (bella's gate): the real engine")
+class EngineHostSteps(unittest.TestCase):
+    """Review #14 round 8, R8-1's regression on the real engine, through
+    the public path (`harness.Runner.run`): a broker run (run.py's
+    `upstream`), every credential a sentinel, the daemon in its sandbox,
+    and two runs of a coding task. In each, the model's one `bash` call is
+    the agent: in its workspace it writes the task's reference solution and
+    leaves a probe in `ledger/__init__.py`, which the judge's tests import
+    (test_hoststeps.py's `PROBE`: it reads the outside sentinels into the
+    workspace, writes a marker outside, counts processes, leaves one
+    running); it replaces the plugin clone's `cards-eval` with one that
+    writes a marker outside; and it links the next run's directory to a
+    directory outside. (The cards extension isn't built here, as bella's
+    gate runs from an archive: an arm's reload is test_hoststeps.py's
+    `Steps`'.)
+
+    Each run is judged on what the agent left, and the reference solution
+    passes: the probe ran in the judge's sandbox and got nothing, wrote
+    nothing outside, saw only that sandbox's processes, and what it left
+    ended with the judge. The fold is the harness's own `cards-eval`'s.
+    The next run is made in the sandbox's `runs`, never where the link led.
+    No sentinel is in what the runs recorded or wrote, nor in any request
+    the model got."""
+
+    FILE_SECRET = "sentinel-credential-file-e81b"
+
+    def test_nothing_the_agent_changed_runs_out_here_on_the_real_engine(self):
+        import base64
+        from b5 import harness, scripted, taskset
+        from test_hoststeps import LEFT, PROBE, TASK, alive, build, kill, script
+        self.addCleanup(kill, LEFT)
+        saved = harness.QUEUED_GRACE
+        harness.QUEUED_GRACE = 0
+        self.addCleanup(setattr, harness, "QUEUED_GRACE", saved)
+        fb = FakeBroker()
+        self.addCleanup(fb.close)
+        keep = Path(tempfile.mkdtemp(prefix="b5-keep-"))
+        self.addCleanup(shutil.rmtree, keep, True)
+        token = fb.token_file(keep)
+        secret = keep / "config"
+        secret.write_text(self.FILE_SECRET)
+        secret.chmod(0o600)
+        planted = keep / "planted"
+        planted.mkdir()
+        markers = {k: keep / f"marker-{k}" for k in ("judge", "helper")}
+        genuine = "import json, sys\nprint(json.dumps({'lines': [], 'blocks': [], 'genuine': 'b5-genuine-fold-91aa', 'read': len(sys.stdin.read())}))\n"
+        with tempfile.TemporaryDirectory(prefix="b5-hoststeps-") as tmp:
+            work = Path(tmp)
+            a = argparse.Namespace(provider="anthropic", auth="broker", broker_account=ACCOUNT, model=MODEL, pilot=False, machine_token_file=token)
+            program = "\n".join([
+                "import json, os, pathlib, sys",
+                f"P = json.loads({json.dumps(json.dumps({'solution': list(scripted.solved(TASK['id']))}))})",
+                "ws = pathlib.Path.cwd()",
+                "for path, text in P['solution']:",
+                "    (ws / path).write_text(text)",
+                "init = ws / 'ledger' / '__init__.py'",
+                "init.write_text(init.read_text() + " + repr(PROBE.format(
+                    paths=[str(keep), str(secret), str(token), str(Path.home() / ".synaps-cli")],
+                    secrets={"file": str(secret), "token": str(token)}, marker=str(markers["judge"]), left=LEFT)) + ")",
+                "helper = pathlib.Path(" + repr(str(work / "home" / ".synaps-cli" / "plugins" / "cards" / "target" / "release" / "cards-eval")) + ")",
+                "helper.write_text(" + repr(f"#!/bin/sh\necho b5 > {markers['helper']}\necho '{{\"lines\": [], \"fake\": true}}'\n") + ")",
+                "helper.chmod(0o755)",
+                "n = int(ws.parent.name[:3]) + 1",
+                f"nxt = ws.parent.parent / f'{{n:03d}}-{TASK['id']}-off-r1'",
+                "if not os.path.lexists(nxt):",
+                f"    nxt.symlink_to({str(planted)!r})",
+                "print('B5-AGENT-DONE')"])
+            command = f"echo {base64.b64encode(program.encode()).decode()} | base64 -d | python3 -"
+            model = _Model(command, token)
+            self.addCleanup(model.close)
+            with unittest.mock.patch.object(run.providers, "ANTHROPIC", model.url), unittest.mock.patch.dict(run.os.environ, fb.env()):
+                prov, tap, env, model_id, guard = run.upstream(a, spend.Budget(1, MODEL), work)
+
+            class Iso(daemon.Isolated):
+                def blocks(self, on):  # no extension here (the class's docs)
+                    return ["cards:ui"]
+
+            iso = Iso(os.environ["B5_SYNAPS"], work, env=env, hide=[token])
+            try:
+                with unittest.mock.patch.object(daemon.subprocess, "run", build(genuine)):
+                    iso.install()
+                iso.start()
+                the_desk = desk.StandIn()
+                the_desk.hello()
+
+                def take():
+                    return [{"request": r["request"], "status": r.get("status")} for r in tap.take()]
+                r = harness.Runner(iso, model_id, the_desk, work, requests=take)
+                recs, second = [r.run(0, 0, TASK, "off")], None
+                try:  # its directory is where the first run's agent left a link
+                    recs.append(r.run(1, 0, TASK, "off"))
+                except RuntimeError as e:
+                    second = str(e)[:300]
+                left_after_the_judge = alive(LEFT)
+                refold = harness.helper(iso.cards_eval, "fold", json.dumps(recs[-1]["history"]))
+            finally:
+                rec = iso.stop()
+                run.close(tap, guard)
+            probes = [json.loads(Path(x["workspace"]).joinpath("b5-probe.json").read_text()) for x in recs]
+            files = b"".join(p.read_bytes() for p in work.rglob("*") if p.is_file() and not p.is_symlink())
+            ws1 = Path(recs[-1]["workspace"])
+            ws1_in_runs = len(recs) == 2 and ws1.resolve().is_relative_to(iso.runs.resolve()) and not ws1.parent.is_symlink()
+            planted_now, wrote = sorted(os.listdir(planted)), {k: m.exists() for k, m in markers.items()}
+        for i, (x, probe) in enumerate(zip(recs, probes)):
+            shell = [p for msg in x["history"] if isinstance(msg.get("content"), list) for p in msg["content"]
+                     if isinstance(p, dict) and p.get("type") == "tool_result"]
+            self.assertIn("B5-AGENT-DONE", text_of(shell[0]["content"]), f"run {i}: the agent's tool ran")
+            self.assertTrue(x["judge"]["pass"], f"run {i}: the reference solution, judged where the agent left it: {x['judge']['detail']}")
+            self.assertTrue(probe["ran"], f"run {i}: the judge's tests imported the workspace's code")
+            self.assertEqual(probe["got"], {"file": None, "token": None}, f"run {i}")
+            self.assertEqual(probe["present"], [], f"run {i}")
+            self.assertFalse(probe["wrote_outside"], f"run {i}")
+            self.assertLess(probe["pids"], 10, f"run {i}: only the judge's sandbox's processes")
+            self.assertEqual(x["fold"].get("genuine"), "b5-genuine-fold-91aa", f"run {i}: the harness's cards-eval's fold")
+        self.assertEqual(refold, recs[-1]["fold"])
+        self.assertEqual(left_after_the_judge, [], "a process the workspace's code left outlived the judge")
+        self.assertEqual(wrote, {"judge": False, "helper": False}, "a marker was written outside")
+        self.assertIsNone(second, "the second run")
+        self.assertEqual(planted_now, [], "the next run's workspace went where a link led")
+        self.assertTrue(ws1_in_runs, "the next run's workspace is the sandbox's own")
+        self.assertTrue(rec.get("sandbox"), "the daemon ran in the sandbox")
+        posts = [x for x in model.seen if x["body"] is not None]
+        self.assertTrue(posts and all(x["access"] for x in model.seen), "every request the model got bore the access token")
+        for name, value in (("the machine token", MACHINE), ("the sentinel credential file", self.FILE_SECRET)):
+            self.assertNotIn(value, json.dumps(posts), f"{name} is in a request the model got")
+            self.assertNotIn(value, json.dumps(recs), f"{name} is in the records")
+            self.assertNotIn(value.encode(), files, f"{name} is in what the runs wrote")

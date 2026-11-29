@@ -6,15 +6,18 @@
   its own, so nothing of the user's is read or written and no running
   daemon is touched;
 - the harness talks only to the socket it saw appear in its own runtime
-  directory while the daemon it started is alive, and over it sends nothing
-  past `hello` unless the daemon's `welcome` names that daemon's pid;
+  directory while the daemon it started is alive, sends nothing on it
+  unless its listener is that daemon (`peer_pid`, the kernel's word), and
+  nothing past `hello` unless the daemon's `welcome` names that daemon's
+  pid;
 - every daemon client command carries that runtime directory and
   `SYNAPS_DAEMON_AUTOSPAWN=0`, so none can find or start another daemon;
 - its sessions are owned: they end when the harness's connection does.
 
 The plugin is installed as a user installs it: this checkout cloned into
 `<home>/plugins/cards` at its HEAD, then `scripts/setup.sh`. The harness's
-helper, `cards-eval`, is built in the same clone. Blocks go on and off as
+helper, `cards-eval`, is built in the same clone and copied out of it
+before the daemon starts ("The harness's own steps"). Blocks go on and off as
 §1.1 says: `extension.cards.blocks` in the home's config, then
 `synaps daemon reload-extension cards`.
 
@@ -62,9 +65,15 @@ tools, which run in its process. In it:
   harness talks to is the one inside. Nothing else of the user's exists in
   it: not the home's dotfiles, not `~/.synaps-cli` (the user's config,
   provider logins and broker files), not the machine token's file, and a
-  `/tmp` of its own. A bind that would show one is refused
-  (`refuse_binds`): one that is, holds or lies in `~/.synaps-cli` or a
-  file `hide` names, or holds the home;
+  `/tmp` of its own. A mount that would show one is refused, the
+  read-only ones as the writable (`mount_plan`; review #14 round 8, R8-2):
+  one whose source is, holds or lies in `~/.synaps-cli` or a file `hide`
+  names, or holds the home. So a machine token's file may be anywhere
+  but in `/usr`, `/etc` (and `/bin`, `/lib` and the like where the host
+  has directories there, not links), the run's own directories or the
+  daemon's binary; anywhere else, the home included, it isn't in the
+  sandbox. The plan is checked when the daemon is made, before anything
+  is installed, and again when it starts;
 - `--die-with-parent`, and the namespace's end: once the daemon exits,
   bwrap does, and every process left in the sandbox is killed, so nothing
   the agent started outlives the daemon (nor the harness).
@@ -74,12 +83,39 @@ The daemon names itself by its namespace's pid, so the harness checks the
 `welcome` against that (`inner_pid`). With no bwrap, or none that can make
 a sandbox, the daemon isn't started.
 
+**The harness's own steps** (review #14 round 8, R8-1). Everything in the
+sandbox's writable directories is the agent's to change, a file into a
+link to anywhere, an executable into another, the workspace's modules
+into code that runs as they're imported. So nothing the harness does
+there runs out here once the daemon has started; each step runs in a
+sandbox of its own (`contain`), whose view is the daemon's: the run's
+workspace (made from a copy the harness seeds in a directory of its own,
+harness.py's `workspace`), the judge's tests (taskset.py's `judge`, the
+check put in place and the workspace's tests run in it), the home's
+config for each arm (`write_config`, replacing whatever is there) and
+the daemon's client commands (`cli`: the reload and the stop). Its
+writable directories are the daemon's own, never a path in one (a link
+could lead anywhere); a link inside resolves in the sandbox, where
+nothing of the user's is; it has a PID namespace of its own, so
+whatever its step starts ends with it, and no network. The harness's
+`cards-eval` is a copy made before the daemon starts, in `trusted`,
+which is in no sandbox, so the agent can't replace what the harness
+runs (the clone's own is the sandbox's). The harness reads, out here,
+only what the daemon sends on the socket (whose listener is checked)
+and what a contained step prints. A work directory a sandbox has had is
+never used again: its plugin would be built, and its hooks run, out
+here. Before the daemon starts nothing of the agent's has run, so the
+install's clone, build and reads (run.py's `_block_tools`) are of the
+checkout's own bytes.
+
 **What a tool can still reach** (the accepted residual): the daemon's own,
 as in any Synaps session. Its environment holds the provider's address and
 the run's credential (the relay's token on the broker, which fetches an
 access token of the pinned account while the relay lives; a key
-otherwise), and the run's home holds the session's journals. Nothing
-long-lived of the user's is in the sandbox.
+otherwise: on a key, then, a tool can read the key itself, which is as
+long-lived as the operator made it), and the run's home holds the
+session's journals. On the broker, nothing long-lived of the user's is in
+the sandbox.
 """
 
 import hashlib
@@ -88,7 +124,9 @@ import os
 import queue
 import shutil
 import socket
+import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -144,9 +182,9 @@ def binary(path):
     return {**binary_digest(path), "version": v.stdout.strip()}
 
 def refuse_binds(binds, hidden):
-    """Refuse a bind that would show the sandbox what it hides (module
-    docs, "The sandbox"): one that is, holds or lies in a path of `hidden`,
-    or holds the user's home."""
+    """Refuse a mount that would show the sandbox what it hides (module
+    docs, "The sandbox"): one whose source, as the host resolves it, is,
+    holds or lies in a path of `hidden`, or holds the user's home."""
     home = Path.home().resolve()
     for b in map(lambda x: Path(x).resolve(), binds):
         if home.is_relative_to(b):
@@ -156,38 +194,72 @@ def refuse_binds(binds, hidden):
                 raise RuntimeError(f"the sandbox can't bind {b}: it would show {h}")
 
 
-def sandbox_argv(synaps, binds, cwd, hidden):
-    """bwrap's arguments for the daemon `synaps`, writable `binds`, in
-    `cwd` (module docs, "The sandbox"). The command goes after them, past
-    a `--`."""
-    refuse_binds(binds, hidden)
-    argv = ["--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
-    for d in SYSTEM_DIRS:
-        if os.path.isdir(d):
-            argv += ["--ro-bind", d, d]
+def mount_plan(binds, hidden, ro=()):
+    """Every mount of a sandbox (module docs, "The sandbox"), in order, as
+    `(flag, source[, target])`: the system's directories and links,
+    read-only; `ro`, read-only; `binds`, writable; each at its own path.
+    The whole plan is checked (`refuse_binds`), the read-only mounts as the
+    writable ones: read-only stops a write, not a read (review #14 round 8,
+    R8-2). A link is made, not mounted: it shows what the plan's mounts
+    show, and nothing else."""
+    plan = [("--ro-bind", d) for d in SYSTEM_DIRS if os.path.isdir(d)]
     for d in SYSTEM_LINKS:
         if os.path.islink(d):
-            argv += ["--symlink", os.readlink(d), d]
+            plan.append(("--symlink", os.readlink(d), d))
         elif os.path.isdir(d):
-            argv += ["--ro-bind", d, d]
-    argv += ["--ro-bind", str(synaps), str(synaps)]
-    for b in binds:
-        argv += ["--bind", str(b), str(b)]
+            plan.append(("--ro-bind", d))
+    plan += [("--ro-bind", str(r)) for r in ro] + [("--bind", str(b)) for b in binds]
+    refuse_binds([m[1] for m in plan if m[0] != "--symlink"], hidden)
+    return plan
+
+
+def sandbox_argv(binds, cwd, hidden, ro=(), net=True):
+    """bwrap's arguments for a sandbox of `mount_plan(binds, hidden, ro)`,
+    in `cwd` (module docs, "The sandbox"); without `net`, a network
+    namespace of its own, only loopback (the harness's own steps). The
+    command goes after them, past a `--`."""
+    argv = ["--unshare-pid", "--unshare-ipc", *([] if net else ["--unshare-net"]), "--die-with-parent", "--new-session",
+            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+    for m in mount_plan(binds, hidden, ro):
+        argv += [m[0], *m[1:]] if m[0] == "--symlink" else [m[0], m[1], m[1]]
     return argv + ["--chdir", str(cwd)]
 
 
+def python_mounts():
+    """What a sandbox needs, read-only, to run this Python
+    (`sys.executable`): nothing when it is the system's; else its
+    installation and its environment's."""
+    roots = [d for d in (*SYSTEM_DIRS, *SYSTEM_LINKS) if os.path.isdir(d)]
+    if any(Path(sys.executable).absolute().is_relative_to(r) for r in roots):
+        return []
+    return sorted({str(Path(p).resolve()) for p in (sys.base_prefix, sys.prefix)})
+
+
 def sandbox_works():
-    """Whether bwrap is here and can make the daemon's sandbox."""
+    """Whether bwrap is here and can make the daemon's sandbox and the
+    harness's own (a network namespace of its own)."""
     tool = shutil.which("bwrap")
     if tool is None:
         return False
     sh = os.path.realpath(shutil.which("sh") or "/bin/sh")  # a binary's real path: inside, /bin may be a link
     with tempfile.TemporaryDirectory(prefix="b5-sb-") as tmp:
-        argv = sandbox_argv(sh, [tmp], tmp, [])
         try:
-            return subprocess.run([tool, *argv, "--", sh, "-c", "true"], capture_output=True, timeout=30).returncode == 0
+            return all(subprocess.run([tool, *sandbox_argv([tmp], tmp, [], ro=[sh], net=net), "--", sh, "-c", "true"], capture_output=True,
+                                      timeout=30).returncode == 0 for net in (True, False))
         except (OSError, subprocess.TimeoutExpired):
             return False
+
+
+def peer_pid(sock):
+    """The pid of the process at the other end of a connected Unix socket,
+    as this process's namespace sees it (`SO_PEERCRED`: the listener's,
+    taken by the kernel when it listened)."""
+    return struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[0]
+
+
+# The harness's own steps in a sandbox (`Isolated.contain`) are this Python's, isolated (`-I`: no environment variable,
+# user site or working directory on its path), so nothing the agent left in a workspace is imported by them.
+WRITE = "import os, sys\np = sys.argv[1]\nwith open(p + '.b5-new', 'w') as f:\n    f.write(sys.stdin.read())\nos.replace(p + '.b5-new', p)\n"
 
 
 def inner_pid(outer, exe):
@@ -217,7 +289,10 @@ def inner_pid(outer, exe):
 class Isolated:
     """The daemon (module docs). `env` adds the provider's variables;
     `hide`, more paths the sandbox must not show (a broker run's machine
-    token's file), beside the user's ~/.synaps-cli."""
+    token's file), beside the user's ~/.synaps-cli. The sandbox's mounts
+    are checked as it is made, before anything is installed (`mount_plan`;
+    review #14 round 8, R8-2), and again with the runtime directory when
+    the daemon starts."""
 
     def __init__(self, synaps, work, env=None, hide=()):
         self.synaps = str(Path(synaps).resolve())
@@ -226,14 +301,22 @@ class Isolated:
         self.base = self.home / ".synaps-cli"
         self.cwd = self.work / "cwd"
         self.runs = self.work / "runs"  # every run's workspace (harness.py), under it
+        self.trusted = self.work / "trusted"  # the harness's own copy of `cards-eval`: in no sandbox (module docs)
         self.extra = dict(env or {})
         self.hide = (Path.home() / ".synaps-cli", *map(Path, hide))
-        self.daemon, self.sock, self.sessions, self.pid, self.host_pid = None, None, [], None, None
+        self.daemon, self.sock, self.sessions, self.pid, self.host_pid, self.run_dir = None, None, [], None, None, None
         self.record = {"synaps": self.synaps}
+        mount_plan([self.home, self.cwd, self.runs], self.hide, ro=[self.synaps])
 
     def install(self, extension=True):
         """The home, its runtime directory and its config; with `extension`
-        (every run's), the plugin and `cards-eval` too."""
+        (every run's), the plugin and `cards-eval` too. Only in a work
+        directory no sandbox has had (module docs, "The harness's own
+        steps")."""
+        used = [d.name for d in (self.home, self.cwd, self.runs, self.trusted) if os.path.lexists(d)]
+        if used:
+            raise RuntimeError(f"{self.work} has a sandbox's directories already ({', '.join(used)}): what ran in one is never "
+                               "trusted again, its plugin built or its files read (review #14 round 8, R8-1); give the run a new --work")
         for d in (self.base, self.cwd, self.runs):
             d.mkdir(parents=True, exist_ok=True)
         self.run_dir = Path(tempfile.mkdtemp(prefix="b5-", dir="/tmp"))  # the socket path must stay short
@@ -265,7 +348,13 @@ class Isolated:
                                capture_output=True, text=True)
         if build.returncode != 0:
             raise RuntimeError(f"building cards-eval failed: {build.stderr[-1500:]}")
-        self.cards_eval = str(plugin / "target" / "release" / "cards-eval")
+        # The clone is the sandbox's, so the harness runs a copy of its own, made before the daemon starts (module docs).
+        self.trusted.mkdir(mode=0o700)
+        helper = self.trusted / "cards-eval"
+        shutil.copyfile(plugin / "target" / "release" / "cards-eval", helper)
+        helper.chmod(0o500)
+        self.cards_eval = str(helper)
+        self.record["cards_eval"] = binary_digest(helper)
 
     def own_env(self):
         """The daemon's own variables (module docs), without the provider's."""
@@ -287,10 +376,47 @@ class Isolated:
         own = self.own_env()
         return [[k, own[k]] for k in TOOL_ENV if k in own]
 
+    def binds(self):
+        """The sandbox's writable directories: the run's home, cwd, workspaces and runtime directory."""
+        return [self.home, self.cwd, self.runs, self.run_dir]
+
     def sandbox_argv(self):
         """The daemon's sandbox (module docs): its own home, cwd, workspaces
         and runtime directory, writable; nothing of `hide`."""
-        return sandbox_argv(self.synaps, [self.home, self.cwd, self.runs, self.run_dir], self.cwd, self.hide)
+        return sandbox_argv(self.binds(), self.cwd, self.hide, ro=[self.synaps])
+
+    def contain(self, argv, cwd, writable, readable=(), env=None, input=None, timeout=120, net=False):
+        """`argv` run in a sandbox of its own (module docs, "The harness's
+        own steps"): the daemon's mounts, checked as its are, but writable
+        only `writable`, each one of the daemon's own directories (never a
+        path in one: a link the agent made there could lead anywhere), with
+        `readable` read-only, a PID namespace of its own (everything in it
+        ends with `argv`) and, without `net`, no network. Its
+        subprocess.CompletedProcess, text; a timeout raises."""
+        own = [Path(b) for b in self.binds() if b is not None]
+        if not writable or any(Path(w) not in own for w in writable):
+            raise ValueError(f"a contained step writes only the sandbox's own directories, not {[str(w) for w in writable]}")
+        tool = shutil.which("bwrap")
+        if tool is None:
+            raise RuntimeError("the harness's steps on the sandbox's files run in a sandbox (daemon.py's \"The harness's own steps\"), "
+                               "and there's no bwrap here")
+        sb = sandbox_argv(list(writable), cwd, self.hide, ro=[*readable, *python_mounts()], net=net)
+        return subprocess.run([tool, *sb, "--", *map(str, argv)], cwd="/", env={"PATH": "/usr/bin:/bin"} if env is None else env,
+                              input=input, capture_output=True, text=True, timeout=timeout)
+
+    def cli(self, *args, timeout=120):
+        """`synaps <args>`, a client of the daemon, contained (`contain`):
+        the daemon's own variables, its home, cwd and runtime directory."""
+        return self.contain([self.synaps, *args], self.cwd, [self.home, self.cwd, self.run_dir], readable=[self.synaps], env=self.own_env(),
+                            timeout=timeout)
+
+    def write_config(self, text):
+        """The home's config, as `text`, written from inside a sandbox
+        (`contain`): the file there may be anything the agent left, a link
+        too, and is replaced, never followed out."""
+        r = self.contain([sys.executable, "-I", "-c", WRITE, str(self.config)], self.home, [self.home], input=text, timeout=60)
+        if r.returncode != 0:
+            raise RuntimeError(f"the sandbox's config can't be written: {r.stderr[-400:]}")
 
     def start(self):
         """The daemon, in its sandbox (module docs), or not at all."""
@@ -324,9 +450,8 @@ class Isolated:
     def blocks(self, on):
         """Turn blocks on or off (§1.1): the config, then the reload. The
         extension's tools as the reload reports them."""
-        self.config.write_text(self.config_base + ("\nextension.cards.blocks = true\n" if on else ""))
-        r = subprocess.run([self.synaps, "daemon", "reload-extension", "cards", "--json"], env=self.env(), cwd=self.cwd,
-                           capture_output=True, text=True, timeout=120)
+        self.write_config(self.config_base + ("\nextension.cards.blocks = true\n" if on else ""))
+        r = self.cli("daemon", "reload-extension", "cards", "--json")
         try:
             out = json.loads(r.stdout)
         except json.JSONDecodeError:
@@ -340,7 +465,7 @@ class Isolated:
     def session(self, cwd, model, name):
         if self.daemon.poll() is not None:
             raise RuntimeError("the daemon started here has exited")
-        s = Session(self.sock, cwd, name, self.version, self.pid, model, self.tool_env())
+        s = Session(self.sock, cwd, name, self.version, self.pid, model, self.tool_env(), host_pid=self.host_pid)
         self.sessions.append(s)
         return s
 
@@ -349,7 +474,7 @@ class Isolated:
             s.close()
         stop = None
         if self.daemon and self.daemon.poll() is None:
-            stop = subprocess.run([self.synaps, "daemon", "stop"], env=self.env(), cwd=self.cwd, capture_output=True, text=True, timeout=60).returncode
+            stop = self.cli("daemon", "stop", timeout=60).returncode
         if self.daemon:
             try:
                 self.daemon.wait(timeout=20)
@@ -357,10 +482,10 @@ class Isolated:
                 self.daemon.terminate()
                 self.daemon.wait(timeout=10)
             self.dlog.close()
-        self.config.write_text(self.config_was)
-        shutil.rmtree(self.run_dir, ignore_errors=True)
+        if self.run_dir is not None:  # nothing is left in the sandbox to race: rmtree never follows a link
+            shutil.rmtree(self.run_dir, ignore_errors=True)
         self.record.update({"daemon_stop": stop, "daemon_exit": self.daemon.returncode if self.daemon else None,
-                            "runtime_dir_left": self.run_dir.exists()})
+                            "runtime_dir_left": self.run_dir is not None and self.run_dir.exists()})
         return self.record
 
 
@@ -374,12 +499,19 @@ class Session:
 
     on_usage = None
 
-    def __init__(self, sock, cwd, name, version, pid, model, env):
+    def __init__(self, sock, cwd, name, version, pid, model, env, host_pid=None):
         if not env:
             raise ValueError("a session's tools take an environment (Isolated.tool_env), never null: "
                              "with none they inherit the daemon's, its provider's credential too")
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.connect(str(sock))
+        # The socket's path is in the sandbox's runtime directory: the agent could have put its own listener there, or a
+        # link to another's. Nothing is sent unless the listener is the daemon started here (module docs).
+        peer = peer_pid(self.sock) if host_pid is not None else None
+        if peer != host_pid:
+            self.sock.close()
+            raise RuntimeError(f"the socket at {sock} isn't the daemon's started here: its listener is pid {peer}, the daemon {host_pid}; "
+                               "nothing was sent")
         self.q = lines_of(self.sock.makefile("r", encoding="utf-8"))
         self.frames, self.events, self.prompts, self.qid, self.t0 = [], [], [], 0, time.monotonic()
         self.send({"type": "hello", "protocol_version": PROTOCOL, "cwd": str(cwd), "client_version": version, "env": env,

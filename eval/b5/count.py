@@ -70,6 +70,24 @@ class Uncounted(RuntimeError):
     round 7, R7-5): its message names why, nonsecret."""
 
 
+# What a provider's count can fail with (providers.py: its refusal, a broker gone, an answer cut short or not a count).
+COUNT_ERRORS = (RuntimeError, OSError, ValueError, KeyError)
+
+
+def counted(count, body):
+    """`count(body)`, a provider's count, as a number of tokens: its
+    failure, or an answer that isn't a whole number 0 or more, is
+    `Uncounted` (review #14 round 8, R8-4), never an error past the
+    report or a number made up."""
+    try:
+        v = count(body)
+    except COUNT_ERRORS as e:
+        raise Uncounted(f"{type(e).__name__}: {str(e)[:300]}") from None
+    if not (isinstance(v, int) and not isinstance(v, bool) and v >= 0):
+        raise Uncounted(f"the count isn't one ({type(v).__name__})")
+    return v
+
+
 class Counter:
     kind = "?"
     can_flip_default = False
@@ -205,12 +223,9 @@ class Endpoint(Framings, Counter):
     def text(self, text):
         if text not in self.memo:
             w, wo = text_probe(text, self.tools)
-            try:
-                if self.base is None:
-                    self.base = self.count(wo)
-                self.memo[text] = self.count(w) - self.base
-            except (RuntimeError, OSError, ValueError, KeyError) as e:  # the provider's refusal, a broker gone, an answer not a count
-                raise Uncounted(f"{type(e).__name__}: {str(e)[:300]}") from None
+            if self.base is None:
+                self.base = counted(self.count, wo)
+            self.memo[text] = counted(self.count, w) - self.base
         return self.memo[text]
 
     def call(self, call_input):
@@ -292,7 +307,7 @@ def definition(count, prefix, block_tool=BLOCK_TOOL):
     off = dict(on, tools=[t for t in on["tools"] if tool_name(t) != block_tool])
     if len(off["tools"]) == len(on["tools"]):
         raise ValueError(f"the prefix declares no {block_tool}: it isn't an on-run's")
-    return count(on) - count(off)
+    return counted(count, on) - counted(count, off)  # a failure is `Uncounted` (R8-4): run.py's `finish` reports it
 
 
 def tool_name(t):

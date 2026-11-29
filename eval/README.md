@@ -84,7 +84,23 @@ not there to read (their memory, their environments); a filesystem of
 their own, the system's directories read-only and the run's own home,
 workspaces and runtime directory, so the user's home, `~/.synaps-cli`
 (config, provider logins, broker files) and the machine token's file
-don't exist in it; and nothing in it outlives the daemon.
+don't exist in it; and nothing in it outlives the daemon. Every mount is
+checked against what the sandbox hides, the read-only ones too (review
+#14 round 8, R8-2): a machine token's file in `/usr` or `/etc`, or in the
+run's own directories, is refused before the daemon is made; anywhere
+else, the home included, it isn't in the sandbox. The file may have no
+other name (a hard link).
+
+**So does every step of the harness's on the sandbox's files** (b5/daemon.py's
+"The harness's own steps"; R8-1). What is in the sandbox's writable
+directories is the agent's to change, so once the daemon has started,
+nothing there runs out here: each run's workspace is copied in, its tests
+judged (the workspace's own modules imported), the home's config written
+and the daemon's client commands run, each in a sandbox of its own, with
+the daemon's view, a PID namespace that ends with the step, and no
+network. The harness's `cards-eval` is a copy made before the daemon
+starts, in no sandbox. A work directory a sandbox has had is never used
+again: give each run a new `--work`.
 
 **What a tool can still reach**, plainly: what any Synaps session's tools
 can. Inside the sandbox, the daemon's own environment holds the
@@ -93,9 +109,12 @@ address and the run's token; otherwise the key), so a tool the agent
 runs can read it, and on a broker fetch an access token of the pinned
 account through the relay while the run lasts. That access token is
 short-lived, and revoking the relay can't revoke one already fetched. The
-network is the machine's. No long-lived credential is in its reach: not
-the machine token, nor any file or process of the user's outside the
-sandbox.
+network is the machine's. **On a broker, no long-lived credential is in
+its reach**: not the machine token, nor any file or process of the
+user's outside the sandbox. **On a key, the key is**: it is the daemon's
+credential, so a tool can read it, and it lives as long as its owner
+lets it. A key run keeps the user's files and processes out of reach,
+not the key; give it a key made for the run alone and revoke it after.
 
 ## What a real run still needs
 

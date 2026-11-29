@@ -71,6 +71,7 @@ Its timings are the report's request latency (report.py's "Latency"),
 one of the two intervals it names.
 """
 
+import http.client
 import json
 import threading
 import time
@@ -172,6 +173,23 @@ def from_anthropic(req):
 # ── Providers ──────────────────────────────────────────────────────────────
 
 
+def broken(url, e):
+    """An answer cut short or broken on the wire (`http.client`'s
+    `IncompleteRead`, a bad status line, ...), as the provider's refusal
+    is: a RuntimeError naming its type, never its bytes (review #14 round
+    8, R8-4)."""
+    return RuntimeError(f"{url}: the answer was cut short or broken ({type(e).__name__})")
+
+
+def tokens(url, v):
+    """`v`, a count of tokens the provider answered: a whole number, 0 or
+    more. Anything else (null, a string, true, a fraction) is a
+    RuntimeError naming its type, never a number made up (R8-4)."""
+    if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+        return v
+    raise RuntimeError(f"{url}: the answer's count isn't one ({type(v).__name__})")
+
+
 def post(url, body, headers, timeout=120):
     data = json.dumps(body, ensure_ascii=False).encode()
     r = urllib.request.Request(url, data=data, method="POST", headers={"content-type": "application/json", **headers})
@@ -180,6 +198,8 @@ def post(url, body, headers, timeout=120):
             return json.loads(resp.read())
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"{url}: HTTP {e.code}: {e.read()[:600]!r}") from None
+    except http.client.HTTPException as e:
+        raise broken(url, e) from None
 
 
 class Broker:
@@ -213,6 +233,11 @@ class Broker:
                     v = json.loads(r.read())
             except urllib.error.HTTPError as e:
                 raise RuntimeError(f"the broker's /token for {self.account}: HTTP {e.code}") from None
+            except http.client.HTTPException as e:
+                raise broken(f"the broker's /token for {self.account}", e) from None
+            life = v.get("ttl_ms") or v.get("expires") if isinstance(v, dict) else None
+            if not (isinstance(v, dict) and isinstance(v.get("access_token"), str) and isinstance(life, int)):
+                raise RuntimeError(f"the broker's /token for {self.account}: the answer isn't a token and its life")
             if v.get("account") not in (None, self.account):
                 raise RuntimeError(f"the broker vended account {v.get('account')!r}, not the pinned {self.account!r}")
             self._token = v["access_token"]
@@ -241,6 +266,8 @@ class Broker:
             try:
                 with broker.urlopen(r, timeout=timeout) as resp:
                     return json.loads(resp.read())
+            except http.client.HTTPException as e:  # cut short: never retried, a refusal (R8-4)
+                raise broken(url, e) from None
             except urllib.error.HTTPError as e:
                 text = e.read()[:600]
                 if e.code == 401 and not renewed:
@@ -301,7 +328,8 @@ class Anthropic:
         b = self._system({"model": self.model, "messages": body["messages"]}, body.get("system"))
         if body.get("tools"):
             b["tools"] = body["tools"]
-        return self._post(self.count_url, b)["input_tokens"]
+        r = self._post(self.count_url, b)
+        return tokens(self.count_url, r.get("input_tokens") if isinstance(r, dict) else None)
 
     def force(self, body):
         """A forced call (module docs): the response's shape. Paid: its
@@ -333,14 +361,15 @@ class OpenAICompatible:
         req = to_chat(body, self.model) | {"max_tokens": 1, "stream": False}
         headers = {"authorization": f"Bearer {self.key}"} if self.key else {}
         r = post(self.count_url, req, headers)
-        u = r["usage"]
+        u = r.get("usage") if isinstance(r, dict) else None
+        n = tokens(self.count_url, u.get("prompt_tokens") if isinstance(u, dict) else None)
         if r.get("model"):
             self.models.add(r["model"])
         if self.on_usage is not None:
             cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
-            self.on_usage({"input_tokens": u["prompt_tokens"] - cached, "cache_read_input_tokens": cached,
+            self.on_usage({"input_tokens": n - cached, "cache_read_input_tokens": cached,
                            "output_tokens": u.get("completion_tokens", 0)})
-        return u["prompt_tokens"]
+        return n
 
     def force(self, body):
         """A forced call (module docs): the response's shape. Paid: its

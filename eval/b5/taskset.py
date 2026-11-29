@@ -45,7 +45,11 @@ frozen set has none since its one-line repairs gave way to long tasks). Its
 - `tests`: the workspace's own tests and the task's hidden check
   (`checks/<id>.py`, copied in as `tests/test_b5_check.py` after the run)
   all pass: `python3 -m unittest` exits 0, compiled from source (no
-  bytecode the run left is read);
+  bytecode the run left is read). A run's workspace is the agent's, its
+  modules too, so its tests run where its tools did, in a sandbox
+  (`contain`: daemon.py's "The harness's own steps"; review #14 round 8,
+  R8-1), the check put in place there; the set's own tests judge the
+  reference solutions out here (`on_host`), the same steps;
 - `expect`: the task's **answer** is the final text: of the last turn's
   responses, the last one with text (harness.py's `final_text`; the text
   of earlier responses is the agent's narration, not its answer). It is
@@ -210,25 +214,56 @@ def solve(task, workspace, root=TASKS):
     apply(workspace, json.loads((root / task["solution"]).read_text()))
 
 
-def judge(task, workspace=None, text="", root=TASKS, timeout=120):
-    """`{"pass": bool, "how": …, "detail": …}` for one run (module docs)."""
+# The judge's steps (module docs, `judge`), in the workspace: the check put in place, the tests run, the check taken away.
+JUDGE = """import os, shutil, subprocess, sys
+dst = os.path.join("tests", sys.argv[2])
+try:
+    shutil.copyfile(sys.argv[1], dst)
+except OSError as e:
+    sys.exit(f"the check can't be put in the workspace's tests: {e.strerror}")
+try:
+    code = subprocess.run([sys.executable, "-m", "unittest", "-q"]).returncode
+finally:
+    try:
+        os.unlink(dst)
+    except OSError:
+        pass
+sys.exit(code)
+"""
+UNCHECK = "import os, sys\ntry:\n    os.unlink(sys.argv[1])\nexcept OSError:\n    pass\n"
+
+
+def on_host(argv, cwd, readable=(), env=None, input=None, timeout=120):
+    """`argv` run here, in `cwd` (`judge`'s `contain` for a directory of
+    the harness's own: the set's own tests, never a run's workspace)."""
+    return subprocess.run(argv, cwd=cwd, env=env, input=input, capture_output=True, text=True, timeout=timeout)
+
+
+def judge(task, workspace=None, text="", root=TASKS, timeout=120, contain=None):
+    """`{"pass": bool, "how": …, "detail": …}` for one run (module docs).
+    A `tests` check runs its steps through `contain(argv, cwd, readable,
+    env, timeout)`: a run's sandbox (daemon.py's `Isolated.contain`), or
+    `on_host` for a workspace of the harness's own."""
     c = task["check"]
     if "tests" in c:
-        ws = Path(workspace)
-        shutil.copyfile(root / c["tests"], ws / "tests" / CHECK_NAME)
+        if contain is None:
+            raise ValueError("a workspace's tests run contained (daemon.py's \"The harness's own steps\"), or on_host for the set's own")
+        ws, check = Path(workspace), (root / c["tests"]).resolve()
         # Compiled from source, always: a .pyc in the workspace (an earlier
         # test run) is trusted by its source's whole-second mtime and size,
         # so an edit of the same length in the same second would be judged
         # as the code before it.
         with tempfile.TemporaryDirectory() as cache:
+            env = {"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPYCACHEPREFIX": cache}
             try:
-                r = subprocess.run([sys.executable, "-m", "unittest", "-q"], cwd=ws, capture_output=True, text=True, timeout=timeout,
-                                   env={"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPYCACHEPREFIX": cache})
+                r = contain([sys.executable, "-I", "-c", JUDGE, str(check), CHECK_NAME], ws, readable=[check], env=env, timeout=timeout)
                 ok, detail = r.returncode == 0, (r.stdout + r.stderr)[-1500:]
             except subprocess.TimeoutExpired:
                 ok, detail = False, f"the tests ran past {timeout}s"
-            finally:
-                (ws / "tests" / CHECK_NAME).unlink(missing_ok=True)
+                try:  # its sandbox ended with it: the check, left in place, is taken away from inside another
+                    contain([sys.executable, "-I", "-c", UNCHECK, str(Path("tests", CHECK_NAME))], ws, env=env, timeout=60)
+                except subprocess.TimeoutExpired:
+                    pass
         return {"pass": ok, "how": "tests", "detail": detail}
     why = expect(c["expect"], text)
     return {"pass": not why, "how": "expect", "detail": text[-400:], **({"why": why} if why else {})}

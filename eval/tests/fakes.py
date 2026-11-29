@@ -57,12 +57,16 @@ class FakeBroker:
     `ttl_ms`, when set, is every vended token's life, so a client renews it
     as often as it asks; `refuse_counts` is how many count requests to
     answer 401 next; `hold`, when set, is an event `/token` waits on before
-    it answers (`held` is set once one waits)."""
+    it answers (`held` is set once one waits); `count_reply`, when set, is
+    asked of each count request's body, and what it returns that isn't
+    None is the answer instead (`special`: review #14 round 8, R8-4); a
+    `usage()` whose status is `"cut"` answers its snapshot cut short."""
 
     def __init__(self, machine=MACHINE, account=ACCOUNT, usage=None, count=42):
         self.seen, self.machine, self.account, self.count = [], machine, account, count
         self.usage = usage or (lambda: (200, snapshot(account)))
         self.redirect, self.ttl_ms, self.refuse_counts, self.hold, self.held = {}, None, 0, None, threading.Event()
+        self.count_reply = None
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -90,7 +94,7 @@ class FakeBroker:
                     return self.reply(200, {"access_token": ACCESS, **life, "account": fake.account})
                 if route == "/usage/snapshot":
                     status, body = fake.usage()
-                    return self.reply(status, body)
+                    return self.special("cut", body) if status == "cut" else self.reply(status, body)
                 self.reply(404, {"error": "no route"})
 
             def do_POST(self):
@@ -110,7 +114,24 @@ class FakeBroker:
                 if route.endswith("/count_tokens") and fake.refuse_counts > 0:
                     fake.refuse_counts -= 1
                     return self.reply(401, {"type": "error", "error": {"type": "authentication_error", "message": "expired"}})
+                how = fake.count_reply(body) if route.endswith("/count_tokens") and fake.count_reply is not None else None
+                if how is not None:
+                    return self.special(*how)
                 self.reply(200, {"input_tokens": fake.count})
+
+            def special(self, kind, value):
+                """An answer of `kind`: `json`, `value` as a 200's body; `status`, a refusal with that status; `cut`, a
+                200 cut short, by its `length` (a content-length past what's sent) or `chunked` (a chunk past it)."""
+                if kind == "json":
+                    return self.reply(200, value)
+                if kind == "status":
+                    return self.reply(value, {"type": "error", "error": {"type": "invalid_request_error", "message": "refused"}})
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header(*(("content-length", "64") if value == "length" else ("transfer-encoding", "chunked")))
+                self.end_headers()
+                self.wfile.write(b'{"input_tokens": 4' if value == "length" else b'40\r\n{"input_tokens": 4')
+                self.close_connection = True
 
             def reply(self, status, body):
                 raw = body if isinstance(body, bytes) else json.dumps(body).encode()

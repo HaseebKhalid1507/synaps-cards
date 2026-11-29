@@ -7,7 +7,10 @@ task and by repeat (so neither arm always runs with a warmer cache or a
 later clock). A task that `needs` D8 is in the report as "needs D8, not
 run"; B5b runs it unchanged.
 
-**One run** (`Runner.run`): a fresh copy of the task's workspace, seeded;
+**One run** (`Runner.run`): a fresh copy of the task's workspace, seeded
+in a directory of the harness's own, then copied into the sandbox's
+`runs` from inside a sandbox (`workspace`; daemon.py's "The harness's own
+steps", review #14 round 8, R8-1);
 the daemon's blocks set for the arm (§1.1's config and reload, only when the
 arm changes); one owned session of the eval's daemon, in that workspace, on
 the run's model. Then the task's user side, step by step (taskset.py):
@@ -58,8 +61,11 @@ run that spent: the stop is a soft one (spend.py), and the report says
 the experiment is incomplete.
 """
 
+import functools
 import json
 import subprocess
+import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -101,6 +107,31 @@ def groups(turns):
     return out
 
 
+# The run's own directory under the sandbox's `runs`, made fresh from the harness's seeded copy (`workspace`): whatever is
+# there already (a link, a file, a directory another run's agent made) is removed, never followed.
+STAGE = """import os, shutil, sys
+top, src = sys.argv[1], sys.argv[2]
+if os.path.islink(top) or os.path.isfile(top):
+    os.unlink(top)
+elif os.path.isdir(top):
+    shutil.rmtree(top)
+os.mkdir(top)
+shutil.copytree(src, os.path.join(top, "ws"), symlinks=True)
+"""
+
+
+def workspace(iso, runs, name, task):
+    """The run's workspace, `runs/<name>/ws` (module docs, "One run"): the
+    task's, seeded in a directory of the harness's own, then copied in by
+    a step in a sandbox (`iso.contain`), writable only `runs`."""
+    with tempfile.TemporaryDirectory(prefix="b5-stage-") as stage:
+        src = taskset.prepare(task, Path(stage) / "ws")
+        r = iso.contain([sys.executable, "-I", "-c", STAGE, str(runs / name), str(src)], runs, [runs], readable=[src], timeout=300)
+    if r.returncode != 0:
+        raise RuntimeError(f"the run's workspace can't be made in its sandbox: {r.stderr[-600:]}")
+    return runs / name / "ws"
+
+
 def helper(cards_eval, cmd, payload):
     """One request to `cards-eval <cmd>`."""
     line = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
@@ -132,7 +163,8 @@ class Runner:
             self.arm = arm
 
     def run(self, n, repeat, task, arm):
-        ws = taskset.prepare(task, self.work / "runs" / f"{n:03d}-{task['id']}-{arm}-r{repeat + 1}" / "ws")
+        runs = self.work / "runs"
+        ws = workspace(self.iso, runs, f"{n:03d}-{task['id']}-{arm}-r{repeat + 1}", task)
         self.set_arm(arm)
         if self.scripted:
             self.scripted.current = {"task": task, "workspace": str(ws), "on": arm == "on"}
@@ -171,7 +203,8 @@ class Runner:
         rec["requests"] = self.requests() if self.requests else []
         rec["offered"] = turns.offered(rec["requests"])
         rec["not_single_agent"] = turns.not_single_agent(rec["events"], rec["requests"])
-        rec["judge"] = None if stop else taskset.judge(task, ws, text=final_text(rec["events"]))
+        rec["judge"] = None if stop else taskset.judge(task, ws, text=final_text(rec["events"]),
+                                                       contain=functools.partial(self.iso.contain, writable=[runs]))
         rec["t1"] = time.time()
         if stop is not None:
             stop.record = rec

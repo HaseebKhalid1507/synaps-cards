@@ -7,11 +7,17 @@ R7-4).
 environment stays readable in `/proc/<pid>/environ` for its life, whatever
 it pops later, so a broker run with `SYNAPS_MACHINE_TOKEN` in its
 environment is refused. The file must be a regular file of the user's,
-not a symlink, that no one else can read or write (0600 or tighter),
-holding the token alone. It is held in the harness's memory, by the relay
-alone, and no tool can reach that: the daemon and everything it starts run
-in a sandbox, in a PID namespace without the harness and with none of the
-user's files, the token's file included (daemon.py's "The sandbox").
+not a symlink and with no other name (a hard link), that no one else can
+read or write (0600 or tighter), holding the token alone. It is held in
+the harness's memory, by the relay alone, and no tool can reach that: the
+daemon and everything it starts, and every step of the harness's on the
+sandbox's files, run in a sandbox, in a PID namespace without the harness
+and with none of the user's files, the token's file included (daemon.py's
+"The sandbox" and "The harness's own steps"). Where the file may be: the
+sandbox's mounts are checked against it, read-only ones too, so a file in
+`/usr` or `/etc` (or the run's own directories) is refused before the
+daemon is made (review #14 round 8, R8-2); anywhere else, the home
+included, it isn't in the sandbox.
 
 **The relay** (`Relay`) is a broker run's credential boundary: the
 daemon gets the relay's loopback address and a token minted for this run
@@ -83,8 +89,10 @@ closed:
   window this guard can't read could be the one that binds, so it isn't
   passed over. Fields it doesn't read are left alone, and a well-formed
   window of another model's or a feature's is ignored, as the engine's
-  verdict ignores it;
-- it is fresh: `observed_at` at most `MAX_AGE_MS` old and at most
+  verdict ignores it. Every JSON value gets a reason, never an error
+  (review #14 round 8, R8-3): a scope's kind of any type, a percent of
+  any size (an integer is compared as one, never made a float);
+- it is fresh: `observed_at`, an integer, at most `MAX_AGE_MS` old and at most
   `SKEW_MS` ahead of this clock (the broker never serves a reading over
   60 s old, `broker.rs` 2027; the minute ahead is for two machines'
   clocks);
@@ -99,12 +107,16 @@ closed:
   `available`.
 A refusal at the preflight ends the invocation, nothing spent. One during
 the run stops it as the budget does (run.py's `run_all`), its records
-kept: an incomplete experiment, never eligible (report.py). Every reading
+kept: an incomplete experiment, never eligible (report.py). A reading the
+guard can't evaluate at all (a body cut short, or anything this guard
+didn't foresee) is a refusal too, recorded with its error's type
+(`Guard.check`), never an error that skips the stop's report. Every reading
 is recorded, nonsecret (`headroom.jsonl`: when, the account,
 `observed_at`, each applying window's id, percent and severity, and the
 verdict). A snapshot holds no credential (`usage.rs` 493: "secret-free").
 """
 
+import http.client
 import json
 import math
 import os
@@ -149,8 +161,10 @@ SKEW_MS = 60 * 1000
 
 def read_token(path):
     """The machine token, read from `path` (module docs, "The machine
-    token"): a regular file of this user's, never a symlink, that no one
-    else can read or write (0600 or tighter), holding the token alone.
+    token"): a regular file of this user's, never a symlink, with no other
+    name (a hard link elsewhere would be the same file where the sandbox
+    may show it: daemon.py's "The sandbox"), that no one else can read or
+    write (0600 or tighter), holding the token alone.
     Raises ValueError naming what's wrong, never the content. Its owner
     and mode are POSIX's (elsewhere a broker run can't start its daemon:
     the sandbox is Linux's)."""
@@ -170,6 +184,8 @@ def read_token(path):
             raise ValueError("its file isn't yours")
         if posix and st.st_mode & 0o077:
             raise ValueError(f"its file is open to others (mode {stat.S_IMODE(st.st_mode):04o}): chmod 600 it")
+        if posix and st.st_nlink != 1:
+            raise ValueError(f"its file has other names ({st.st_nlink} hard links): the sandbox could show one")
         raw = b""
         while chunk := os.read(fd, 65536):
             raw += chunk
@@ -402,7 +418,10 @@ def _used(u):
         return False
     if u.get("state") == "valid":
         v = u.get("percent")
-        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and 0 <= v <= 100
+        if isinstance(v, bool):
+            return False
+        # An integer is compared as one: making 10**400 a float overflows (review #14 round 8, R8-3).
+        return (isinstance(v, int) and 0 <= v <= 100) or (isinstance(v, float) and math.isfinite(v) and 0 <= v <= 100)
     return u.get("state") == "unknown" and isinstance(u.get("reason"), str)
 
 
@@ -429,7 +448,8 @@ def malformed(snapshot):
         scope = w.get("scope")
         if not _name(w.get("id")):
             why.append(f"{label} has no id")
-        if not (isinstance(scope, dict) and scope.get("kind") in SCOPES and all(_name(scope.get(k)) for k in SCOPES[scope["kind"]])):
+        kind = scope.get("kind") if isinstance(scope, dict) else None  # a string before it's looked up: a list isn't hashable (R8-3)
+        if not (isinstance(kind, str) and kind in SCOPES and all(_name(scope.get(k)) for k in SCOPES[kind])):
             why.append(f"{label}: its scope is none of the schema's")
         if not _used(w.get("used_percent")):
             why.append(f"{label}: its used_percent is none of the schema's")
@@ -472,10 +492,12 @@ def headroom(status, snapshot, account, model, now_ms):
         return bad
     why = []
     if snapshot.get("provider") != PROVIDER or snapshot.get("account") != account:
-        why.append(f"the snapshot is {snapshot.get('provider')!r}/{snapshot.get('account')!r}'s, not {PROVIDER}/{account}'s")
+        why.append(f"the snapshot is {_short(snapshot.get('provider'))}/{_short(snapshot.get('account'))}'s, not {PROVIDER}/{account}'s")
     seen = snapshot.get("observed_at")
     if not isinstance(seen, int) or isinstance(seen, bool):
         why.append("the snapshot has no observed_at")
+    elif not 0 <= seen <= MAX_MS:  # compared with a float clock, a larger integer overflows (R8-3)
+        why.append("the snapshot's observed_at is out of range")
     elif now_ms - seen > MAX_AGE_MS or seen - now_ms > SKEW_MS:
         why.append(f"the snapshot is stale (observed {round((now_ms - seen) / 1000)} s ago)")
     for flag in ("limit_reached", "spend_control_reached"):
@@ -500,12 +522,22 @@ def headroom(status, snapshot, account, model, now_ms):
     return why
 
 
+MAX_MS = 2 ** 53  # the largest `observed_at` read: any later millisecond is no clock's
+
+
+def _short(v):
+    """A value of the snapshot's, for a reason or a record: its repr, at most 64 characters."""
+    return repr(v)[:64] if isinstance(v, (str, int, float, bool, type(None))) else f"<{type(v).__name__}>"
+
+
 def summary(status, snapshot, model):
     """A reading's nonsecret record (module docs)."""
     if status != 200 or not isinstance(snapshot, dict):
         return {"status": status}
     if malformed(snapshot):  # recorded, never parsed: the reasons say what's wrong
-        return {"status": status, "account": str(snapshot.get("account"))[:64], "observed_at": snapshot.get("observed_at"), "windows": None}
+        seen = snapshot.get("observed_at")
+        return {"status": status, "account": str(snapshot.get("account"))[:64] if isinstance(snapshot.get("account"), str) else None,
+                "observed_at": seen if isinstance(seen, int) and not isinstance(seen, bool) and 0 <= seen <= MAX_MS else None, "windows": None}
     return {"status": status, "account": snapshot.get("account"), "observed_at": snapshot.get("observed_at"),
             "windows": [[w.get("id"), _percent(w), (w.get("limit_status") or {}).get("severity")] for w in applying(snapshot, model)]}
 
@@ -540,17 +572,20 @@ class Guard:
         except urllib.error.HTTPError as e:
             e.close()
             return e.code, None
-        except (urllib.error.URLError, OSError):
+        except (urllib.error.URLError, OSError, http.client.HTTPException):  # an answer cut short (IncompleteRead) too
             return None, None
         try:  # JSON has no NaN or Infinity, and a reading holding one isn't read (module docs, "Headroom")
             return status, json.loads(raw, parse_constant=_not_json)
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):
             return status, None
 
     def check(self, when):
         status, snap = self.read()
-        why = headroom(status, snap, self.account, self.model, self.clock() * 1000)
-        rec = {"when": when, **summary(status, snap, self.model), "headroom": not why, "why": why}
+        try:
+            why, seen = headroom(status, snap, self.account, self.model, self.clock() * 1000), summary(status, snap, self.model)
+        except Exception as e:  # a reading this guard can't evaluate refuses, recorded (module docs, "Headroom"; R8-3)
+            why, seen = [f"the snapshot can't be read ({type(e).__name__})"], {"status": status}
+        rec = {"when": when, **seen, "headroom": not why, "why": why}
         self.reads.append(rec)
         if self.path is not None:
             with open(self.path, "a") as f:

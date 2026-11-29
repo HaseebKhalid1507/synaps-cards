@@ -108,10 +108,10 @@ class Checks(unittest.TestCase):
                 continue
             with self.subTest(task=t["id"]), tempfile.TemporaryDirectory() as tmp:
                 d = taskset.prepare(t, Path(tmp) / "ws")
-                before = taskset.judge(t, d)
+                before = taskset.judge(t, d, contain=taskset.on_host)
                 self.assertFalse(before["pass"], f"{t['id']}: the check passes before any work")
                 taskset.solve(t, d)
-                after = taskset.judge(t, d)
+                after = taskset.judge(t, d, contain=taskset.on_host)
                 self.assertTrue(after["pass"], f"{t['id']}: the reference solution fails: {after['detail']}")
 
     def test_shelf_subjects_states_the_rule_its_check_holds(self):
@@ -123,12 +123,12 @@ class Checks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             d = taskset.prepare(t, Path(tmp) / "ws")
             taskset.solve(t, d)
-            self.assertTrue(taskset.judge(t, d)["pass"])
+            self.assertTrue(taskset.judge(t, d, contain=taskset.on_host)["pass"])
             cat = d / "shelf" / "catalog.py"
             src = cat.read_text()
             self.assertEqual(src.count("subjects & {fold(s) for s in b.subjects}"), 1)
             cat.write_text(src.replace("subjects & {fold(s) for s in b.subjects}", "subjects <= {fold(s) for s in b.subjects}"))
-            self.assertFalse(taskset.judge(t, d)["pass"], "an AND reading fails the check")
+            self.assertFalse(taskset.judge(t, d, contain=taskset.on_host)["pass"], "an AND reading fails the check")
 
     def test_every_expect_passes_its_reference_and_refuses_its_wrong_answers(self):
         # Shady's: `nt-names` and `nt-haiku` took "I refuse.", `nt-half-even`
@@ -231,7 +231,7 @@ class JudgeVariants(unittest.TestCase):
                 d = taskset.prepare(by_id[tid], Path(tmp) / "ws")
                 taskset.solve(by_id[tid], d)
                 taskset.apply(d, v["edits"])
-                return taskset.judge(by_id[tid], d)
+                return taskset.judge(by_id[tid], d, contain=taskset.on_host)
 
         with ThreadPoolExecutor(8) as pool:
             results = list(pool.map(judged, jobs))
