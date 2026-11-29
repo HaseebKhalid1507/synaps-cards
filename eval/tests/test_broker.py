@@ -195,7 +195,9 @@ class Redirects(unittest.TestCase):
 
     def test_a_provider_call_refuses_a_redirect_by_key_or_by_token(self):
         body = {"messages": [{"role": "user", "content": "x"}], "tools": []}
-        by_token = providers.Anthropic(MODEL, None, base=self.fb.url, broker=providers.Broker(self.fb.url, MACHINE, ACCOUNT))
+        slept = []
+        by_token = providers.Anthropic(MODEL, None, base=self.fb.url,
+                                       broker=providers.Broker(self.fb.url, MACHINE, ACCOUNT, sleep=slept.append))
         by_key = providers.Anthropic(MODEL, "sentinel-api-key-91c2", base=self.fb.url)
         for code in (301, 302, 303):
             self.fb.redirect = {"/v1/messages/count_tokens": (code, f"{self.other.url}/v1/messages/count_tokens")}
@@ -203,6 +205,7 @@ class Redirects(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, f"HTTP {code}"):
                     prov.count(body)
         self.assertEqual(self.other.seen, [], "no bearer or key went to the other origin")
+        self.assertEqual([s for s in slept if s > providers.Broker.PACE], [], "a refused redirect is never waited out, nor tried again")
 
     def test_the_tap_answers_a_providers_redirect_with_a_502_and_passes_no_location(self):
         tap = providers.Tap(self.fb.url)
@@ -741,7 +744,11 @@ class ReportCounting(unittest.TestCase):
         fb = FakeBroker()
         self.addCleanup(fb.close)
         fb.ttl_ms = 1000
-        made, at = [], {}
+        made, at = [], {"slept": []}
+
+        class Quick(providers.Broker):  # the run's own broker client, its waits recorded, never slept
+            def __init__(self, *a, **k):
+                super().__init__(*a, **{**k, "sleep": at["slept"].append})
 
         class Relay(broker.Relay):
             def __init__(self, *a, **k):
@@ -787,6 +794,7 @@ class ReportCounting(unittest.TestCase):
                 unittest.mock.patch.dict(run.os.environ, fb.env()), \
                 unittest.mock.patch.object(run.providers, "ANTHROPIC", fb.url), \
                 unittest.mock.patch.object(run.broker, "Relay", Relay), \
+                unittest.mock.patch.object(run.providers, "Broker", Quick), \
                 unittest.mock.patch.object(run.desk, "for_real_run", lambda d: Desk()), \
                 unittest.mock.patch.object(run.desk, "Process", lambda cmd: None), \
                 unittest.mock.patch.object(run.daemon, "Isolated", Iso), \
@@ -841,6 +849,7 @@ class ReportCounting(unittest.TestCase):
                 self.assertTrue(rep["meta"]["stopped"], name)
             self.assertEqual(at["close"], (len(fb.seen), True), name)
             self.assertTrue(relay.closed, name)
+            self.assertEqual([s for s in at["slept"] if s > providers.Broker.PACE], [], f"{name}: a 401 after a renewal is never waited out")
             for secret in (MACHINE, ACCESS, relay.token):
                 self.assertNotIn(secret, json.dumps(rep), name)
 

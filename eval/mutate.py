@@ -546,7 +546,10 @@ def one(m):
         if rel.startswith(CK):
             subprocess.run([sys.executable, "-c", "from b5 import taskset; d = taskset.digest(); p = taskset.FROZEN; "
                             "t = p.read_text(); p.write_text(t.replace(t.split()[0], d))"], cwd=tmp / "eval", check=True)
-        r = suite(tmp)
+        try:
+            r = suite(tmp)
+        except subprocess.TimeoutExpired as e:  # a hang is no catch: reported, never a crash of the pass
+            return "bad", f"- {name}: TIMED OUT after {e.timeout:.0f} s"
         failed = sorted(set(re.findall(r"^(?:FAIL|ERROR): (\S+) \((\S+)\)", r.stderr, re.M)))
         names = sorted({cls for _, cls in failed})  # `module.Class.test`
         if any(n.startswith("unittest.loader.") for n in names):
