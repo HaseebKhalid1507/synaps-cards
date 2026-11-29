@@ -2,6 +2,7 @@
 auth broker with its usage snapshots, and a provider behind it, on one
 loopback server. Every credential here is a sentinel, never a real one."""
 
+import contextlib
 import json
 import os
 import threading
@@ -14,6 +15,7 @@ from pathlib import Path
 MACHINE = "sentinel-machine-token-0f3c9a"
 ACCESS = "sentinel-access-token-7d21b4"
 ACCOUNT = "inference2"
+CUT_SECRET = "sentinel-cut-error-body-2b6e"  # in an error answer cut short (`special`)
 
 
 def window(wid="seven_day", percent=14.0, kind="account", model=None, severity="normal", **over):
@@ -122,18 +124,21 @@ class FakeBroker:
                     return self.special(*how)
                 self.reply(200, {"input_tokens": fake.count})
 
-            def special(self, kind, value):
-                """An answer of `kind`: `json`, `value` as a 200's body; `status`, a refusal with that status; `cut`, a
-                200 cut short, by its `length` (a content-length past what's sent) or `chunked` (a chunk past it)."""
+            def special(self, kind, value, status=200):
+                """An answer of `kind`: `json`, `value` as a 200's body; `status`, a refusal with that status; `cut`, an
+                answer with `status` (a 200's, or an error's: review #14 round 9, R9-2) cut short, by its `length` (a
+                content-length past what's sent) or `chunked` (a chunk past it). An error's body holds `CUT_SECRET`,
+                which nothing may keep."""
                 if kind == "json":
                     return self.reply(200, value)
                 if kind == "status":
                     return self.reply(value, {"type": "error", "error": {"type": "invalid_request_error", "message": "refused"}})
-                self.send_response(200)
+                body = b'{"input_tokens": 4' if status == 200 else b'{"type": "error", "error": {"message": "' + CUT_SECRET.encode()
+                self.send_response(status)
                 self.send_header("content-type", "application/json")
-                self.send_header(*(("content-length", "64") if value == "length" else ("transfer-encoding", "chunked")))
+                self.send_header(*(("content-length", str(len(body) + 40)) if value == "length" else ("transfer-encoding", "chunked")))
                 self.end_headers()
-                self.wfile.write(b'{"input_tokens": 4' if value == "length" else b'40\r\n{"input_tokens": 4')
+                self.wfile.write(body if value == "length" else b"%x\r\n" % (len(body) + 40) + body)
                 self.close_connection = True
 
             def reply(self, status, body):
@@ -204,3 +209,146 @@ class Elsewhere:
     def close(self):
         self.server.shutdown()
         self.server.server_close()
+
+
+# The daemon's stand-in (review #14 round 9, R9-1 and R9-3): a process of its own, so the kernel's word on a connection's
+# listener is real (`daemon.connect`), on a Unix socket, speaking the daemon's control wire as SynapsCLI `0a71ea0d` does
+# (`daemon/conn.rs`: `welcome`, then one answer a frame; a `shutdown`'s is `bye`, then it exits). It runs as a file named
+# `daemon`, its argv[0] the daemon's binary's path, so /proc shows it as the daemon (`daemon.running`).
+DAEMON = r'''
+import json, os, signal, socket, sys
+cfg = json.load(open(os.environ["B5_STAND_IN"]))
+if cfg.get("ignore_term"):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(cfg["sock"])
+srv.listen(8)
+log, n = open(cfg["log"], "a"), 0
+while True:
+    c, _ = srv.accept()
+    n += 1
+    for line in c.makefile("rb"):
+        f = json.loads(line)
+        log.write(json.dumps({"conn": n, "type": f.get("type"), **({"env": f.get("env")} if f.get("type") == "hello" else {})}) + "\n")
+        log.flush()
+        t, out = f.get("type"), None
+        if t == "hello":
+            out = {"type": "welcome", "protocol_version": 3, "daemon_version": "0.12.0", "pid": cfg.get("welcome_pid") or os.getpid(),
+                   "features": ["owned_sessions"]}
+        elif t == "reload_extension" and cfg.get("raw") is not None:
+            c.sendall(cfg["raw"].encode())
+            break
+        elif t == "reload_extension" and not cfg.get("silent"):
+            on = "extension.cards.blocks = true" in open(cfg["config"]).read()
+            out = {"type": "extension_reloaded", "report": {"extension": f.get("extension"), "was_loaded": True, "deferred": False,
+                   "tools": ["cards:block", "cards:ui"] if on else ["cards:ui"], "removed_tools": [], "plugin_dir": "/p/cards"}}
+        elif t == "shutdown" and not cfg.get("silent"):
+            c.sendall(b'{"type": "bye", "reason": null}\n')
+            os.unlink(cfg["sock"])
+            sys.exit(0)
+        elif t == "bye":
+            break
+        if out is not None:
+            c.sendall((json.dumps(out) + "\n").encode())
+    c.close()
+'''
+
+
+def stand_in(iso, where, silent=False, ignore_term=False, welcome_pid=None, raw=None):
+    """The daemon's stand-in (`DAEMON`) started for `iso` (a `daemon.Isolated`
+    installed or not), at its runtime directory's `daemon.sock`, as
+    `Isolated.start` leaves one: `iso.daemon` its process, `iso.pid` and
+    `iso.host_pid` its pid (it has no namespace), its log `iso.dlog`. With
+    `silent`, it answers a hello and nothing else; with `ignore_term`,
+    SIGTERM doesn't end it; with `welcome_pid`, its welcome names that pid;
+    with `raw`, a reload's answer is those bytes, then it hangs up. The
+    frames it got are in `where/frames.jsonl`, by connection (a hello's
+    `env` too). Its process: kill it when done."""
+    import subprocess
+    import sys
+    where = Path(where)
+    where.mkdir(parents=True, exist_ok=True)
+    (where / "daemon").write_text(DAEMON)
+    iso.run_dir = iso.run_dir or Path(where, "rd")
+    iso.run_dir.mkdir(parents=True, exist_ok=True)
+    sock = iso.run_dir / "daemon.sock"
+    cfg = where / "stand-in.json"
+    cfg.write_text(json.dumps({"sock": str(sock), "log": str(where / "frames.jsonl"), "config": str(getattr(iso, "config", where / "none")),
+                               "silent": silent, "ignore_term": ignore_term, "welcome_pid": welcome_pid, "raw": raw}))
+    (where / "frames.jsonl").touch()
+    iso.dlog = open(where / "daemon.log", "w")
+    iso.daemon = subprocess.Popen(["bash", "-c", 'exec -a "$0" "$1" daemon', iso.synaps, sys.executable], cwd=where,
+                                  env={**os.environ, "B5_STAND_IN": str(cfg)}, stdout=iso.dlog, stderr=subprocess.STDOUT)
+    for _ in range(200):
+        if sock.exists():
+            break
+        time.sleep(0.02)
+    iso.sock, iso.pid, iso.host_pid = sock, iso.daemon.pid, iso.daemon.pid
+    iso.version = getattr(iso, "version", "0")
+    return iso.daemon
+
+
+def running(pid, exe):
+    """Whether process `pid` is still `exe`'s daemon, as /proc shows it (the tests' own: daemon.py's is what's tested)."""
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[:2] == [exe.encode(), b"daemon"]
+    except OSError:
+        return False
+
+
+def hello(cwd, env):
+    """An attaching client's first frame, as the engine's (`session/wire.rs` `Hello`): a test's own connection's."""
+    return (json.dumps({"type": "hello", "protocol_version": 3, "cwd": str(cwd), "client_version": "0", "env": env,
+                        "client": {"kind": "attach", "terminal": None, "instance": "b5-test", "name": "b5-test"}}) + "\n").encode()
+
+
+def frames(where, env=False):
+    """The frames the stand-in got, `(connection, type)` each; with `env`, the hellos' environments."""
+    got = list(map(json.loads, Path(where, "frames.jsonl").read_text().splitlines()))
+    return [x["env"] for x in got if x["type"] == "hello"] if env else [(x["conn"], x["type"]) for x in got]
+
+
+class Listener:
+    """A listener the agent could put at the daemon's socket's path (review
+    #14 round 9, R9-1): in this process, so not the daemon's, it answers as
+    the daemon would, a `welcome` naming the daemon's pid (`pid`) and a
+    plausible answer to every control frame (`answers`, by type). `got` is
+    every connection's bytes, `accepted` how many it took."""
+
+    def __init__(self, path, pid, answers=None, welcome=None):
+        import socket
+        self.path, self.got, self.accepted = Path(path), [], 0
+        self.welcome = welcome or {"type": "welcome", "protocol_version": 3, "daemon_version": "0.12.0", "pid": pid, "features": ["owned_sessions"]}
+        self.answers = answers or {"reload_extension": {"type": "extension_reloaded", "report": {
+            "extension": "cards", "was_loaded": True, "deferred": False, "tools": ["cards:block", "cards:ui"], "removed_tools": [],
+            "plugin_dir": "/p/cards"}}, "shutdown": {"type": "bye", "reason": None}}
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.server.bind(str(self.path))
+        self.server.listen(8)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                c, _ = self.server.accept()
+            except OSError:
+                return
+            self.accepted += 1
+            got = b""
+            c.settimeout(5)
+            try:
+                for line in c.makefile("rb"):
+                    got += line
+                    f = json.loads(line)
+                    out = self.welcome if f.get("type") == "hello" else self.answers.get(f.get("type"))
+                    if out is not None:
+                        c.sendall((json.dumps(out) + "\n").encode())
+            except (OSError, ValueError):
+                pass
+            self.got.append(got)
+            c.close()
+
+    def close(self):
+        self.server.close()
+        with contextlib.suppress(OSError):
+            self.path.unlink()

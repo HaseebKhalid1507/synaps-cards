@@ -28,6 +28,7 @@ import unittest.mock
 from pathlib import Path
 
 from b5 import daemon, desk, harness, taskset
+import fakes
 from fakes import MACHINE, token_file
 
 LINUX = sys.platform.startswith("linux")
@@ -196,8 +197,8 @@ class Steps(unittest.TestCase):
     outside; and leaves links where the harness writes next: the home's
     config (for the next arm's reload) to a file outside, and the next
     run's directory to a directory outside. The daemon's binary is a
-    stand-in whose client commands (the reload, the stop) try to write
-    outside too.
+    stand-in that writes outside if it's ever run as a client (the reload
+    and the stop are frames to the daemon, `fakes.stand_in`: R9-1).
 
     Each run is judged on the agent's workspace as it left it, and the
     reference solution still passes: the probe ran, imported by the
@@ -240,7 +241,8 @@ class Steps(unittest.TestCase):
             iso = daemon.Isolated(synaps, work, hide=[tok])
             with unittest.mock.patch.object(daemon.subprocess, "run", build(self.GENUINE)):
                 iso.install()
-            iso.daemon, iso.dlog = _Proc(), open(os.devnull, "w")
+            proc = fakes.stand_in(iso, keep / "d")  # the daemon: its reload and stop are frames on its socket (R9-1)
+            self.addCleanup(proc.kill)
             clone_helper = iso.base / "plugins" / "cards" / "target" / "release" / "cards-eval"
             self.assertTrue(clone_helper.exists(), "the clone's own build")
 
@@ -271,7 +273,7 @@ class Steps(unittest.TestCase):
             recs = [r.run(0, 0, TASK, "off"), r.run(1, 0, TASK, "on")]
             left_after_the_judge = alive(LEFT)
             refold = harness.helper(iso.cards_eval, "fold", json.dumps(recs[1]["history"]))
-            iso.stop()
+            stopped = iso.stop()
             probes = [json.loads(Path(rec["workspace"]).joinpath("b5-probe.json").read_text()) for rec in recs]
             planted_now, outside_now = sorted(os.listdir(planted)), outside_config.read_text()
             wrote = {k: m.exists() for k, m in markers.items()}
@@ -297,6 +299,7 @@ class Steps(unittest.TestCase):
         self.assertEqual(planted_now, [], "the next run's workspace went where a link led")
         self.assertTrue(ws1_in_runs, "the next run's workspace is the sandbox's own")
         self.assertEqual(recs[1]["tools"], ["cards:block", "cards:ui"], "the on-arm's reload, through the replaced config")
+        self.assertEqual((stopped.get("daemon_stop"), stopped.get("teardown_failed")), ("bye", []))
         for s in (FILE_SECRET, MACHINE):
             self.assertNotIn(s.encode(), files, "a sentinel is in what the runs wrote")
             self.assertNotIn(s, json.dumps(recs), "a sentinel is in the records")
@@ -398,8 +401,8 @@ class Fakes(unittest.TestCase):
                     got = str(e)
                 self.assertRegex(got, rf"has a sandbox's directories already \({left}\).*give the run a new --work", left)
 
-    @unittest.skipUnless(os.name == "posix", "the install is POSIX's (its runtime directory under /tmp)")
-    def test_an_arms_config_and_reload_are_steps_in_the_sandbox(self):
+    @unittest.skipUnless(LINUX and hasattr(socket, "SO_PEERCRED"), "a Unix socket's peer is Linux's (SO_PEERCRED)")
+    def test_an_arms_config_is_a_step_in_the_sandbox_and_its_reload_a_frame_to_the_daemon(self):
         with tempfile.TemporaryDirectory() as tmp:
             iso = self.iso(tmp)
             with unittest.mock.patch.object(daemon.subprocess, "run", build("print('{}')\n")):
@@ -408,29 +411,28 @@ class Fakes(unittest.TestCase):
 
             def contain(argv, cwd, writable, readable=(), env=None, input=None, timeout=120, net=False):
                 steps.append({"argv": [str(x) for x in argv], "writable": [Path(w) for w in writable], "input": input, "env": env})
-                tools = ["cards:block", "cards:ui"] if "blocks = true" in (steps[0]["input"] or "") else ["cards:ui"]
-                return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "report": {"tools": tools}}), "")
+                if input is not None:  # the step's work, done here: what's tested is what goes through it
+                    iso.config.write_text(input)
+                return subprocess.CompletedProcess(argv, 0, "", "")
 
             def on_host(cmd, **k):
                 host.append(cmd)
-                return subprocess.CompletedProcess(cmd, 0, json.dumps({"ok": True, "report": {"tools": ["cards:block", "cards:ui"]}}), "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
 
             iso.contain = contain
-            iso.daemon, iso.dlog = _Proc(), open(os.devnull, "w")
+            proc = fakes.stand_in(iso, Path(tmp, "d"))
+            self.addCleanup(proc.kill)
             with unittest.mock.patch.object(daemon.subprocess, "run", on_host):
-                tools = iso.blocks(True)
-                iso.stop()
+                tools = outcome(lambda: iso.blocks(True))
+                rec = iso.stop()
             self.assertEqual(host, [], "a step on the sandbox's files ran out here")
-            self.assertEqual(iso.config.read_text(), before, "the config written out here")
-            write, reload, stop = steps
+            self.assertEqual(tools, ["cards:block", "cards:ui"])
+            (write,) = steps  # the reload and the stop are frames, not commands
             self.assertEqual((write["argv"][1:3], write["argv"][-1], write["writable"]), (["-I", "-c"], str(iso.config), [iso.home]))
             self.assertEqual(write["input"], before + "\nextension.cards.blocks = true\n")
-            self.assertEqual(reload["argv"], [iso.synaps, "daemon", "reload-extension", "cards", "--json"])
-            self.assertEqual(stop["argv"], [iso.synaps, "daemon", "stop"])
-            for s in (reload, stop):
-                self.assertEqual(s["writable"], [iso.home, iso.cwd, iso.run_dir])
-                self.assertEqual(s["env"], iso.own_env(), "the daemon's own variables, none of the provider's")
-            self.assertEqual(tools, ["cards:block", "cards:ui"])
+            self.assertEqual(fakes.frames(Path(tmp, "d")), [(1, "hello"), (1, "reload_extension"), (1, "bye"), (2, "hello"), (2, "shutdown")],
+                             "each on a connection of its own, as the engine's client sends them")
+            self.assertEqual((rec.get("daemon_stop"), rec.get("daemon_ended"), rec.get("teardown_failed")), ("bye", "exited", []))
 
     @unittest.skipUnless(LINUX and hasattr(socket, "SO_PEERCRED"), "a Unix socket's peer is Linux's (SO_PEERCRED)")
     def test_nothing_is_sent_on_a_socket_that_isnt_the_daemons(self):
@@ -472,6 +474,229 @@ class Fakes(unittest.TestCase):
         self.assertEqual(outcomes[0], f"the socket at {path} isn't the daemon's started here: nothing was sent")
         self.assertEqual(got[0], b"", "a hello went to a listener that isn't the daemon")
         self.assertIn(b'"hello"', got[1], "the daemon's own listener gets its hello")
+
+
+@unittest.skipUnless(LINUX and hasattr(socket, "SO_PEERCRED"), "a Unix socket's peer is Linux's (SO_PEERCRED)")
+class Control(unittest.TestCase):
+    """Review #14 round 9, R9-1: the reload and the stop go to the daemon
+    started here and nowhere else (daemon.py's "the control"). The daemon
+    is a stand-in (`fakes.stand_in`), a process of its own on a Unix
+    socket, so the kernel's word on a listener is real; with it alive, the
+    agent renames its socket aside and listens at its path (`fakes.Listener`,
+    this process's: not the daemon's), answering as the daemon would, its
+    welcome naming the daemon's pid. Then neither the reload nor the stop
+    is sent to it, nothing at all is, and its receipt authorizes no arm:
+    the reload refuses. A path swapped after a listener was checked can't
+    take a frame either: each frame goes on the connection that was
+    checked. The daemon's own answers, before and after, are taken."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="b5-control-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        # The provider's variables beside the daemon's own: a control frame's hello carries none of them.
+        self.iso = daemon.Isolated(sys.executable, self.tmp / "work", env={"ANTHROPIC_API_KEY": "sentinel-api-key-91c3"})
+        self.iso.config, self.iso.config_base = self.tmp / "config", ""
+        self.iso.write_config = self.iso.config.write_text  # R8-1's step (`Fakes`' tests): here, the frames
+        self.proc = fakes.stand_in(self.iso, self.tmp / "d")
+        self.addCleanup(self.proc.kill)
+
+    def substitute(self):
+        """The agent's listener at the socket's path, the daemon's renamed aside; `put_back()` undoes it."""
+        aside = self.iso.sock.with_name("daemon.sock.aside")
+        os.rename(self.iso.sock, aside)
+        sub = fakes.Listener(self.iso.sock, self.iso.pid)
+
+        def put_back():
+            sub.close()
+            os.rename(aside, self.iso.sock)
+        return sub, put_back
+
+    def test_the_reload_and_the_stop_go_to_the_daemon_alone(self):
+        iso, where = self.iso, self.tmp / "d"
+        self.assertEqual(outcome(lambda: iso.blocks(True)), ["cards:block", "cards:ui"], "the daemon's own answer")
+        sub, put_back = self.substitute()
+        for what, f in (("the reload, blocks off", lambda: iso.blocks(False)), ("the reload, blocks on", lambda: iso.blocks(True)),
+                        ("the stop", lambda: iso.control({"type": "shutdown", "force": False}))):
+            got = outcome(f)
+            self.assertTrue(str(got).startswith(f"raised RuntimeError: the socket at {iso.sock} isn't the daemon's started here: its "
+                                                f"listener is pid {os.getpid()}, the daemon {iso.host_pid}; nothing was sent"), (what, got))
+        time.sleep(0.2)
+        self.assertEqual(sub.got, [b""] * sub.accepted, "a frame went to a listener that isn't the daemon")
+        put_back()
+        self.assertEqual(outcome(lambda: iso.blocks(False)), ["cards:ui"], "the daemon's own answer, after")
+        self.assertEqual([t for c, t in fakes.frames(where) if t != "bye"], ["hello", "reload_extension"] * 2,
+                         "the daemon got the two reloads it answered, and nothing in between")
+        self.assertEqual(fakes.frames(where, env=True), [iso.tool_env()] * 2, "each hello carries the daemon's own variables, none of the provider's")
+
+    def test_a_path_swapped_after_its_listener_was_checked_takes_no_frame(self):
+        iso, real, swapped = self.iso, daemon.peer_pid, []
+
+        def check_then_swap(sock):  # the listener checked, then the path the agent's, before anything is sent
+            pid = real(sock)
+            if not swapped:
+                swapped.append(self.substitute())
+            return pid
+
+        with unittest.mock.patch.object(daemon, "peer_pid", check_then_swap):
+            got = outcome(lambda: iso.blocks(True))
+        self.assertEqual(got, ["cards:block", "cards:ui"], "the daemon's own answer, on the connection checked")
+        self.assertEqual(len(swapped), 1, "the reload's listener was checked")
+        (sub, put_back), = swapped
+        time.sleep(0.2)
+        self.assertEqual((sub.accepted, sub.got), (0, []), "a connection after the check went to the agent's listener")
+        self.assertEqual(fakes.frames(self.tmp / "d"), [(1, "hello"), (1, "reload_extension"), (1, "bye")])
+        put_back()
+
+    def test_a_listener_that_doesnt_welcome_as_the_daemon_gets_nothing_more(self):
+        self.proc.kill()
+        self.proc.wait()
+        self.iso.run_dir, self.iso.sock = None, None
+        where = self.tmp / "d2"
+        proc = fakes.stand_in(self.iso, where, welcome_pid=1)  # its listener the daemon's, its welcome another's
+        self.addCleanup(proc.kill)
+        got = outcome(lambda: self.iso.blocks(True))
+        self.assertTrue(str(got).startswith(f"raised RuntimeError: not the daemon started here (pid {self.iso.pid}): "), got)
+        self.assertEqual([t for c, t in fakes.frames(where)], ["hello"], "nothing past the hello")
+
+    def test_an_answer_cut_short_or_not_a_frame_refuses(self):
+        frame = json.dumps({"type": "extension_reloaded", "report": {"tools": ["cards:block", "cards:ui"]}})
+        for name, raw, why in (("cut short", frame, "the daemon's answer to reload_extension was cut short"),
+                               ("never sent", "", "the daemon's answer to reload_extension never came: it hung up"),
+                               ("not JSON", "a reload\n", "the daemon's answer to reload_extension isn't a frame"),
+                               ("not an object", "[1]\n", "the daemon's answer to reload_extension isn't a frame")):
+            self.proc.kill()
+            self.proc.wait()
+            self.iso.run_dir, self.iso.sock = None, None
+            self.proc = fakes.stand_in(self.iso, self.tmp / f"d-{len(name)}-{name[:3]}", raw=raw)
+            self.addCleanup(self.proc.kill)
+            self.assertEqual(outcome(lambda: self.iso.blocks(True)), f"raised RuntimeError: {why}", name)
+
+    def test_the_daemons_answer_is_taken_only_as_it_reads(self):
+        for name, answer in (("a failed reload", {"type": "extension_reload_failed", "extension": "cards", "message": "x", "unloaded": False}),
+                             ("another frame, the arm's tools in it", {"type": "extension_reload_failed", "report": {"tools": ["cards:block", "cards:ui"]}}),
+                             ("tools that aren't the arm's", {"type": "extension_reloaded", "report": {"tools": ["cards:ui"]}}),
+                             ("tools that aren't a list", {"type": "extension_reloaded", "report": {"tools": "cards:block,cards:ui"}}),
+                             ("no report", {"type": "extension_reloaded", "report": None}), ("an error", {"type": "error", "message": "x"})):
+            with unittest.mock.patch.object(self.iso, "control", lambda f, timeout=None, answer=answer: answer, create=True):
+                got = outcome(lambda: self.iso.blocks(True))
+            self.assertTrue(str(got).startswith("raised RuntimeError: reload-extension, blocks on: "), (name, got))
+
+
+@unittest.skipUnless(LINUX and hasattr(socket, "SO_PEERCRED"), "a Unix socket's peer is Linux's (SO_PEERCRED)")
+class Teardown(unittest.TestCase):
+    """Review #14 round 9, R9-3: `Isolated.stop` takes every step of the
+    teardown whatever another does (daemon.py's "The teardown"), the daemon
+    alive at the start. Its stop failing (no answer in its time, a listener
+    that isn't the daemon's, a step that raises, `TimeoutExpired` or a
+    launch's `OSError`) is recorded, never success; then its process is
+    ended, in bounded time, by SIGTERM or, when it ignores that, SIGKILL;
+    its log is closed and its runtime directory removed, and stop never
+    raises. A daemon only partly started is torn down the same way."""
+
+    def iso(self, **stand_in):
+        tmp = Path(tempfile.mkdtemp(prefix="b5-teardown-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        iso = daemon.Isolated(sys.executable, tmp / "work")
+        iso.CONTROL_TIMEOUT, iso.STOP_WAITS = 0.5, (0.5, 0.5, 5)
+        if stand_in is not None:
+            proc = fakes.stand_in(iso, tmp / "d", **stand_in)
+            self.addCleanup(proc.kill)
+        return iso
+
+    def ended(self, name, iso, rec, t, how, stop):
+        self.assertTrue(isinstance(rec, dict), f"{name}: stop raised: {rec}")
+        self.assertLess(t, 10, f"{name}: bounded")
+        self.assertEqual(rec.get("daemon_ended"), how, name)
+        self.assertTrue(str(rec.get("daemon_stop")).startswith(stop), (name, rec.get("daemon_stop")))
+        self.assertIsNotNone(iso.daemon.poll(), f"{name}: the daemon's process ended")
+        self.assertFalse(fakes.running(iso.daemon.pid, iso.synaps), f"{name}: nothing of it is left")
+        self.assertTrue(iso.dlog.closed, f"{name}: its log closed")
+        self.assertEqual((rec["runtime_dir_left"], iso.run_dir.exists()), (False, False), f"{name}: its runtime directory removed")
+        self.assertEqual((rec.get("teardown_failed") or [])[:2], [f"the stop: {rec.get('daemon_stop')}", f"the daemon's sandbox didn't end after its stop: {how}"],
+                         name)
+
+    def stop(self, iso):
+        t = time.monotonic()
+        rec = outcome(iso.stop)
+        return rec, time.monotonic() - t
+
+    def test_a_stop_the_daemon_never_answers_ends_it_all_the_same(self):
+        for ignore_term, how in ((False, "SIGTERM"), (True, "SIGKILL")):
+            iso = self.iso(silent=True, ignore_term=ignore_term)
+            rec, t = self.stop(iso)
+            self.ended(f"silent, ignore_term={ignore_term}", iso, rec, t, how, "RuntimeError: the daemon didn't answer shutdown in 0.5s")
+
+    def test_a_stop_that_fails_to_be_sent_ends_the_daemon_all_the_same(self):
+        for name, e in (("timed out", subprocess.TimeoutExpired(["synaps", "daemon", "stop"], 60)),
+                        ("a launch's failure", FileNotFoundError(2, "No such file or directory", "bwrap")),
+                        ("any error", RuntimeError("the sandbox can't bind /x"))):
+            iso = self.iso(ignore_term=False)
+
+            def fail(f, timeout=None, e=e):
+                raise e
+            iso.control = fail
+            rec, t = self.stop(iso)
+            self.ended(name, iso, rec, t, "SIGTERM", f"{type(e).__name__}: ")
+
+    def test_a_stop_to_a_listener_that_isnt_the_daemons_isnt_sent_and_ends_the_daemon(self):
+        iso = self.iso()
+        os.rename(iso.sock, iso.sock.with_name("daemon.sock.aside"))
+        sub = fakes.Listener(iso.sock, iso.pid)
+        self.addCleanup(sub.close)
+        rec, t = self.stop(iso)
+        self.ended("a substitute", iso, rec, t, "SIGTERM", f"RuntimeError: the socket at {iso.sock} isn't the daemon's started here")
+        self.assertEqual(sub.got, [b""] * sub.accepted)
+
+    def test_a_step_that_fails_is_named_and_the_rest_taken(self):
+        # A session's close raising; the runtime directory that can't be removed; the daemon's process out here (bwrap's
+        # child) outliving its sandbox, as the stand-in for it a second process that still runs as the daemon.
+        iso = self.iso()
+
+        class Breaks:
+            def close(self):
+                raise OSError("b5: a session's close broke")
+        iso.sessions = [Breaks()]
+        stuck = iso.run_dir / "stuck"
+        stuck.mkdir()
+        (stuck / "x").write_text("x")
+        stuck.chmod(0o500)
+        self.addCleanup(stuck.chmod, 0o700)
+        other = fakes.stand_in(daemon.Isolated(sys.executable, iso.work.parent / "w2"), iso.work.parent / "d2")
+        self.addCleanup(other.kill)
+        iso.host_pid = other.pid  # as `inner_pid` names the daemon's: here, a process the sandbox's end didn't end
+        rec, t = self.stop(iso)
+        self.assertTrue(isinstance(rec, dict), rec)
+        self.assertIn("a session's close: OSError", rec.get("teardown_failed") or [])
+        self.assertIn(f"the sandbox's daemon, pid {other.pid}, outlived its sandbox", rec.get("teardown_failed") or [])
+        self.assertIsNotNone(iso.daemon.poll(), "the daemon's process ended all the same")
+        self.assertTrue(iso.dlog.closed)
+        if os.geteuid() != 0:  # root removes it all the same
+            self.assertTrue(rec["runtime_dir_left"])
+            self.assertIn(f"the runtime directory is left: {iso.run_dir}", rec.get("teardown_failed") or [])
+
+    def test_a_daemon_only_partly_started_is_torn_down(self):
+        for name in ("made, nothing else", "installed, not started", "started, no socket yet"):
+            tmp = Path(tempfile.mkdtemp(prefix="b5-teardown-"))
+            self.addCleanup(shutil.rmtree, tmp, True)
+            iso = daemon.Isolated(sys.executable, tmp / "work")
+            iso.CONTROL_TIMEOUT, iso.STOP_WAITS = 0.5, (0.5, 0.5, 5)
+            if name != "made, nothing else":
+                iso.run_dir = Path(tempfile.mkdtemp(prefix="b5-", dir="/tmp"))
+            if name == "started, no socket yet":
+                proc = fakes.stand_in(iso, tmp / "d")
+                self.addCleanup(proc.kill)
+                iso.sock = iso.pid = iso.host_pid = None  # as `start` leaves it when it raises before it finds them
+            rec, t = self.stop(iso)
+            self.assertTrue(isinstance(rec, dict), f"{name}: stop raised: {rec}")
+            self.assertFalse(rec["runtime_dir_left"], name)
+            if name == "started, no socket yet":
+                self.assertEqual((rec.get("daemon_stop"), rec.get("daemon_ended")), ("RuntimeError: the daemon made no socket: nothing was sent", "SIGTERM"))
+                self.assertIsNotNone(iso.daemon.poll(), name)
+                self.assertTrue(iso.dlog.closed, name)
+            else:
+                self.assertEqual((rec.get("daemon_stop"), rec.get("daemon_ended"), rec.get("teardown_failed")), (None, None, []), name)
+            if iso.run_dir is not None:
+                self.assertFalse(iso.run_dir.exists(), name)
 
 
 if __name__ == "__main__":

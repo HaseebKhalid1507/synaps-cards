@@ -8,6 +8,7 @@ sentinel (fakes.py). `Sandbox` makes a real sandbox where bwrap can;
 
 import argparse
 import contextlib
+import http.client
 import io
 import json
 import os
@@ -27,7 +28,8 @@ from pathlib import Path
 
 import run
 from b5 import broker, count, daemon, desk, providers, spend
-from fakes import ACCESS, ACCOUNT, MACHINE, Elsewhere, FakeBroker, snapshot, token_file, window
+import fakes
+from fakes import ACCESS, ACCOUNT, CUT_SECRET, MACHINE, Elsewhere, FakeBroker, snapshot, token_file, window
 from wire import Wire
 
 MODEL = "claude-sonnet-5-5"
@@ -169,6 +171,20 @@ class Redirects(unittest.TestCase):
         return {"another origin": f"{self.other.url}{route}?provider=anthropic&account={ACCOUNT}",
                 "a route the run doesn't take": f"{self.fb.url}/admin",
                 "another account": f"{self.fb.url}{route}?provider=anthropic&account=default"}
+
+    def test_a_brokers_answer_cut_short_is_the_relays_502(self):
+        # Review #14 round 9, R9-2, at the relay: the broker's answer cut short (a token's or an error's, by its length or in a
+        # chunk) is a 502 naming that, logged, never a connection dropped unanswered; the body isn't passed on.
+        relay = broker.Relay(self.fb.url, MACHINE, ACCOUNT)
+        self.addCleanup(relay.close)
+        for status in (200, 500, 401):
+            for how in ("length", "chunked"):
+                self.fb.token_reply = ("cut", how, status)
+                got = outcome(lambda: call(f"{relay.url}/token?provider=anthropic&account={ACCOUNT}", relay.token))
+                self.assertEqual(got[:2] if isinstance(got, tuple) else got,
+                                 (502, json.dumps({"error": "relay: the broker's answer was cut short or broken (IncompleteRead)"}).encode()),
+                                 (status, how))
+                self.assertEqual(relay.log[-1], {"method": "GET", "route": "/token", "status": 502}, (status, how))
 
     def test_the_relay_answers_a_brokers_redirect_with_a_502_and_follows_nothing(self):
         relay = broker.Relay(self.fb.url, MACHINE, ACCOUNT)
@@ -405,6 +421,7 @@ class ToolEnv(unittest.TestCase):
             self.addCleanup(d.srv.close)
             iso.sock, iso.daemon, iso.version = d.path, type("P", (), {"pid": 4242, "poll": lambda self: None})(), "0.12.0"
             iso.pid = 4242  # the pid the daemon names itself by, its sandbox's (daemon.py's `inner_pid`)
+            iso.host_pid = os.getpid()  # its listener's, out here: this process's (`connect` checks it)
             s = iso.session(tmp, MODEL, "b5-env")
             s.close()
             hello = next(f for f in d.frames if f["type"] == "hello")
@@ -872,6 +889,189 @@ def outcome(f):
         return f"raised {type(e).__name__}"
 
 
+class Teardown(unittest.TestCase):
+    """Review #14 round 9, R9-3, at the public entry points (`run.main`: a
+    real run and the pilot, on a fake broker): the run makes a record,
+    then the daemon's graceful stop fails. The teardown goes on: the tap
+    and the desk are closed, the relay revoked after its last use (a real
+    run's report's), and the report is written, both files, the record in it, and not
+    eligible, the failure named; the exit is a failure's. Two ways: the
+    real `Isolated.stop` on a daemon that never answers its stop and
+    ignores SIGTERM (a stand-in process, `fakes.stand_in`; Linux), and a
+    stop that raises (run.py's `teardown`)."""
+
+    TOOLS = [{"name": "cards_block", "description": "A block.", "input_schema": {"type": "object"}}]
+
+    def main(self, argv_of, how):
+        fb = FakeBroker()
+        self.addCleanup(fb.close)
+        made, at, procs = [], {"closed": []}, []
+        reported = "pilot.json" if argv_of is pilot_argv else "report.json"
+
+        class Relay(broker.Relay):
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                made.append(self)
+
+            def close(self):
+                if "close" not in at:
+                    at["close"] = (len(fb.seen), Path(tmp, reported).exists())
+                super().close()
+
+        class Desk(desk.StandIn):
+            def __init__(self):
+                super().__init__()
+                self.hello()
+
+            def close(self):
+                at["closed"].append("desk")
+
+        tap_close = providers.Tap.close
+
+        def close_tap(tap):
+            at["closed"].append("tap")
+            tap_close(tap)
+            if how == "a close raises":
+                raise RuntimeError("b5: the tap's server broke")
+
+        class Live(daemon.Isolated):  # the real `stop`, on a stand-in that never answers its stop and ignores SIGTERM
+            CONTROL_TIMEOUT, STOP_WAITS = 0.5, (0.5, 0.5, 5)
+
+            def install(self):
+                self.run_dir = Path(tempfile.mkdtemp(prefix="b5-", dir="/tmp"))
+                return self
+
+            def start(self):
+                procs.append(fakes.stand_in(self, Path(tmp, "d"), silent=True, ignore_term=True))
+                return self
+
+        class Raises:
+            def __init__(self, *a, **k):
+                pass
+
+            def install(self):
+                return self
+
+            def start(self):
+                return self
+
+            def stop(self):
+                if how == "a close raises":
+                    return {"head": "abc1234", "daemon_exit": 0, "runtime_dir_left": False, "teardown_failed": []}
+                raise RuntimeError("the stop's sandbox can't be launched: bwrap: No such file or directory")
+
+        def run_all(a, tasks, iso, model_id, the_desk, work, records, **k):
+            w = Wire().start()
+            w.round(text="Done.")
+            records.append({"task": tasks[0]["id"], "category": "coding", "arm": "off", "repeat": 1, "events": w.done().events,
+                            "fold": {"lines": []}, "judge": {"pass": True}, "steps": [], "sent": [], "requests": [], **k["stamp"]})
+            return {}
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()), \
+                unittest.mock.patch.dict(run.os.environ, fb.env()), \
+                unittest.mock.patch.object(run.providers, "ANTHROPIC", fb.url), \
+                unittest.mock.patch.object(run.broker, "Relay", Relay), \
+                unittest.mock.patch.object(run.providers.Tap, "close", close_tap), \
+                unittest.mock.patch.object(run.desk, "for_real_run", lambda d: Desk()), \
+                unittest.mock.patch.object(run.desk, "StandIn", Desk), \
+                unittest.mock.patch.object(run.desk, "Process", lambda cmd: None), \
+                unittest.mock.patch.object(run.daemon, "Isolated", Live if how == "never answers" else Raises), \
+                unittest.mock.patch.object(run, "_block_tools", lambda iso: self.TOOLS), \
+                unittest.mock.patch.object(run.calibrate, "endpoint", lambda calls, tools, count: (7.0, {})), \
+                unittest.mock.patch.object(run.calibrate, "output_control", lambda *a: None), \
+                unittest.mock.patch.object(run.count.Endpoint, "why_not", lambda self: ["a test's calibration"]), \
+                unittest.mock.patch.object(run, "run_all", run_all):
+            try:
+                got = run.main(argv_of(tmp))
+            except BaseException as e:  # a crash is an answer too: the test says it's the wrong one
+                got = f"raised {type(e).__name__}: {e}"
+            for proc in procs:
+                self.addCleanup(proc.kill)
+            out = {name: (json.loads(Path(tmp, name).read_text()) if name.endswith(".json") else True) if Path(tmp, name).exists() else None
+                   for name in (reported, reported.replace(".json", ".md"))}
+        return got, out, made, at, fb, procs
+
+    def test_a_refusal_as_the_run_is_made_still_closes_the_tap_and_revokes_the_relay(self):
+        # Partly made (R9-3): the daemon refused (its mounts: R8-2), or a real run's desk refused, and nothing made is left
+        # open: the tap closed, the relay revoked, the refused desk's adapter closed.
+        for argv_of, refused, tap_breaks in ((real_argv, "the daemon", False), (pilot_argv, "the daemon", False), (real_argv, "the desk", False),
+                                             (pilot_argv, "the daemon", True)):
+            name = f"{'pilot' if argv_of is pilot_argv else 'real'}, {refused} refused" + (", the tap's close raising" if tap_breaks else "")
+            fb = FakeBroker()
+            self.addCleanup(fb.close)
+            made, closed = [], []
+
+            class Relay(broker.Relay):
+                def __init__(self, *a, **k):
+                    super().__init__(*a, **k)
+                    made.append(self)
+
+            class Adapter:
+                def __init__(self, cmd):
+                    pass
+
+                def close(self):
+                    closed.append("the adapter")
+
+            def isolated(*a, **k):
+                if refused == "the daemon":
+                    raise RuntimeError("the sandbox can't bind /b5: it would show /b5/token")
+                return object()
+
+            def for_real_run(d):
+                raise RuntimeError("a real run takes synaps-desk's D6b through the seam; this desk is 'stand-in'")
+
+            tap_close = providers.Tap.close
+
+            def close_tap(tap, tap_breaks=tap_breaks):
+                closed.append("the tap")
+                tap_close(tap)
+                if tap_breaks:
+                    raise OSError("b5: the tap's server broke")
+
+            with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()), \
+                    unittest.mock.patch.dict(run.os.environ, fb.env()), \
+                    unittest.mock.patch.object(run.providers, "ANTHROPIC", fb.url), \
+                    unittest.mock.patch.object(run.broker, "Relay", Relay), \
+                    unittest.mock.patch.object(run.providers.Tap, "close", close_tap), \
+                    unittest.mock.patch.object(run.desk, "Process", Adapter), \
+                    unittest.mock.patch.object(run.desk, "for_real_run", for_real_run), \
+                    unittest.mock.patch.object(run.daemon, "Isolated", isolated):
+                got = outcome(lambda: run.main(argv_of(tmp)))
+            self.assertTrue(str(got).startswith(("refused: the sandbox can't bind", "refused: a real run takes synaps-desk's", "raised OSError")),
+                            (name, got))
+            self.assertEqual(sorted(closed), ["the adapter", "the tap"] if refused == "the desk" else ["the tap"], name)
+            self.assertTrue(made and made[0].closed, f"{name}: the relay revoked")
+
+    def test_a_failed_stop_after_a_completed_record_leaves_the_report_and_closes_everything(self):
+        hows = ["raises", "a close raises"] + (["never answers"] if sys.platform.startswith("linux") and hasattr(socket, "SO_PEERCRED") else [])
+        for argv_of in (real_argv, pilot_argv):
+            for how in hows:
+                name = f"{'pilot' if argv_of is pilot_argv else 'real'}, a stop that {how}"
+                got, out, made, at, fb, procs = self.main(argv_of, how)
+                rep = out["pilot.json" if argv_of is pilot_argv else "report.json"]
+                self.assertEqual(got, 1, f"{name}: a failure's exit")
+                self.assertIsNotNone(rep, f"{name}: the report was written")
+                self.assertTrue(out["pilot.md" if argv_of is pilot_argv else "report.md"], f"{name}: both files")
+                rows = rep["tasks"] if argv_of is pilot_argv else rep["turn_rows"]
+                self.assertEqual(len(rows), 1, f"{name}: the record is in it")
+                self.assertFalse(rep["eligible_for_b6"], name)
+                failed = rep["meta"]["daemon"]["teardown_failed"]
+                if how == "raises":
+                    self.assertEqual(failed, ["the daemon's stop: RuntimeError: the stop's sandbox can't be launched: bwrap: No such file or directory"], name)
+                elif how == "a close raises":
+                    self.assertEqual(failed, ["the tap's close: RuntimeError: b5: the tap's server broke"], name)
+                else:
+                    self.assertEqual(failed[:2], ["the stop: RuntimeError: the daemon didn't answer shutdown in 0.5s",
+                                                  "the daemon's sandbox didn't end after its stop: SIGKILL"], name)
+                    self.assertIsNotNone(procs[0].poll(), f"{name}: the daemon ended")
+                self.assertIn(f"the daemon's teardown failed: {'; '.join(failed)}", rep["not_eligible_because"], name)
+                self.assertEqual(sorted(at["closed"]), ["desk", "tap"], f"{name}: the tap and the desk closed")
+                # The relay revoked after its last use: a real run's report counts through it; the pilot's makes no call.
+                self.assertEqual(at["close"], (len(fb.seen), argv_of is real_argv), f"{name}: the relay revoked after its last use")
+                self.assertTrue(made[0].closed, name)
+
+
 class FinalCounts(unittest.TestCase):
     """Review #14 round 8, R8-4 (and R8-3's late stop): a paid run is never
     left without its report. On the public path (`run.main`, a real run on
@@ -1036,6 +1236,44 @@ class FinalCounts(unittest.TestCase):
                     self.assertRegex(rep["meta"]["stopped"], r"^no headroom: account inference2 before run 1 of 2: window seven_day: 95% used")
                     self.assertIsNone(rep["meta"]["definition_unavailable"], "a stopped run makes no control")
 
+    CUT_ERRORS = {"a 500 cut short by its length": ("cut", "length", 500), "a 500 cut short in a chunk": ("cut", "chunked", 500),
+                  "a 401 cut short by its length": ("cut", "length", 401), "a 401 cut short in a chunk": ("cut", "chunked", 401)}
+
+    def test_an_error_answer_cut_short_at_the_last_counts_leaves_the_report(self):
+        # Review #14 round 9, R9-2: an error's body cut short, at the definition control's count or at an uncached count of
+        # the turns (the definition counted, on a run that completed and on one a late stop ended), and the report is
+        # written all the same (`kept`), the number unavailable, never made up, the stop kept, the body nowhere.
+        reads = []
+
+        def late():  # the 4th reading, before the second run, has no headroom
+            reads.append(1)
+            return 200, snapshot(windows=[window(percent=95.0 if len(reads) >= 4 else 14.0)])
+
+        for name, reply in self.CUT_ERRORS.items():
+            out, fb, made, at, ran, raised = self.main(count_reply=lambda body, reply=reply: reply if self.FIRST in json.dumps(body) else None)
+            rep = self.kept(f"the definition, {name}", out, fb, made, at, raised)
+            self.assertIsNone(rep["gate"]["definition"]["pooled"]["tokens"], name)
+            self.assertRegex(rep["meta"]["definition_unavailable"] or "", r"^the definition control's counting failed \(RuntimeError: .*: HTTP "
+                             r"(500|401), its body cut short or broken \(IncompleteRead\)\)$", name)
+            (row,) = [r for r in rep["turn_rows"] if r["arm"] == "on"]
+            self.assertEqual(row["attributed"]["block_calls"], 1, f"{name}: the turns were counted all the same")
+            self.assertNotIn(CUT_SECRET, json.dumps(rep), name)
+            for ending in ("completed", "a late headroom stop"):
+                reads.clear()
+                out, fb, made, at, ran, raised = self.main(count_reply=lambda body, reply=reply: None if self.FIRST in json.dumps(body) else reply,
+                                                           usage=late if ending != "completed" else None)
+                rep = self.kept(f"the turns, {ending}, {name}", out, fb, made, at, raised, runs=2 if ending == "completed" else 1)
+                (row,) = [r for r in rep["turn_rows"] if r["arm"] == "on"]
+                self.assertIsNone(row["attributed"], f"{ending}, {name}: unattributed, never a number made up")
+                self.assertEqual(rep["meta"]["counter"]["kind"], "none", f"{ending}, {name}")
+                self.assertTrue(any(w.startswith("the counter is none, which can't flip the default: the report's counting failed (")
+                                    and "its body cut short or broken (IncompleteRead)" in w for w in rep["not_eligible_because"]), (ending, name))
+                self.assertNotIn(CUT_SECRET, json.dumps(rep), name)
+                if ending == "completed":
+                    self.assertEqual((rep["gate"]["definition"]["pooled"]["tokens"], rep["meta"]["definition_unavailable"]), (0, None), name)
+                else:
+                    self.assertRegex(rep["meta"]["stopped"], r"^no headroom: account inference2 before run 1 of 2: window seven_day: 95% used")
+
     def test_a_late_malformed_reading_stops_the_run_with_its_report(self):
         bad = {"a list for a scope's kind": window(wid="extra", scope={"kind": []}),
                "an object for a scope's kind": window(wid="extra", scope={"kind": {"account": 1}}),
@@ -1195,11 +1433,46 @@ class CountAnswers(unittest.TestCase):
         self.assertEqual(outcome(lambda: e.text("b5-text-91")), "refused: RuntimeError: HTTP 401")
         self.assertEqual(outcome(lambda: count.Endpoint(lambda body: 52 if "b5-text-91" in json.dumps(body) else 40, [], 7.0, {}).text("b5-text-91")), 12)
 
+    def test_an_error_answer_cut_short_is_a_refusal_on_a_key_and_on_a_token(self):
+        # Review #14 round 9, R9-2: an error's body cut short, by its length or in a chunk, is the provider's refusal at the
+        # adapter and `Uncounted` at the counter, on a key's call and a token's. Its status still decides what's next (a 401
+        # renews the token once, a 429 is waited out), and its body is never read as an answer, nor kept.
+        slept = []
+        by_key = providers.Anthropic(MODEL, "sentinel-api-key-58e0", base=self.fb.url)
+        by_token = providers.Anthropic(MODEL, None, base=self.fb.url, broker=providers.Broker(self.fb.url, MACHINE, ACCOUNT, sleep=slept.append))
+        url = f"{self.fb.url}/v1/messages/count_tokens"
+        for status in (500, 401, 429):
+            for how in ("length", "chunked"):
+                self.fb.count_reply = lambda body, how=how, status=status: ("cut", how, status)
+                for name, prov in (("a key", by_key), ("a token", by_token)):
+                    for where, f in (("the adapter", lambda: prov.count(self.BODY)), ("the counter", lambda: count.counted(prov.count, self.BODY))):
+                        before = len(self.fb.seen)
+                        slept.clear()
+                        got = outcome(f)
+                        why = f"{url}: HTTP {status}, its body cut short or broken (IncompleteRead)"
+                        self.assertEqual(got, f"refused: {why}" if where == "the adapter" else f"refused: RuntimeError: {why}", (status, how, name, where))
+                        self.assertNotIn(CUT_SECRET, got)
+                        sent = len([s for s in self.fb.seen[before:] if s["route"].endswith("/count_tokens")])
+                        want = 1 if name == "a key" else {500: 1, 401: 2, 429: providers.Broker.TRIES}[status]
+                        self.assertEqual(sent, want, f"{status} {how} {name} {where}: the status decides what's next")
+                        waited = [s for s in slept if s > providers.Broker.PACE]
+                        self.assertEqual(len(waited), want - 1 if (name, status) == ("a token", 429) else 0, (status, how, name, where))
+
+    def test_the_counter_refuses_whatever_the_wire_raises_never_passing_it_on(self):
+        # Review #14 round 9, R9-2, the counter's own defense: an HTTP error an adapter didn't turn into a refusal is
+        # `Uncounted`, by its type alone (a status line's bytes aren't kept), never an error past the report.
+        for e in (http.client.IncompleteRead(CUT_SECRET.encode(), 40), http.client.BadStatusLine(CUT_SECRET), http.client.RemoteDisconnected(CUT_SECRET)):
+            def raw(body, e=e):
+                raise e
+            got = outcome(lambda: count.counted(raw, {}))
+            self.assertEqual(got, f"refused: {type(e).__name__}: the answer was cut short or broken", type(e).__name__)
+
     def test_a_token_answer_cut_short_or_not_a_token_is_refused(self):
         for reply, why in ((("cut", "length"), "the answer was cut short or broken (IncompleteRead)"),
                            (("json", []), "the answer isn't a token and its life"),
                            (("json", {"access_token": None, "expires": 1}), "the answer isn't a token and its life"),
-                           (("json", {"access_token": "x", "expires": "soon"}), "the answer isn't a token and its life")):
+                           (("json", {"access_token": "x", "expires": "soon"}), "the answer isn't a token and its life"),
+                           (("cut", "length", 401), "HTTP 401"), (("cut", "chunked", 500), "HTTP 500")):
             self.fb.token_reply = reply
             got = outcome(lambda: providers.Broker(self.fb.url, MACHINE, ACCOUNT, sleep=lambda s: None).get())
             self.assertEqual(got, f"refused: the broker's /token for {ACCOUNT}: {why}", reply)
@@ -1740,6 +2013,151 @@ class Engine(unittest.TestCase):
         for path, raw in files.items():
             for name, value in secrets.items():
                 self.assertFalse(value.encode() in raw, f"{name} is in {path}")
+
+
+def descendants(pid):
+    """Every process descended from `pid`, by every thread's children (/proc)."""
+    out, todo = [], [pid]
+    while todo:
+        p = todo.pop()
+        try:
+            kids = [int(k) for task in Path(f"/proc/{p}/task").iterdir() for k in (task / "children").read_text().split()]
+        except (OSError, ValueError):
+            kids = []
+        out += kids
+        todo += kids
+    return out
+
+
+def gone(pids):
+    """Which of `pids` are still processes (not zombies)."""
+    left = []
+    for p in pids:
+        try:
+            if "\nState:\tZ" not in Path(f"/proc/{p}/status").read_text():
+                left.append(p)
+        except OSError:
+            pass
+    return left
+
+
+@unittest.skipUnless(os.environ.get("B5_SYNAPS"), "B5_SYNAPS names a synaps binary (bella's gate): the real engine")
+class EngineControl(unittest.TestCase):
+    """Review #14 round 9, R9-1 and R9-3, on the real engine (bella's
+    gate): the daemon in its sandbox, alive, holding its lock. The agent
+    renames its socket aside and listens at its path, in this process, so
+    not the daemon's, replaying the daemon's own `welcome` (its pid in it)
+    and answering a reload with the arm's tools and a stop with `bye`: the
+    reload and the stop send it nothing, and its receipt authorizes no
+    arm. A path swapped after its listener was checked takes no frame:
+    the daemon answers. With a FIFO the agent left at the runtime
+    directory's `daemon.json` (the engine's CLI reads it, blocking, before
+    its stop), the stop is the daemon's `bye`, and its sandbox ends at once.
+    And a stop the daemon never gets (the agent's listener at its path)
+    is recorded, its sandbox ended all the same, nothing of it left. (The
+    cards extension isn't built here, as in `EngineHostSteps`: the
+    daemon's own answer to its reload is that it failed.)"""
+
+    def daemon(self):
+        from test_hoststeps import build
+        work = Path(tempfile.mkdtemp(prefix="b5-control-"))
+        self.addCleanup(shutil.rmtree, work, True)
+        iso = daemon.Isolated(os.environ["B5_SYNAPS"], work, env={"LOCAL_ENDPOINT": "http://127.0.0.1:9"})
+        with unittest.mock.patch.object(daemon.subprocess, "run", build("print('{}')\n")):
+            iso.install()
+        iso.start()
+        self.addCleanup(lambda: iso.daemon.poll() is None and iso.daemon.kill())
+        return iso
+
+    def own(self, iso, f):
+        """The daemon's own welcome and answer to `f`, on a connection of this test's: what the agent's listener replays."""
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(30)
+        s.connect(str(iso.sock))
+        r, out = s.makefile("rb"), []
+        for x in (fakes.hello(iso.cwd, iso.tool_env()), (json.dumps(f) + "\n").encode()):
+            s.sendall(x)
+            out.append(json.loads(r.readline()))
+        s.close()
+        return out
+
+    def swap(self, iso, welcome):
+        aside = iso.sock.with_name("daemon.sock.aside")
+        os.rename(iso.sock, aside)
+        sub = fakes.Listener(iso.sock, iso.pid, welcome=welcome)
+
+        def put_back():
+            sub.close()
+            os.rename(aside, iso.sock)
+        return sub, put_back
+
+    def test_the_reload_and_the_stop_go_to_the_daemon_alone_on_the_real_engine(self):
+        iso = self.daemon()
+        reload = {"type": "reload_extension", "extension": "cards"}
+        welcome, genuine = self.own(iso, reload)
+        self.assertEqual((welcome["type"], welcome["pid"]), ("welcome", iso.pid))
+        self.assertIn(genuine["type"], ("extension_reloaded", "extension_reload_failed"))
+        sub, put_back = self.swap(iso, welcome)
+        try:
+            for what, f in (("the reload, blocks on", lambda: iso.blocks(True)), ("the reload, blocks off", lambda: iso.blocks(False)),
+                            ("the stop", lambda: iso.control({"type": "shutdown", "force": False}))):
+                got = outcome(f)
+                self.assertTrue(str(got).startswith(f"refused: the socket at {iso.sock} isn't the daemon's started here: its listener is pid "
+                                                    f"{os.getpid()}, the daemon {iso.host_pid}; nothing was sent"), (what, got))
+            time.sleep(0.3)
+            self.assertEqual(sub.got, [b""] * sub.accepted, "a frame went to the agent's listener")
+        finally:
+            put_back()
+        real, swapped = daemon.peer_pid, []
+
+        def check_then_swap(s):  # the listener checked, then the path the agent's, before anything is sent
+            pid = real(s)
+            if not swapped:
+                swapped.append(self.swap(iso, welcome))
+            return pid
+
+        with unittest.mock.patch.object(daemon, "peer_pid", check_then_swap):
+            got = outcome(lambda: iso.control(reload))
+        (sub, put_back), = swapped
+        time.sleep(0.3)
+        put_back()
+        self.assertEqual((sub.accepted, sub.got), (0, []), "a connection after the check went to the agent's listener")
+        self.assertEqual(got.get("type") if isinstance(got, dict) else got, genuine["type"], "the daemon's own answer, on the connection checked")
+        meta = iso.run_dir / "daemon.json"
+        self.assertTrue(meta.is_file())
+        meta.unlink()
+        os.mkfifo(meta, 0o600)
+        host, kids = iso.host_pid, descendants(iso.daemon.pid)
+        t = time.monotonic()
+        rec = outcome(iso.stop)
+        took = time.monotonic() - t
+        self.assertTrue(isinstance(rec, dict), rec)
+        self.assertEqual((rec.get("daemon_stop"), rec.get("daemon_ended"), rec.get("teardown_failed")), ("bye", "exited", []))
+        self.assertLess(took, 25, "the stop never read daemon.json")
+        self.assertEqual(gone(kids), [], "a process of the sandbox outlived it")
+        self.assertFalse(fakes.running(host, iso.synaps))
+        self.assertEqual((rec["runtime_dir_left"], iso.run_dir.exists()), (False, False))
+
+    def test_a_stop_the_daemon_never_gets_still_ends_its_sandbox_on_the_real_engine(self):
+        iso = self.daemon()
+        welcome, _ = self.own(iso, {"type": "ping"})
+        host, kids = iso.host_pid, descendants(iso.daemon.pid)
+        self.assertIn(host, kids)
+        sub, put_back = self.swap(iso, welcome)
+        self.addCleanup(sub.close)
+        t = time.monotonic()
+        rec = outcome(iso.stop)
+        took = time.monotonic() - t
+        self.assertTrue(isinstance(rec, dict), rec)
+        self.assertTrue(str(rec.get("daemon_stop")).startswith(f"RuntimeError: the socket at {iso.sock} isn't the daemon's started here"), rec.get("daemon_stop"))
+        self.assertEqual(rec.get("daemon_ended"), "SIGTERM")
+        self.assertEqual((rec.get("teardown_failed") or [])[:2], [f"the stop: {rec['daemon_stop']}", "the daemon's sandbox didn't end after its stop: SIGTERM"])
+        self.assertLess(took, 15, "bounded")
+        time.sleep(0.3)
+        self.assertEqual(sub.got, [b""] * sub.accepted, "a frame went to the agent's listener")
+        self.assertEqual(gone(kids), [], "a process of the sandbox outlived it")
+        self.assertFalse(fakes.running(host, iso.synaps))
+        self.assertEqual((rec["runtime_dir_left"], iso.run_dir.exists()), (False, False))
 
 
 @unittest.skipUnless(os.environ.get("B5_SYNAPS"), "B5_SYNAPS names a synaps binary (bella's gate): the real engine")

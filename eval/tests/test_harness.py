@@ -1217,6 +1217,33 @@ class Eligibility(unittest.TestCase):
         self.assertEqual(len(rep["not_eligible_because"]), 1)
         self.assertIn("the counter is uncalibrated", rep["not_eligible_because"][0])
 
+    def test_a_run_its_requests_werent_offered_its_arms_tools_isnt_data(self):
+        # Review #14 round 9, R9-1, defense in depth: a run's arm is what the provider was offered, request by request, not
+        # only the reload's word (daemon.py's "the control"). An on-run a request of which offered tools but not the block
+        # tool, or an off-run a request of which offered it, is named, and the report isn't eligible. A request offering
+        # no tool at all isn't the arm's.
+        recs = self.records()
+        self.assertEqual(self.build(recs)["not_eligible_because"], [], "every run offered its arm's tools")
+        on = next(r for r in recs if r["arm"] == "on" and len(r["requests"]) >= 2)
+        off = next(r for r in recs if r["arm"] == "off" and len(r["requests"]) >= 2)
+        for q in on["requests"][1:]:
+            q["request"] = dict(q["request"], tools=[t for t in q["request"]["tools"] if t["function"]["name"] != "cards_block"])
+        off["requests"][0]["request"] = dict(off["requests"][0]["request"], tools=off["requests"][0]["request"]["tools"]
+                                             + [{"type": "function", "function": {"name": "cards_block"}}])
+        for q in off["requests"][1:]:
+            q["request"] = dict(q["request"], tools=[])
+        rep = self.build(recs)
+        self.assertEqual(rep["verdict"], "not eligible")
+        self.assertEqual(rep["not_eligible_because"], [
+            f"2 runs weren't offered their arm's tools (the arm is what the provider was offered): {on['task']} on r{on['repeat']} "
+            f"({len(on['requests']) - 1} of its {len(on['requests'])} requests offered tools without cards_block, an on-run's), "
+            f"{off['task']} off r{off['repeat']} (1 of its {len(off['requests'])} requests offered cards_block, an off-run's)"])
+        for r in (on, off):
+            self.assertIsNotNone(turns.arm_offered(r["arm"], r["requests"]))
+        for q in on["requests"][1:]:  # no tool at all: not the arm's
+            q["request"] = dict(q["request"], tools=[])
+        self.assertIsNone(turns.arm_offered("on", on["requests"]))
+
     def test_the_d8_tasks_not_run_leave_it_not_eligible(self):
         d8 = [t for t in TASKS if t["needs"]]
         b5a = self.records(tasks=[t for t in TASKS if not t["needs"]])
@@ -1455,14 +1482,13 @@ class SingleAgent(unittest.TestCase):
         saved = daemon.subprocess.run
 
         def fake(cmd, **k):
-            out = json.dumps({"ok": True, "report": reload}) if "reload-extension" in cmd else "abc\n"
             if cmd[0] == "cargo":  # the build: its binary, where it puts it
                 Path(k["cwd"], "target", "release").mkdir(parents=True)
                 Path(k["cwd"], "target", "release", "cards-eval").write_text("")
-            return type("R", (), {"returncode": 0, "stdout": out, "stderr": ""})()
+            return type("R", (), {"returncode": 0, "stdout": "abc\n", "stderr": ""})()
 
         def contain(argv, cwd, writable, readable=(), env=None, input=None, timeout=120, net=False):  # here, on the host
-            return fake(argv) if "reload-extension" in argv else saved(argv, cwd=cwd, env=env, input=input, capture_output=True, text=True)
+            return saved(argv, cwd=cwd, env=env, input=input, capture_output=True, text=True)
         daemon.subprocess.run = fake
         try:
             with tempfile.TemporaryDirectory() as tmp:
@@ -1470,6 +1496,8 @@ class SingleAgent(unittest.TestCase):
                 synaps.write_text("")
                 iso = daemon.Isolated(synaps, tmp)
                 iso.contain = contain
+                # The reload is the control's frame (daemon.py's "the control"; its wire: test_hoststeps.py's `Control`).
+                iso.control = lambda f, timeout=None: {"type": "extension_reloaded", "report": dict(reload)}
                 iso.install()
                 self.assertEqual(iso.config.read_text(), line, "the config the daemon boots from")
                 self.assertEqual(iso.record["disabled_tools"], list(turns.DELEGATION_TOOLS))

@@ -6,20 +6,31 @@
   its own, so nothing of the user's is read or written and no running
   daemon is touched;
 - the harness talks only to the socket it saw appear in its own runtime
-  directory while the daemon it started is alive, sends nothing on it
-  unless its listener is that daemon (`peer_pid`, the kernel's word), and
-  nothing past `hello` unless the daemon's `welcome` names that daemon's
-  pid;
-- every daemon client command carries that runtime directory and
-  `SYNAPS_DAEMON_AUTOSPAWN=0`, so none can find or start another daemon;
+  directory while the daemon it started is alive, sends nothing on a
+  connection to it unless that connection's listener is that daemon
+  (`connect`: `peer_pid`, the kernel's word, on the connection itself),
+  and nothing past `hello` unless the daemon's `welcome` names that
+  daemon's pid. Its sessions and its control frames alike (**the
+  control**, review #14 round 9, R9-1): the reload and the stop are frames
+  the harness sends itself (`control`), as the engine's own client sends
+  them, never the engine's CLI, which would connect to the path again,
+  unchecked, so a listener the agent put there could answer for the
+  daemon;
+- the daemon carries that runtime directory and
+  `SYNAPS_DAEMON_AUTOSPAWN=0`, so nothing in it can find or start another
+  daemon;
 - its sessions are owned: they end when the harness's connection does.
 
 The plugin is installed as a user installs it: this checkout cloned into
 `<home>/plugins/cards` at its HEAD, then `scripts/setup.sh`. The harness's
 helper, `cards-eval`, is built in the same clone and copied out of it
 before the daemon starts ("The harness's own steps"). Blocks go on and off as
-§1.1 says: `extension.cards.blocks` in the home's config, then
-`synaps daemon reload-extension cards`.
+§1.1 says: `extension.cards.blocks` in the home's config, then the
+extension's reload, as `synaps daemon reload-extension cards` asks for it
+(its `reload_extension` frame, on the harness's checked connection: "the
+control"). That the provider was offered the arm's tools is checked on
+every request (`turns.arm_offered`, in report.py's eligibility), not
+taken from the reload's answer.
 
 **Single-agent** (turns.py's "Single-agent"; review #14 round 4, R4-1):
 the home's config, before the daemon starts, has `disabled_tools` list
@@ -93,7 +104,8 @@ workspace (made from a copy the harness seeds in a directory of its own,
 harness.py's `workspace`), the judge's tests (taskset.py's `judge`, the
 check put in place and the workspace's tests run in it), the home's
 config for each arm (`write_config`, replacing whatever is there) and
-the daemon's client commands (`cli`: the reload and the stop). Its
+nothing else: the reload and the stop are frames, not commands (the
+control). Its
 writable directories are the daemon's own, never a path in one (a link
 could lead anywhere); a link inside resolves in the sandbox, where
 nothing of the user's is; it has a PID namespace of its own, so
@@ -108,6 +120,16 @@ here. Before the daemon starts nothing of the agent's has run, so the
 install's clone, build and reads (run.py's `_block_tools`) are of the
 checkout's own bytes.
 
+**The teardown** (review #14 round 9, R9-3), `stop`: whatever any step
+of it does, every step is taken. The sessions are closed; the stop is
+asked for (the control's `shutdown`), and what it got recorded; the
+daemon's sandbox is waited for, a bounded time, then sent SIGTERM, then
+SIGKILL (bwrap's end is its sandbox's: everything in it is killed with
+it); the log is closed; the runtime directory removed. Each step that
+fails is named in the record's `teardown_failed`, never taken for success,
+and a run whose teardown failed isn't eligible (report.py). A daemon only
+partly started is torn down the same way.
+
 **What a tool can still reach** (the accepted residual): the daemon's own,
 as in any Synaps session. Its environment holds the provider's address and
 the run's credential (the relay's token on the broker, which fetches an
@@ -118,6 +140,7 @@ session's journals. On the broker, nothing long-lived of the user's is in
 the sandbox.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -257,6 +280,48 @@ def peer_pid(sock):
     return struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[0]
 
 
+def connect(sock, host_pid, timeout=None):
+    """A connection to the Unix socket at `sock` whose listener is the
+    daemon started here, `host_pid` its pid out here: checked on this
+    connection, the one the caller sends on, before anything is sent
+    (module docs). The path is in the sandbox's runtime directory, so the
+    agent could have put its own listener there, or a link to another's;
+    then a RuntimeError, and nothing was sent (so too with no `host_pid`:
+    no listener is None). With `timeout`, each wait on the connection is
+    bounded."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.settimeout(timeout)
+        s.connect(str(sock))
+        peer = peer_pid(s)
+    except BaseException:
+        s.close()
+        raise
+    if peer != host_pid:
+        s.close()
+        raise RuntimeError(f"the socket at {sock} isn't the daemon's started here: its listener is pid {peer}, the daemon {host_pid}; "
+                           "nothing was sent")
+    return s
+
+
+def hello(cwd, version, env, name):
+    """A connection's first frame (SynapsCLI `session/wire.rs`, `Hello`): an attaching client's, with the tools' environment."""
+    return {"type": "hello", "protocol_version": PROTOCOL, "cwd": str(cwd), "client_version": version, "env": env,
+            "client": {"kind": "attach", "terminal": None, "instance": str(uuid.uuid4()), "name": name}}
+
+
+def frame(f):
+    return (json.dumps(f, ensure_ascii=False) + "\n").encode()
+
+
+def running(pid, exe):
+    """Whether process `pid` (out here) is still `exe`'s daemon."""
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[:2] == [exe.encode(), b"daemon"]
+    except OSError:
+        return False
+
+
 # The harness's own steps in a sandbox (`Isolated.contain`) are this Python's, isolated (`-I`: no environment variable,
 # user site or working directory on its path), so nothing the agent left in a workspace is imported by them.
 WRITE = "import os, sys\np = sys.argv[1]\nwith open(p + '.b5-new', 'w') as f:\n    f.write(sys.stdin.read())\nos.replace(p + '.b5-new', p)\n"
@@ -293,6 +358,10 @@ class Isolated:
     are checked as it is made, before anything is installed (`mount_plan`;
     review #14 round 8, R8-2), and again with the runtime directory when
     the daemon starts."""
+
+    CONTROL_TIMEOUT = 60  # seconds for a control frame's each wait (the engine's own client gives a reload 60: `RELOAD_EXTENSION_TIMEOUT`)
+    STOP_WAITS = (20, 10, 10)  # seconds the daemon's sandbox is given to end: after its stop, after SIGTERM, after SIGKILL
+    MAX_FRAME = 1 << 20
 
     def __init__(self, synaps, work, env=None, hide=()):
         self.synaps = str(Path(synaps).resolve())
@@ -404,11 +473,49 @@ class Isolated:
         return subprocess.run([tool, *sb, "--", *map(str, argv)], cwd="/", env={"PATH": "/usr/bin:/bin"} if env is None else env,
                               input=input, capture_output=True, text=True, timeout=timeout)
 
-    def cli(self, *args, timeout=120):
-        """`synaps <args>`, a client of the daemon, contained (`contain`):
-        the daemon's own variables, its home, cwd and runtime directory."""
-        return self.contain([self.synaps, *args], self.cwd, [self.home, self.cwd, self.run_dir], readable=[self.synaps], env=self.own_env(),
-                            timeout=timeout)
+    def control(self, f, timeout=None):
+        """One control frame, `f`, to the daemon started here, and its one
+        answer (module docs, "the control"), as the engine's own client
+        sends one (SynapsCLI `0a71ea0d`, `socket_transport.rs`:
+        `Connected::connect` 204-238, then the frame and one reply, 247-252,
+        310-316, 390-401): on a connection of its own, its listener checked
+        on it first (`connect`), `hello`, a `welcome` naming the daemon's
+        pid, then `f`. A RuntimeError if the listener isn't the daemon, it
+        doesn't welcome as it, or an answer doesn't come in `timeout`
+        (`CONTROL_TIMEOUT`) or isn't a frame."""
+        timeout = self.CONTROL_TIMEOUT if timeout is None else timeout
+        if self.sock is None:
+            raise RuntimeError("the daemon made no socket: nothing was sent")
+        s = connect(self.sock, self.host_pid, timeout)
+        try:
+            r = s.makefile("rb")
+
+            def answer(what):
+                try:
+                    line = r.readline(self.MAX_FRAME)
+                except (TimeoutError, socket.timeout):
+                    raise RuntimeError(f"the daemon didn't answer {what} in {timeout}s") from None
+                if not line.endswith(b"\n"):
+                    raise RuntimeError(f"the daemon's answer to {what} {'was cut short' if line else 'never came: it hung up'}")
+                try:
+                    v = json.loads(line)
+                except (ValueError, RecursionError):
+                    v = None
+                if not isinstance(v, dict):
+                    raise RuntimeError(f"the daemon's answer to {what} isn't a frame")
+                return v
+
+            s.sendall(frame(hello(self.cwd, self.version, self.tool_env(), "b5-control")))
+            w = answer("hello")
+            if w.get("type") != "welcome" or w.get("pid") != self.pid:
+                raise RuntimeError(f"not the daemon started here (pid {self.pid}): {json.dumps(w)[:400]}")
+            s.sendall(frame(f))
+            out = answer(f.get("type"))
+            with contextlib.suppress(OSError):  # a stopped daemon has hung up already
+                s.sendall(frame({"type": "bye"}))
+            return out
+        finally:
+            s.close()
 
     def write_config(self, text):
         """The home's config, as `text`, written from inside a sandbox
@@ -448,19 +555,20 @@ class Isolated:
         return self
 
     def blocks(self, on):
-        """Turn blocks on or off (§1.1): the config, then the reload. The
-        extension's tools as the reload reports them."""
+        """Turn blocks on or off (§1.1): the config, then the extension's
+        reload (the control's `reload_extension`; `daemon.rs`
+        `reload_extension` 198-210 sends it). The extension's tools as the
+        daemon's answer, `extension_reloaded`, reports them; any other
+        answer refuses."""
         self.write_config(self.config_base + ("\nextension.cards.blocks = true\n" if on else ""))
-        r = self.cli("daemon", "reload-extension", "cards", "--json")
-        try:
-            out = json.loads(r.stdout)
-        except json.JSONDecodeError:
-            raise RuntimeError(f"reload-extension: {r.stdout[-400:]} {r.stderr[-400:]}") from None
-        tools = sorted((out.get("report") or {}).get("tools") or [])
+        out = self.control({"type": "reload_extension", "extension": "cards"})
+        report = out.get("report") if isinstance(out.get("report"), dict) else {}
+        tools = report.get("tools")
         want = ["cards:block", "cards:ui"] if on else ["cards:ui"]
-        if r.returncode != 0 or out.get("ok") is not True or tools != want:
+        if out.get("type") != "extension_reloaded" or not (isinstance(tools, list) and all(isinstance(x, str) for x in tools)
+                                                          and sorted(tools) == want):
             raise RuntimeError(f"reload-extension, blocks {'on' if on else 'off'}: {json.dumps(out)[:800]}")
-        return tools
+        return sorted(tools)
 
     def session(self, cwd, model, name):
         if self.daemon.poll() is not None:
@@ -470,23 +578,67 @@ class Isolated:
         return s
 
     def stop(self):
+        """The teardown (module docs, "The teardown"), every step whatever
+        another did, a daemon only partly started too. The record, with
+        `daemon_stop` the stop's answer (`bye`) or why there was none,
+        `daemon_ended` how its sandbox ended, and `teardown_failed` every
+        step that failed, by name. It never raises for one."""
+        failed = []
         for s in self.sessions:
-            s.close()
-        stop = None
-        if self.daemon and self.daemon.poll() is None:
-            stop = self.cli("daemon", "stop", timeout=60).returncode
-        if self.daemon:
             try:
-                self.daemon.wait(timeout=20)
-            except subprocess.TimeoutExpired:
-                self.daemon.terminate()
-                self.daemon.wait(timeout=10)
-            self.dlog.close()
+                s.close()
+            except Exception as e:
+                failed.append(f"a session's close: {type(e).__name__}")
+        stop = ended = None
+        if self.daemon is not None and self.daemon.poll() is None:
+            try:
+                out = self.control({"type": "shutdown", "force": False})
+                stop = "bye" if out.get("type") == "bye" else f"answered {json.dumps(out.get('type'))[:60]}, not bye"
+            except Exception as e:  # a listener that isn't the daemon's, no answer, ...: recorded, then the sandbox is ended
+                stop = f"{type(e).__name__}: {str(e)[:300]}"
+            if stop != "bye":
+                failed.append(f"the stop: {stop}")
+            ended = self._end(self.STOP_WAITS[0] if stop == "bye" else 0)  # told nothing, it won't exit: SIGTERM next
+            if ended != "exited":
+                failed.append(f"the daemon's sandbox didn't end after its stop: {ended}")
+        elif self.daemon is not None:
+            ended = "before the stop"
+        if self.host_pid is not None and running(self.host_pid, self.synaps):
+            failed.append(f"the sandbox's daemon, pid {self.host_pid}, outlived its sandbox")
+        dlog = getattr(self, "dlog", None)
+        if dlog is not None:
+            try:
+                dlog.close()
+            except Exception as e:
+                failed.append(f"the daemon's log: {type(e).__name__}")
+        left = False
         if self.run_dir is not None:  # nothing is left in the sandbox to race: rmtree never follows a link
             shutil.rmtree(self.run_dir, ignore_errors=True)
-        self.record.update({"daemon_stop": stop, "daemon_exit": self.daemon.returncode if self.daemon else None,
-                            "runtime_dir_left": self.run_dir is not None and self.run_dir.exists()})
+            left = os.path.lexists(self.run_dir)
+            if left:
+                failed.append(f"the runtime directory is left: {self.run_dir}")
+        self.record.update({"daemon_stop": stop, "daemon_ended": ended, "daemon_exit": self.daemon.returncode if self.daemon is not None else None,
+                            "runtime_dir_left": left, "teardown_failed": failed})
         return self.record
+
+    def _end(self, grace):
+        """The daemon's sandbox ended (`stop`): `grace` seconds to exit,
+        then SIGTERM, then SIGKILL, each waited for (`STOP_WAITS`). How it
+        ended: `exited`, `SIGTERM`, `SIGKILL`, or `alive` if it didn't."""
+        for how, wait in (("exited", grace), ("SIGTERM", self.STOP_WAITS[1]), ("SIGKILL", self.STOP_WAITS[2])):
+            try:
+                if how == "SIGTERM":
+                    self.daemon.terminate()
+                elif how == "SIGKILL":
+                    self.daemon.kill()
+                self.daemon.wait(timeout=wait)
+                return how
+            except subprocess.TimeoutExpired:
+                continue
+            except OSError:  # gone already
+                if self.daemon.poll() is not None:
+                    return how
+        return "alive"
 
 
 class Session:
@@ -503,19 +655,11 @@ class Session:
         if not env:
             raise ValueError("a session's tools take an environment (Isolated.tool_env), never null: "
                              "with none they inherit the daemon's, its provider's credential too")
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.connect(str(sock))
-        # The socket's path is in the sandbox's runtime directory: the agent could have put its own listener there, or a
-        # link to another's. Nothing is sent unless the listener is the daemon started here (module docs).
-        peer = peer_pid(self.sock) if host_pid is not None else None
-        if peer != host_pid:
-            self.sock.close()
-            raise RuntimeError(f"the socket at {sock} isn't the daemon's started here: its listener is pid {peer}, the daemon {host_pid}; "
-                               "nothing was sent")
+        # Nothing is sent unless the listener is the daemon started here, checked on this connection (module docs).
+        self.sock = connect(sock, host_pid)
         self.q = lines_of(self.sock.makefile("r", encoding="utf-8"))
         self.frames, self.events, self.prompts, self.qid, self.t0 = [], [], [], 0, time.monotonic()
-        self.send({"type": "hello", "protocol_version": PROTOCOL, "cwd": str(cwd), "client_version": version, "env": env,
-                   "client": {"kind": "attach", "terminal": None, "instance": str(uuid.uuid4()), "name": name}})
+        self.send(hello(cwd, version, env, name))
         self.welcome = self.next(30)
         if self.welcome.get("type") != "welcome" or self.welcome.get("pid") != pid:
             self.close()
@@ -531,8 +675,8 @@ class Session:
         self.meta = f["meta"]
         self.id = self.meta["id"]
 
-    def send(self, frame):
-        self.sock.sendall((json.dumps(frame, ensure_ascii=False) + "\n").encode())
+    def send(self, f):
+        self.sock.sendall(frame(f))
 
     def cmd(self, cmd):
         self.send({"type": "cmd", "session_id": self.id, "cmd": cmd})

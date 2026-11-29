@@ -328,6 +328,22 @@ def offered(requests):
     return sorted(n for n in names if n)
 
 
+def arm_offered(arm, requests):
+    """Why a run's paid requests weren't offered its arm's tools, or None
+    (review #14 round 9, R9-1): an on-run's every request that offers tools
+    offers the block tool, an off-run's none. The arm is what the provider
+    was offered, not only the reload's word (daemon.py's "the control"). A
+    request offering no tool at all isn't the arm's."""
+    reqs = paid(requests)
+    names = [{(t.get("function") or {}).get("name") if t.get("type") == "function" else t.get("name") for t in q["request"].get("tools") or []}
+             for q in reqs]
+    if arm == "on":
+        wrong = sum(1 for n in names if n and BLOCK_TOOL not in n)
+        return f"{wrong} of its {len(reqs)} requests offered tools without {BLOCK_TOOL}, an on-run's" if wrong else None
+    wrong = sum(1 for n in names if BLOCK_TOOL in n)
+    return f"{wrong} of its {len(reqs)} requests offered {BLOCK_TOOL}, an off-run's" if wrong else None
+
+
 def _worker_report(text):
     """Whether a tool result is a worker's report (`collect.rs` 194-202):
     a JSON object with `handle_id` and `usage`."""

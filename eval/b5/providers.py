@@ -181,6 +181,25 @@ def broken(url, e):
     return RuntimeError(f"{url}: the answer was cut short or broken ({type(e).__name__})")
 
 
+def error_body(e):
+    """An HTTP error's body, `(its first 600 bytes, None)`, or `(None, the
+    error's type)` when reading it breaks: cut short by its length or in a
+    chunk, the connection reset (review #14 round 9, R9-2). Read in a `try`
+    of its own: an error raised in a handler isn't its siblings' to catch."""
+    try:
+        return e.read()[:600], None
+    except (http.client.HTTPException, OSError, ValueError) as broke:
+        return None, type(broke).__name__
+
+
+def refused(url, e, body, broke):
+    """An HTTP error's refusal (`error_body`'s): its status, and its body's
+    first bytes, or, when that broke, its type alone, never its bytes."""
+    if broke is not None:
+        return RuntimeError(f"{url}: HTTP {e.code}, its body cut short or broken ({broke})")
+    return RuntimeError(f"{url}: HTTP {e.code}: {body!r}")
+
+
 def tokens(url, v):
     """`v`, a count of tokens the provider answered: a whole number, 0 or
     more. Anything else (null, a string, true, a fraction) is a
@@ -197,7 +216,7 @@ def post(url, body, headers, timeout=120):
         with broker.urlopen(r, timeout=timeout) as resp:  # a redirect isn't followed (b5/broker.py's "No redirect")
             return json.loads(resp.read())
     except urllib.error.HTTPError as e:
-        raise RuntimeError(f"{url}: HTTP {e.code}: {e.read()[:600]!r}") from None
+        raise refused(url, e, *error_body(e)) from None
     except http.client.HTTPException as e:
         raise broken(url, e) from None
 
@@ -269,14 +288,14 @@ class Broker:
             except http.client.HTTPException as e:  # cut short: never retried, a refusal (R8-4)
                 raise broken(url, e) from None
             except urllib.error.HTTPError as e:
-                text = e.read()[:600]
+                text, broke = error_body(e)  # the status decides what's next; a broken body is no answer (R9-2)
                 if e.code == 401 and not renewed:
                     self.invalidate()
                     renewed = True
                     continue
-                busy = e.code in (429, 529) or (e.code >= 500 and b"overloaded" in text)
+                busy = e.code in (429, 529) or (e.code >= 500 and b"overloaded" in (text or b""))
                 if not busy or attempt == self.TRIES:
-                    raise RuntimeError(f"{url}: HTTP {e.code}: {text!r}") from None
+                    raise refused(url, e, text, broke) from None
                 after = e.headers.get("retry-after") if e.headers else None
                 try:
                     pause = min(max(float(after), 1.0), self.LONGEST_WAIT) if after else wait

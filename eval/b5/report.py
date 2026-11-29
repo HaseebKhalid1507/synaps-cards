@@ -124,7 +124,11 @@ before it not included).
   named, but it can't make a smaller experiment whole (review #14 round 2,
   R2-2). A task with no run at all is named (a D8 task's B5b's: §8.1);
   a missing run of a task that ran is an interrupted run, incomplete, not
-  a smaller experiment, and so is one the budget stopped. Then: every run
+  a smaller experiment, and so is one the budget stopped. The daemon's
+  teardown whole (daemon.py's "The teardown"; review #14 round 9, R9-3):
+  a step that failed is named. Every run offered its arm's tools, request
+  by request (`turns.arm_offered`; R9-1): the arm is what the provider was
+  offered, not only the reload's word. Then: every run
   judged (one pass or fail each: a run with no judgment is missing
   evidence, never a pass); every user-initiated turn of every run measured
   (turns.py: its `idle`, at least one response, every response's usage);
@@ -390,6 +394,13 @@ def eligibility(records, turn_rows, counter, meta, plan, shape):
         out.append(f"{sum(extra.values())} runs the frozen set doesn't have, or twice")
     if meta.get("stopped"):
         out.append(f"the run stopped ({meta['stopped']})")
+    wrong = [(r, why) for r in records if (why := turns.arm_offered(r.get("arm"), r.get("requests")))]
+    if wrong:  # the arm is what the provider was offered, not only the reload's word (review #14 round 9, R9-1)
+        out.append(f"{len(wrong)} runs weren't offered their arm's tools (the arm is what the provider was offered): "
+                   + ", ".join(f"{r['task']} {r['arm']} r{r['repeat']} ({why})" for r, why in wrong))
+    failed = (meta.get("daemon") or {}).get("teardown_failed")
+    if failed:  # a step of the daemon's teardown failed (daemon.py's "The teardown"; review #14 round 9, R9-3)
+        out.append(f"the daemon's teardown failed: {'; '.join(failed)}")
     stopped = [r for r in records if r.get("stopped")]
     if stopped:
         out.append(f"{len(stopped)} runs stopped: " + ", ".join(sorted({r['stopped'] for r in stopped})))
@@ -607,7 +618,8 @@ def pilot(records, meta):
     ok = [r for r in rows if r["measured"] and not r["stopped"]]
     return {
         "meta": meta, "mode": "pilot", "eligible_for_b6": False, "verdict": "pilot",
-        "not_eligible_because": ["a depth pilot: blocks off, each coding task once; a screen, never B6 data"],
+        "not_eligible_because": ["a depth pilot: blocks off, each coding task once; a screen, never B6 data"]
+        + ([f"the daemon's teardown failed: {'; '.join(failed)}"] if (failed := (meta.get("daemon") or {}).get("teardown_failed")) else []),
         "tasks": rows,
         "summary": {"tasks": len(rows), "of": len(coding), "missing": [x for x in coding if x not in {r["task"] for r in rows}],
                     "at_depth": sum(r["rounds"] >= PILOT_DEPTH for r in ok), "need": taskset.CATEGORIES["coding"],
@@ -685,7 +697,7 @@ def markdown(rep):
     m = rep["meta"]
     lines = [f"# B5 report: {m.get('mode')} run, {m.get('model')}",
              "",
-             f"Head `{m.get('head', '?')[:7]}`, task set `{m.get('taskset', '?')[:12]}`, {rep['turns']} user-initiated turns, counter **{m['counter']['kind']}**"
+             f"Head `{str(m.get('head') or '?')[:7]}`, task set `{str(m.get('taskset') or '?')[:12]}`, {rep['turns']} user-initiated turns, counter **{m['counter']['kind']}**"
              + (" (never data)" if m.get("mode") == "dry" else "") + ".",
              ""]
     auth = (m.get("config") or {}).get("auth") or {}

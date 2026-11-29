@@ -55,6 +55,7 @@ of a `remove` of several. So an op's lines are grouped, and it counts once:
   reason, never ops.
 """
 
+import http.client
 import json
 
 from . import calibrate
@@ -78,9 +79,12 @@ def counted(count, body):
     """`count(body)`, a provider's count, as a number of tokens: its
     failure, or an answer that isn't a whole number 0 or more, is
     `Uncounted` (review #14 round 8, R8-4), never an error past the
-    report or a number made up."""
+    report or a number made up: the wire's own errors too, by their type
+    alone (round 9, R9-2)."""
     try:
         v = count(body)
+    except http.client.HTTPException as e:  # the wire's, an adapter's refusal missed (review #14 round 9, R9-2): its type alone
+        raise Uncounted(f"{type(e).__name__}: the answer was cut short or broken") from None
     except COUNT_ERRORS as e:
         raise Uncounted(f"{type(e).__name__}: {str(e)[:300]}") from None
     if not (isinstance(v, int) and not isinstance(v, bool) and v >= 0):

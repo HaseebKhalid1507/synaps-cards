@@ -317,6 +317,8 @@ class Relay:
                 return status, resp.read(), [(k, v) for k, v in resp.headers.items() if k.lower() == "retry-after"]
         except (urllib.error.URLError, OSError) as e:
             return 502, _error(f"the broker is unreachable: {type(e).__name__}"), []
+        except http.client.HTTPException as e:  # its answer cut short, an error's too: no answer (review #14 round 9, R9-2)
+            return 502, _error(f"the broker's answer was cut short or broken ({type(e).__name__})"), []
 
     def close(self):
         """Revoke the run's token, then stop (module docs, "Its lifetime"):

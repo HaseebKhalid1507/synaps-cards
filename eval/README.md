@@ -95,12 +95,34 @@ other name (a hard link).
 "The harness's own steps"; R8-1). What is in the sandbox's writable
 directories is the agent's to change, so once the daemon has started,
 nothing there runs out here: each run's workspace is copied in, its tests
-judged (the workspace's own modules imported), the home's config written
-and the daemon's client commands run, each in a sandbox of its own, with
-the daemon's view, a PID namespace that ends with the step, and no
-network. The harness's `cards-eval` is a copy made before the daemon
-starts, in no sandbox. A work directory a sandbox has had is never used
-again: give each run a new `--work`.
+judged (the workspace's own modules imported) and the home's config
+written, each in a sandbox of its own, with the daemon's view, a PID
+namespace that ends with the step, and no network. The harness's
+`cards-eval` is a copy made before the daemon starts, in no sandbox. A
+work directory a sandbox has had is never used again: give each run a new
+`--work`.
+
+**Nothing is sent to the daemon but on a connection to it** (b5/daemon.py's
+"the control"; R9-1). The socket's path is in the sandbox's runtime
+directory, where the agent could put a listener of its own. Every
+connection the harness makes, a session's and each control frame's (an
+arm's reload, the stop), is checked before anything is sent on it: the
+kernel names its listener (`SO_PEERCRED`), which must be the daemon
+started here, and the daemon's `welcome` must name its pid. The reload
+and the stop are frames the harness sends itself, as the engine's own
+client does, never the engine's CLI, which would connect to the path
+again, unchecked. And a run's arm is what the provider was offered, not
+only the reload's word: a run whose requests weren't offered its arm's
+tools (the block tool on, none off) is named, and the report isn't
+eligible.
+
+**The teardown takes every step, whatever another does** (b5/daemon.py's
+"The teardown"; R9-3): the stop is asked for, then the daemon's sandbox
+ended (SIGTERM, then SIGKILL, each waited for a bounded time), its log
+closed and its runtime directory removed; then the tap, the desk and the
+relay are closed. A step that fails is named in the record's
+`teardown_failed`, the report is written all the same, and it isn't
+eligible.
 
 **What a tool can still reach**, plainly: what any Synaps session's tools
 can. Inside the sandbox, the daemon's own environment holds the

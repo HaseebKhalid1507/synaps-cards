@@ -251,11 +251,11 @@ def dry(a, tasks, frozen):
     work = Path(a.work or tempfile.mkdtemp(prefix="b5-dry-")).resolve()
     work.mkdir(parents=True, exist_ok=True)
     model = scripted.Scripted()
-    iso = daemon.Isolated(a.synaps, work, env={"LOCAL_ENDPOINT": model.url})
-    d = desk.StandIn()
-    d.hello()
     started, st = time.time(), stamp("dry")
     try:  # the scripted model outlives the daemon until the report is written: the definition control counts on it (`finish`)
+        iso = daemon.Isolated(a.synaps, work, env={"LOCAL_ENDPOINT": model.url})
+        d = desk.StandIn()
+        d.hello()
         try:
             iso.install()
             iso.start()
@@ -273,7 +273,7 @@ def dry(a, tasks, frozen):
             records = []
             firsts = run_all(a, tasks, iso, "local/stub", d, work, records, model=model, dry=True, stamp=st)
         finally:
-            rec = iso.stop()
+            rec = teardown(iso)
         return finish(a, work, records, counter, firsts, tasks, frozen, rec, started, st, "local/stub (scripted)",
                       config(a, prov, d, endpoint=False), count_request=lambda body: prov.count(body))
     finally:
@@ -296,11 +296,17 @@ def real(a, tasks, frozen):
     budget = spend.Budget(a.budget_usd, a.model, ledger=work / "paid.jsonl")
     # On the broker, the account's headroom is read first (b5/broker.py): refused, nothing has started.
     prov, tap, env, model_id, guard = upstream(a, budget, work)
+    adapter = None
     try:
         iso = daemon.Isolated(a.synaps, work, env=env, hide=hidden(a))  # its sandbox's mounts checked first (R8-2)
-        the_desk = desk.for_real_run(desk.Process(a.desk))
+        adapter = desk.Process(a.desk)
+        the_desk = desk.for_real_run(adapter)
     except BaseException:
-        close(tap, guard)
+        try:  # a desk refused is closed too (R9-3)
+            if adapter is not None:
+                adapter.close()
+        finally:
+            close(tap, guard)
         raise
     has_d8 = "D8" in the_desk.impl
     for t in tasks:
@@ -341,12 +347,8 @@ def real(a, tasks, frozen):
         except (spend.OverBudget, broker.NoHeadroom) as e:
             stopped = stop_reason(e)
             print(f"stopped: {e}", file=sys.stderr)
-        finally:
-            try:
-                rec = iso.stop()
-            finally:
-                tap.close()
-                the_desk.close()
+        finally:  # every step, whatever another does (review #14 round 9, R9-3): a failed one is named, and the report written
+            rec = teardown(iso, ("the tap", tap.close), ("the desk", the_desk.close))
         rec["spent_usd"], rec["stopped"] = round(budget.spent, 4), stopped
         return finish(a, work, records, counter, firsts, tasks, frozen, rec, started, st, a.model,
                       config(a, prov, the_desk, endpoint=prov.has_endpoint), guard=guard, count_request=prov.count)
@@ -415,9 +417,35 @@ def hidden(a):
 
 
 def close(tap, guard):
-    tap.close()
-    if guard is not None:
-        guard.close()
+    try:
+        tap.close()
+    finally:
+        if guard is not None:
+            guard.close()
+
+
+def teardown(iso, *closes):
+    """The daemon's teardown (`Isolated.stop`, which records a step that
+    fails, never raising for it), then each of `closes`, `(name, close)`,
+    every one whatever another raised (review #14 round 9, R9-3). The
+    daemon's record: each failure named in its `teardown_failed`, never
+    taken for success (report.py: the run isn't eligible)."""
+    try:
+        rec = iso.stop()
+    except Exception as e:
+        rec = dict(getattr(iso, "record", None) or {})
+        rec.update({"daemon_exit": None, "teardown_failed": [f"the daemon's stop: {type(e).__name__}: {str(e)[:300]}"]})
+    for name, close_it in closes:
+        try:
+            close_it()
+        except Exception as e:
+            rec.setdefault("teardown_failed", []).append(f"{name}'s close: {type(e).__name__}: {str(e)[:300]}")
+    return rec
+
+
+def clean(rec):
+    """Whether the daemon's teardown was: it exited, its runtime directory gone, no step failed."""
+    return rec.get("daemon_exit") is not None and not rec.get("runtime_dir_left") and not rec.get("teardown_failed")
 
 
 def stop_reason(e):
@@ -454,9 +482,13 @@ def pilot(a, tasks, frozen):
     work.mkdir(parents=True, exist_ok=True)
     budget = spend.Budget(a.budget_usd, a.model, ledger=work / "paid.jsonl")
     prov, tap, env, model_id, guard = upstream(a, budget, work)  # on the broker, the preflight first (b5/broker.py)
-    the_desk = desk.StandIn()  # blocks off: nothing rides, the text goes as typed
-    the_desk.hello()
-    iso = daemon.Isolated(a.synaps, work, env=env, hide=hidden(a))
+    try:  # made in the try, so a refusal (its mounts: R8-2) still closes the tap and revokes the relay (R9-3)
+        the_desk = desk.StandIn()  # blocks off: nothing rides, the text goes as typed
+        the_desk.hello()
+        iso = daemon.Isolated(a.synaps, work, env=env, hide=hidden(a))
+    except BaseException:
+        close(tap, guard)
+        raise
     started, records, stopped, st = time.time(), [], None, stamp("pilot")
     try:
         iso.install()
@@ -467,9 +499,12 @@ def pilot(a, tasks, frozen):
     except (spend.OverBudget, broker.NoHeadroom) as e:
         stopped = stop_reason(e)
         print(f"stopped: {e}", file=sys.stderr)
-    finally:
-        rec = iso.stop()
-        close(tap, guard)
+    finally:  # every step, whatever another does (review #14 round 9, R9-3); the pilot's report makes no call, so the relay goes now
+        try:
+            rec = teardown(iso, ("the tap", tap.close), ("the desk", the_desk.close))
+        finally:
+            if guard is not None:
+                guard.close()
     rec["spent_usd"], rec["stopped"] = round(budget.spent, 4), stopped
     rec.update(boundary_record(guard))
     meta = {"mode": st["mode"], "experiment": st["experiment"], "model": a.model, "head": rec.get("head"), "head_dirty": rec.get("head_dirty"), "taskset": frozen,
@@ -481,7 +516,7 @@ def pilot(a, tasks, frozen):
     (work / "pilot.md").write_text(report.pilot_markdown(rep))
     print(report.pilot_markdown(rep))
     print(f"work: {work}")
-    return 0 if records and rec.get("daemon_exit") is not None and not rec.get("runtime_dir_left") else 1
+    return 0 if records and clean(rec) else 1
 
 
 def config(a, prov, the_desk, endpoint):
@@ -552,8 +587,10 @@ BOUNDARY_RECORD = {
                   "daemon and the harness's own calls get the relay and a token minted for the run, revoked when the run's report "
                   "is written; no credential-bearing request follows a redirect; the daemon and every tool run in a sandbox (a PID "
                   "namespace and a filesystem of their own: no process or file of the user's outside it, every mount checked), and so "
-                  "does every step of the harness's on the sandbox's files (its workspaces, judges, config and client commands); the "
-                  "harness's cards-eval is its own copy; every session's tools get the daemon's own variables, none of the provider's",
+                  "does every step of the harness's on the sandbox's files (its workspaces, judges and config); nothing is sent to the "
+                  "daemon but on a connection whose listener the kernel names as it, its sessions' and its reload's and stop's alike, "
+                  "never through the engine's CLI; the harness's cards-eval is its own copy; every session's tools get the daemon's own "
+                  "variables, none of the provider's",
     "residual": "inside the sandbox, the daemon's own environment holds the relay's address and the run's token, so a tool can "
                 "fetch an access token of the pinned account, short-lived, while the run lasts; nothing long-lived is in reach",
     "headroom": {"refuse_at_percent": broker.REFUSE_AT, "max_age_s": broker.MAX_AGE_MS // 1000, "skew_s": broker.SKEW_MS // 1000,
@@ -674,7 +711,7 @@ def finish(a, work, records, counter, firsts, tasks, frozen, daemon_rec, started
     (work / "report.json").write_text(json.dumps(rep, indent=1, ensure_ascii=False))
     (work / "report.md").write_text(report.markdown(rep))
     print(report.markdown(rep))
-    ok = bool(records) and daemon_rec.get("daemon_exit") is not None and not daemon_rec.get("runtime_dir_left")
+    ok = bool(records) and clean(daemon_rec)
     print(f"work: {work}")
     return 0 if ok else 1
 
