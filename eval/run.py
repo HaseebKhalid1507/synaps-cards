@@ -65,9 +65,10 @@ holds a task to.
 
 **The pilot's credential** is the provider's key (`ANTHROPIC_API_KEY`), or,
 with `--auth broker`, an OAuth login vended by a Synaps auth broker: the
-harness takes the broker's `SYNAPS_AUTH_ENDPOINT` and
-`SYNAPS_MACHINE_TOKEN` from the environment (never the command line), and
-the daemon fetches its access tokens itself (SynapsCLI `0a71ea0d`,
+harness takes the broker's address, `SYNAPS_AUTH_ENDPOINT`, from the
+environment, and its machine token from a file (`--machine-token-file`,
+0600, the user's; never the environment, nor the command line), and the
+daemon fetches its access tokens itself (SynapsCLI `0a71ea0d`,
 `core/config.rs` 523-533) through the harness's relay (b5/broker.py).
 It still reaches the provider through the tap, and every
 response is still charged at list price, though OAuth isn't billed per
@@ -91,18 +92,35 @@ every token it fetches is that account's (SynapsCLI `0a71ea0d`,
 `core/auth/account.rs` 366-386: the variable comes before the config).
 `auto` isn't a pin, so it's refused. The record names the label.
 
-**The broker's credential** (review #14 round 6, R6-1) never reaches the
-agent. The machine token is held by the harness's relay alone
-(b5/broker.py's `Relay`): the daemon, and a real run's own calls, get the
-relay's loopback address and a token minted for the run, dead once the
-run ends, and the relay passes on only the run's own requests (`/token`
-and `/usage/snapshot`, for the pinned account). Every session's tools
-spawn with the daemon's own variables, none of the provider's
-(b5/daemon.py's "The tools' environment"), so a shell's `env` shows no
-credential, the run's token included. And a credential is taken out of
-the harness's own environment as it is read (a key too), so nothing the
-harness starts (git, the plugin's setup and build, the desk, `cards-eval`)
-inherits it. **Headroom** (R6-2): the engine never holds an account the
+**The broker's credential** (review #14 round 6, R6-1; round 7, R7-1 to
+R7-3) never reaches the agent. The machine token is read from its file,
+never the environment, whose starting copy stays readable in
+`/proc/<pid>/environ` (one there is refused), and is held by the
+harness's relay alone (b5/broker.py's module docs): the daemon, and a
+real run's own calls, get the relay's loopback address and a token minted
+for the run, and the relay passes on only the run's own requests
+(`/token` and `/usage/snapshot`, for the pinned account), follows no
+redirect, and is revoked when the run ends, on its open connections too.
+**The daemon and every tool it starts run in a sandbox** (b5/daemon.py's
+"The sandbox", every run's, dry or real): a PID namespace of its own, so
+the harness, its relay and every other process of the user's are not
+there to read; a filesystem with the system's directories read-only and
+the run's own home, workspaces and runtime directory, so the user's home,
+`~/.synaps-cli` and the machine token's file don't exist in it; and
+nothing in it outlives the daemon. Every session's tools spawn with the
+daemon's own variables, none of the provider's (b5/daemon.py's "The
+tools' environment"), so a shell's `env` shows no credential, the run's
+token included. And a credential is taken out of the harness's own
+environment as it is read (a key too), so nothing the harness starts
+(git, the plugin's setup and build, the desk, `cards-eval`) inherits it.
+**The accepted residual**, as in any Synaps session: inside the sandbox,
+the daemon's own environment holds the relay's address and the run's
+token, so a tool the agent runs can reach them, and through the relay an
+access token of the pinned account, short-lived, while the run lasts. No
+long-lived credential (the machine token, the user's config and logins,
+the broker's files) is in its reach. A real run's relay outlives the
+daemon until the report is written (R7-5): the report's counting may need
+a token, and nothing of the agent's is left by then. **Headroom** (R6-2): the engine never holds an account the
 user pinned, so the harness reads the account's usage snapshot itself,
 through the relay: before anything starts (refused, nothing has run or
 been spent), before a real run's calibration, and before every run of the
@@ -172,8 +190,10 @@ def main(argv=None):
     ap.add_argument("--budget-usd", type=float)
     ap.add_argument("--auth", choices=AUTHS, default="key",
                     help="anthropic: the daemon's credential, the provider's key (ANTHROPIC_API_KEY) or a Synaps auth broker's "
-                         "OAuth (SYNAPS_AUTH_ENDPOINT, SYNAPS_MACHINE_TOKEN): the pilot's only (module docs)")
+                         "OAuth (SYNAPS_AUTH_ENDPOINT, and --machine-token-file): the pilot's only (module docs)")
     ap.add_argument("--broker-account", help="with --auth broker: the broker's account to pin the run to, by label")
+    ap.add_argument("--machine-token-file", help="with --auth broker: the broker's machine token, a 0600 file of yours holding it "
+                                                 "alone; never the environment (module docs, \"The broker's credential\")")
     ap.add_argument("--allow-real-run-on-broker", action="store_true",
                     help="with --auth broker: let a real run use the broker, its own provider calls too (module docs)")
     ap.add_argument("--approved", help="MODEL@USD: the approval of this model and budget, written out")
@@ -197,6 +217,8 @@ def main(argv=None):
     a.broker_account = (a.broker_account or "").strip() or None
     if (a.auth == "broker") != bool(a.broker_account) or a.broker_account == "auto":
         ap.error("--auth broker takes --broker-account LABEL, an account of the broker's (not auto), and nothing else does")
+    if (a.auth == "broker") != bool(a.machine_token_file):
+        ap.error("--auth broker takes --machine-token-file PATH, the machine token's file, and nothing else does")
     if not a.synaps:
         ap.error("--synaps is required for a run")
     tasks = taskset.load()
@@ -278,48 +300,55 @@ def real(a, tasks, frozen):
     for t in tasks:
         if has_d8 and t["needs"] == ["D8"]:
             t["needs"] = []
-    iso = daemon.Isolated(a.synaps, work, env=env)
+    iso = daemon.Isolated(a.synaps, work, env=env, hide=hidden(a))
     started = time.time()
     records, definition, stopped, st = [], None, None, stamp("real")
     counter = count.NoCounter("the run stopped before its calibration finished")
+    # The relay outlives the daemon until the report is written: its counting may need a token (review #14 round 7,
+    # R7-5), and nothing the agent started is left to use it (daemon.py's "The sandbox"). Then it is revoked, whatever happened.
     try:
-        iso.install()
-        iso.start()
-        if guard is not None:
-            guard.check("before the calibration")
-        tools = _block_tools(iso)
-        calls, _ = calibrate.load()
-        # The output control (calibrate.py): a call's framing on output; paid
-        # with an endpoint too, so each request is charged as a probe.
-        if prov.has_endpoint:
-            framing, raw = calibrate.endpoint(calls, tools, prov.count)
-            counter = count.Endpoint(prov.count, tools, framing, raw)
-            counter.output = calibrate.output_control(calls, tools, prov.force, counter.text)
-            counter.models = tuple(sorted(prov.models))
-            body = {"framing": framing, **raw, "output_control": counter.output}
-        else:
-            px = proxy.get(a.proxy)
-            fit, raw = calibrate.calibrate(calls, tools, prov.count, px, a.proxy)
-            out = calibrate.output_control(calls, tools, prov.force, lambda s: fit.ratio * px(s))
-            fit.models = tuple(sorted(prov.models))
-            counter = count.Calibrated(fit, px, out)
-            body = {"fit": fit.summary(), **raw, "output_control": out}
-        (work / "calibration.json").write_text(json.dumps({"config": calibrate.config(prov, tools), "counter": counter.describe(),
-                                                           **body}, indent=1))
-        tap.take()
-        definition = run_all(a, tasks, iso, model_id, the_desk, work, records, tap=tap, budget=budget,
-                             count_request=prov.count, stamp=st, guard=guard)
-    except (spend.OverBudget, broker.NoHeadroom) as e:
-        stopped = stop_reason(e)
-        print(f"stopped: {e}", file=sys.stderr)
+        try:
+            iso.install()
+            iso.start()
+            if guard is not None:
+                guard.check("before the calibration")
+            tools = _block_tools(iso)
+            calls, _ = calibrate.load()
+            # The output control (calibrate.py): a call's framing on output; paid
+            # with an endpoint too, so each request is charged as a probe.
+            if prov.has_endpoint:
+                framing, raw = calibrate.endpoint(calls, tools, prov.count)
+                counter = count.Endpoint(prov.count, tools, framing, raw)
+                counter.output = calibrate.output_control(calls, tools, prov.force, counter.text)
+                counter.models = tuple(sorted(prov.models))
+                body = {"framing": framing, **raw, "output_control": counter.output}
+            else:
+                px = proxy.get(a.proxy)
+                fit, raw = calibrate.calibrate(calls, tools, prov.count, px, a.proxy)
+                out = calibrate.output_control(calls, tools, prov.force, lambda s: fit.ratio * px(s))
+                fit.models = tuple(sorted(prov.models))
+                counter = count.Calibrated(fit, px, out)
+                body = {"fit": fit.summary(), **raw, "output_control": out}
+            (work / "calibration.json").write_text(json.dumps({"config": calibrate.config(prov, tools), "counter": counter.describe(),
+                                                               **body}, indent=1))
+            tap.take()
+            definition = run_all(a, tasks, iso, model_id, the_desk, work, records, tap=tap, budget=budget,
+                                 count_request=prov.count, stamp=st, guard=guard)
+        except (spend.OverBudget, broker.NoHeadroom) as e:
+            stopped = stop_reason(e)
+            print(f"stopped: {e}", file=sys.stderr)
+        finally:
+            try:
+                rec = iso.stop()
+            finally:
+                tap.close()
+                the_desk.close()
+        rec["spent_usd"], rec["stopped"] = round(budget.spent, 4), stopped
+        return finish(a, work, records, counter, definition, tasks, frozen, rec, started, st, a.model,
+                      config(a, prov, the_desk, endpoint=prov.has_endpoint), guard=guard)
     finally:
-        rec = iso.stop()
-        close(tap, guard)
-        the_desk.close()
-    rec["spent_usd"], rec["stopped"] = round(budget.spent, 4), stopped
-    rec.update(boundary_record(guard))
-    return finish(a, work, records, counter, definition, tasks, frozen, rec, started, st, a.model,
-                  config(a, prov, the_desk, endpoint=prov.has_endpoint))
+        if guard is not None:
+            guard.close()
 
 
 def upstream(a, budget, work=None):
@@ -332,10 +361,20 @@ def upstream(a, budget, work=None):
     the desk, `cards-eval`) inherits it (module docs, "The broker's
     credential")."""
     if a.provider == "anthropic" and getattr(a, "auth", "key") == "broker":
-        cred = {k: (os.environ.pop(k, None) or "").strip() for k in BROKER_ENV}
-        if not all(cred.values()):
-            raise SystemExit(f"--auth broker takes {' and '.join(BROKER_ENV)} in the environment")
-        relay = broker.Relay(cred["SYNAPS_AUTH_ENDPOINT"], cred["SYNAPS_MACHINE_TOKEN"], a.broker_account)
+        # The machine token is its file's, never the environment's: a process's starting environment stays readable in
+        # /proc/<pid>/environ for its life, whatever it pops (review #14 round 7, R7-1). One there refuses, before anything.
+        if "SYNAPS_MACHINE_TOKEN" in os.environ:
+            raise SystemExit("--auth broker reads the machine token from --machine-token-file, never the environment: "
+                             "a process's starting environment stays readable (/proc/<pid>/environ) for its life. "
+                             "Unset SYNAPS_MACHINE_TOKEN")
+        endpoint = (os.environ.pop("SYNAPS_AUTH_ENDPOINT", None) or "").strip()
+        if not endpoint:
+            raise SystemExit("--auth broker takes the broker's address, SYNAPS_AUTH_ENDPOINT, in the environment")
+        try:
+            machine = broker.read_token(getattr(a, "machine_token_file", None))
+        except ValueError as e:
+            raise SystemExit(f"--auth broker, the machine token: {e}") from None
+        relay = broker.Relay(endpoint, machine, a.broker_account)
         guard = broker.Guard(relay, a.model, work)
         try:
             guard.check("before the run")
@@ -360,6 +399,12 @@ def upstream(a, budget, work=None):
     prov = providers.OpenAICompatible(a.model, a.base_url, os.environ.get("OPENAI_API_KEY"), on_usage=budget.paid("probe"))
     tap = providers.Tap(a.base_url)
     return prov, tap, {"LOCAL_ENDPOINT": tap.url}, f"local/{a.model}", None
+
+
+def hidden(a):
+    """What a run's sandbox must not show, beside ~/.synaps-cli (daemon.py's
+    "The sandbox"): on the broker, the machine token's file."""
+    return [a.machine_token_file] if getattr(a, "machine_token_file", None) else []
 
 
 def close(tap, guard):
@@ -404,7 +449,7 @@ def pilot(a, tasks, frozen):
     prov, tap, env, model_id, guard = upstream(a, budget, work)  # on the broker, the preflight first (b5/broker.py)
     the_desk = desk.StandIn()  # blocks off: nothing rides, the text goes as typed
     the_desk.hello()
-    iso = daemon.Isolated(a.synaps, work, env=env)
+    iso = daemon.Isolated(a.synaps, work, env=env, hide=hidden(a))
     started, records, stopped, st = time.time(), [], None, stamp("pilot")
     try:
         iso.install()
@@ -475,7 +520,7 @@ def _block_tools(iso):
 
 MODES = ("dry", "real", "pilot")
 AUTHS = ("key", "broker")
-BROKER_ENV = ("SYNAPS_AUTH_ENDPOINT", "SYNAPS_MACHINE_TOKEN")
+BROKER_ENV = ("SYNAPS_AUTH_ENDPOINT",)  # the broker's address: the machine token is a file's (module docs)
 # The record's word for each (module docs, "The pilot's credential"): what it was, never its value.
 AUTH_RECORD = {
     "key": {"credential": "the provider's key", "deviation": None},
@@ -496,8 +541,13 @@ AUTH_RECORD = {
 
 # A broker run's credential boundary and headroom guard (b5/broker.py), as the record says them: nonsecret.
 BOUNDARY_RECORD = {
-    "credential": "the machine token stays in the harness's relay; the daemon and the harness's own calls get the relay and a "
-                  "token minted for the run, and every session's tools get the daemon's own variables, none of the provider's",
+    "credential": "the machine token is read from its 0600 file, never the environment, and stays in the harness's relay; the "
+                  "daemon and the harness's own calls get the relay and a token minted for the run, revoked when the run's report "
+                  "is written; no credential-bearing request follows a redirect; the daemon and every tool run in a sandbox (a PID "
+                  "namespace and a filesystem of their own: no process or file of the user's outside it), and every session's tools "
+                  "get the daemon's own variables, none of the provider's",
+    "residual": "inside the sandbox, the daemon's own environment holds the relay's address and the run's token, so a tool can "
+                "fetch an access token of the pinned account, short-lived, while the run lasts; nothing long-lived is in reach",
     "headroom": {"refuse_at_percent": broker.REFUSE_AT, "max_age_s": broker.MAX_AGE_MS // 1000, "skew_s": broker.SKEW_MS // 1000,
                  "read": "before the run, before a real run's calibration, and before every run of the plan"},
 }
@@ -577,14 +627,22 @@ def run_all(a, tasks, iso, model_id, the_desk, work, records, *, stamp, model=No
     return definition
 
 
-def finish(a, work, records, counter, definition, tasks, frozen, daemon_rec, started, st, model, cfg=None):
+def finish(a, work, records, counter, definition, tasks, frozen, daemon_rec, started, st, model, cfg=None, guard=None):
     # Eligibility checks the runs against the prescribed plan: three repeats, whatever --repeats was.
     order, not_run = harness.plan(tasks, len(report.REPEATS))
     meta = {"mode": st["mode"], "experiment": st["experiment"], "model": model, "head": daemon_rec.get("head"), "taskset": frozen, "repeats": a.repeats,
             "synaps": daemon_rec.get("synaps_version"), "synaps_sha256": daemon_rec.get("synaps_sha256"),
             "head_dirty": daemon_rec.get("head_dirty"), "daemon": daemon_rec, "config": cfg or {},
             "secs": round(time.time() - started, 1), "stopped": daemon_rec.get("stopped")}
-    rep = report.build(records, counter, definition, not_run, meta, plan=[(t["id"], arm, r + 1) for r, t, arm in order])
+    plan = [(t["id"], arm, r + 1) for r, t, arm in order]
+    try:
+        rep = report.build(records, counter, definition, not_run, meta, plan=plan)
+    except count.Uncounted as e:
+        # The report's counting failed for good (review #14 round 7, R7-5): it is written all the same, its turns
+        # unattributed, the counter none, and so ineligible, the reason named.
+        rep = report.build(records, count.NoCounter(f"the report's counting failed ({e})"), definition, not_run, meta, plan=plan)
+    # A broker run's guard and relay, their last use the report's (`boundary_record`).
+    rep["meta"]["daemon"].update(boundary_record(guard))
     (work / "report.json").write_text(json.dumps(rep, indent=1, ensure_ascii=False))
     (work / "report.md").write_text(report.markdown(rep))
     print(report.markdown(rep))

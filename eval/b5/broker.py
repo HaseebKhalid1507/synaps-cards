@@ -1,26 +1,62 @@
 """A Synaps auth broker's credential, kept from the agent, and the pinned
-account's headroom (review #14 round 6, R6-1 and R6-2).
+account's headroom (review #14 round 6, R6-1 and R6-2; round 7, R7-1 to
+R7-4).
 
-**The relay** (`Relay`) is a broker run's credential boundary. The machine
-token (`SYNAPS_MACHINE_TOKEN`) is held here, in the harness's memory, and
-nowhere else: the daemon gets the relay's loopback address and a token
-minted for this run (`Relay.token`, 32 random bytes), dead once the relay
-closes, and so do the harness's own calls (run.py's `upstream`). A request
-is relayed only if it carries the run's token, is one the engine or the
-harness makes (`GET /token`, `GET /usage/snapshot`), and names exactly the
-provider (`anthropic`) and the pinned account. The machine token replaces
-the run's on the way out. Anything else is refused before it reaches the
-broker. `/token` is rate-guarded (`TOKEN_LIMIT` a minute, then 429 with a
-`retry-after`), so a confused client can't hammer the shared broker. `log`
-keeps each request's method, route and status, never a header, a query's
-values or a body (a `/token` body is an access token).
+**The machine token** (R7-1) is read from its file (`read_token`,
+`--machine-token-file`), never the environment: a process's starting
+environment stays readable in `/proc/<pid>/environ` for its life, whatever
+it pops later, so a broker run with `SYNAPS_MACHINE_TOKEN` in its
+environment is refused. The file must be a regular file of the user's,
+not a symlink, that no one else can read or write (0600 or tighter),
+holding the token alone. It is held in the harness's memory, by the relay
+alone, and no tool can reach that: the daemon and everything it starts run
+in a sandbox, in a PID namespace without the harness and with none of the
+user's files, the token's file included (daemon.py's "The sandbox").
 
-The relay narrows what a run can reach; it isn't a sandbox. The daemon
-fetches real access tokens through it, and a process of the same user can
-read another's memory and its environment (`/proc`). So the tools'
-environment is kept clean too (daemon.py's "The tools' environment"): a
-tool's ordinary output (an `env`, a `printenv`) carries no credential, the
-run's token included.
+**The relay** (`Relay`) is a broker run's credential boundary: the
+daemon gets the relay's loopback address and a token minted for this run
+(`Relay.token`, 32 random bytes), and so do the harness's own calls
+(run.py's `upstream`). A request is relayed only if it carries the run's
+token, is one the engine or the harness makes (`GET /token`, `GET
+/usage/snapshot`), and names exactly the provider (`anthropic`) and the
+pinned account. The machine token replaces the run's on the way out.
+Anything else is refused before it reaches the broker. `/token` is
+rate-guarded (`TOKEN_LIMIT` a minute, then 429 with a `retry-after`), so a
+confused client can't hammer the shared broker. `log` keeps each
+request's method, route and status, never a header, a query's values or a
+body (a `/token` body is an access token).
+
+**No redirect** (R7-2). Every request of the harness's that bears a
+credential (the relay's on the machine token, a real run's own on the
+run's token, an access token or a key, and the tap's on the daemon's)
+goes through `urlopen`, which follows no redirect: a bearer is never
+replayed to a `location`, on another origin or this one, past the route
+and account the request was checked for (SynapsCLI `0a71ea0d`'s broker
+client is no-redirect for the same reason, `core/auth/broker.rs`
+4745-4753). The relay answers a broker's 3xx with a 502, and the tap a
+provider's, neither passing the `location` on to a client that could
+follow it.
+
+**Its lifetime** (R7-3). `close()` revokes the run's token first: from
+then on every request is refused (401), on a connection accepted before
+too, and nothing more reaches the broker. A request in flight has
+`DRAIN_S` to finish, and its answer is dropped (a 401), never delivered;
+then every connection still open is cut and the machine token let go
+(Python can't wipe a string: the reference is dropped). The relay keeps
+no connection alive past one reply (`connection: close`). A real run
+closes it only after its report is written (run.py's `real`, R7-5): the
+report's counting fetches tokens too, and by then the daemon's sandbox,
+and every process the agent started in it, is gone.
+
+**What a tool can still reach** (the accepted residual, as in any Synaps
+session): the daemon's own environment, inside its sandbox, holds the
+relay's address and the run's token, so a tool the agent runs could fetch
+an access token of the pinned account through the relay while it lives.
+That token is short-lived and the provider's, and revoking the relay can't
+revoke one already fetched (it lives to its own expiry). The `/token`
+limit bounds the fetching, not what a fetched token is used for. Neither
+the machine token, nor any file or process of the user's outside the
+sandbox, is in a tool's reach.
 
 **Headroom** (`headroom`, `Guard`). The engine never holds an account the
 user chose (SynapsCLI `0a71ea0d`, `core/auth/broker.rs` 2549-2567 and
@@ -31,9 +67,23 @@ the calibration and any task) and again before every run of the plan. A
 reading is the broker's normalized usage snapshot (`GET
 /usage/snapshot?provider=anthropic&account=LABEL`; `core/auth/usage.rs`
 493-522). It has headroom only if all of these hold; anything else
-refuses, so an unreadable, stale or partial reading fails closed:
-- it was read (HTTP 200, a JSON object) and is the pinned account's
-  (`provider` and `account`);
+refuses, so an unreadable, stale, partial or malformed reading fails
+closed:
+- it was read (HTTP 200, a JSON object, no NaN or Infinity in it) and is
+  the pinned account's (`provider` and `account`);
+- it is the schema (`malformed`, R7-4), checked whole before any window
+  is chosen: `schema_version` 1; `windows` and `model_availability`
+  lists; every window an object with an id, a scope of the schema's
+  (`account`, `model` naming one, `feature` naming one; `usage.rs`
+  353-361), a `used_percent` valid (a finite number in 0..=100: the
+  engine's `UsedPercent::from_f64`, 318-328, clamps an overrun to 100 and
+  keeps anything else unknown) or unknown with its reason, and a
+  `limit_reached` and `limit_status` of their types or null; every
+  availability entry naming a model and one of the schema's words. A
+  window this guard can't read could be the one that binds, so it isn't
+  passed over. Fields it doesn't read are left alone, and a well-formed
+  window of another model's or a feature's is ignored, as the engine's
+  verdict ignores it;
 - it is fresh: `observed_at` at most `MAX_AGE_MS` old and at most
   `SKEW_MS` ahead of this clock (the broker never serves a reading over
   60 s old, `broker.rs` 2027; the minute ahead is for two machines'
@@ -56,7 +106,11 @@ verdict). A snapshot holds no credential (`usage.rs` 493: "secret-free").
 """
 
 import json
+import math
+import os
 import secrets
+import socket
+import stat
 import threading
 import time
 import urllib.error
@@ -65,9 +119,69 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PROVIDER = "anthropic"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect isn't followed (module docs, "No redirect"): a 3xx comes
+    back as the HTTPError it is."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def urlopen(req, timeout):
+    """`urllib.request.urlopen`, following no redirect (module docs, "No
+    redirect"): every request of the harness's that bears a credential
+    goes through it."""
+    return _OPENER.open(req, timeout=timeout)
+
+
+def redirect(status):
+    """Whether `status` is a redirect's."""
+    return status is not None and 300 <= status < 400
 REFUSE_AT = 90.0  # a window this used (percent) or more refuses (module docs)
 MAX_AGE_MS = 5 * 60 * 1000
 SKEW_MS = 60 * 1000
+
+
+def read_token(path):
+    """The machine token, read from `path` (module docs, "The machine
+    token"): a regular file of this user's, never a symlink, that no one
+    else can read or write (0600 or tighter), holding the token alone.
+    Raises ValueError naming what's wrong, never the content. Its owner
+    and mode are POSIX's (elsewhere a broker run can't start its daemon:
+    the sandbox is Linux's)."""
+    if not path:
+        raise ValueError("no file is named (--machine-token-file PATH)")
+    try:
+        # Never a symlink; never blocking on a FIFO (refused next: not a regular file).
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError as e:
+        raise ValueError(f"its file can't be opened: {e.strerror} (a symlink isn't followed)") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("its file isn't a regular file")
+        posix = os.name == "posix"
+        if posix and st.st_uid != os.geteuid():
+            raise ValueError("its file isn't yours")
+        if posix and st.st_mode & 0o077:
+            raise ValueError(f"its file is open to others (mode {stat.S_IMODE(st.st_mode):04o}): chmod 600 it")
+        raw = b""
+        while chunk := os.read(fd, 65536):
+            raw += chunk
+    finally:
+        os.close(fd)
+    try:
+        token = raw.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        raise ValueError("its file isn't UTF-8") from None
+    if not token or any(c.isspace() for c in token):
+        raise ValueError("its file doesn't hold one token alone")
+    return token
 
 
 class Relay:
@@ -77,13 +191,15 @@ class Relay:
 
     ROUTES = ("/token", "/usage/snapshot")
     TOKEN_LIMIT = 30  # /token requests a minute
+    DRAIN_S = 5.0  # how long close() lets a request in flight finish (its answer dropped) before it cuts the connection
 
     def __init__(self, endpoint, machine_token, account, clock=time.monotonic):
         if not (endpoint and machine_token and account) or account == "auto":
             raise ValueError("a relay takes the broker's endpoint, its machine token and an account label (not auto)")
         self.endpoint, self._machine, self.account, self.clock = endpoint.rstrip("/"), machine_token, account, clock
-        self.token = secrets.token_hex(32)  # the run's: dead once the relay closes
-        self.log, self._recent, self._lock = [], [], threading.Lock()
+        self.token = secrets.token_hex(32)  # the run's: revoked when the relay closes (module docs, "Its lifetime")
+        self.log, self._recent, self._lock = [], [], threading.RLock()
+        self.closed, self._conns, self._busy = False, set(), 0
         relay = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -92,6 +208,18 @@ class Relay:
             def log_message(self, *a):
                 pass
 
+            def setup(self):
+                super().setup()
+                with relay._lock:
+                    relay._conns.add(self.connection)
+
+            def finish(self):
+                try:
+                    super().finish()
+                finally:
+                    with relay._lock:
+                        relay._conns.discard(self.connection)
+
             def do_GET(self):
                 relay._serve(self)
 
@@ -99,7 +227,11 @@ class Relay:
                 self.rfile.read(int(self.headers.get("content-length") or 0))
                 relay._serve(self)
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        class Server(ThreadingHTTPServer):
+            def handle_error(self, request, client_address):
+                pass  # a connection cut at close (module docs, "Its lifetime"): nothing to say
+
+        self.server = Server(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     def __repr__(self):
@@ -111,6 +243,8 @@ class Relay:
 
     def refuses(self, method, path, authorization):
         """Why a request isn't relayed, `(status, reason)`, or None."""
+        if self.closed:
+            return 401, "the relay is closed"
         if authorization != f"Bearer {self.token}":
             return 401, "not this run's token"
         route, _, query = path.partition("?")
@@ -127,42 +261,86 @@ class Relay:
         return None
 
     def _serve(self, h):
-        route, headers = h.path.partition("?")[0], []
-        why = self.refuses(h.command, h.path, h.headers.get("authorization"))
+        route = h.path.partition("?")[0]
+        with self._lock:  # admitted, or not, as one step with close's revocation
+            why = self.refuses(h.command, h.path, h.headers.get("authorization"))
+            machine = self._machine
+            if why is None:
+                self._busy += 1
         if why is not None:
-            status, body = why[0], json.dumps({"error": f"relay: {why[1]}"}).encode()
+            status, body = why[0], _error(why[1])
             headers = [("retry-after", "30")] if status == 429 else []
         else:
-            req = urllib.request.Request(self.endpoint + h.path, method="GET",
-                                         headers={"authorization": f"Bearer {self._machine}", "accept": "application/json"})
             try:
-                try:
-                    resp = urllib.request.urlopen(req, timeout=60)
-                except urllib.error.HTTPError as e:
-                    resp = e
-                with resp:
-                    body = resp.read()
-                    status = resp.status if hasattr(resp, "status") else resp.code
-                    headers = [(k, v) for k, v in resp.headers.items() if k.lower() == "retry-after"]
-            except (urllib.error.URLError, OSError) as e:
-                status, body = 502, json.dumps({"error": f"relay: the broker is unreachable: {type(e).__name__}"}).encode()
+                status, body, headers = self._relay(h.path, machine)
+            finally:
+                with self._lock:
+                    self._busy -= 1
+                    late = self.closed
+            if late:  # closed while in flight: its answer is dropped (module docs, "Its lifetime")
+                status, body, headers = 401, _error("the relay is closed"), []
         with self._lock:  # before the reply: whoever has it can read its line
             self.log.append({"method": h.command, "route": route, "status": status})
         _reply(h, status, body, headers)
 
+    def _relay(self, path, machine):
+        """The broker's answer to `path`, on the machine token: `(status,
+        body, headers)`. A redirect isn't followed, nor passed on (module
+        docs, "No redirect")."""
+        req = urllib.request.Request(self.endpoint + path, method="GET",
+                                     headers={"authorization": f"Bearer {machine}", "accept": "application/json"})
+        try:
+            try:
+                resp = urlopen(req, timeout=60)
+            except urllib.error.HTTPError as e:
+                resp = e
+            with resp:
+                status = resp.status if hasattr(resp, "status") else resp.code
+                if redirect(status):
+                    return 502, _error(f"the broker answered {status}, a redirect: not followed"), []
+                return status, resp.read(), [(k, v) for k, v in resp.headers.items() if k.lower() == "retry-after"]
+        except (urllib.error.URLError, OSError) as e:
+            return 502, _error(f"the broker is unreachable: {type(e).__name__}"), []
+
     def close(self):
+        """Revoke the run's token, then stop (module docs, "Its lifetime"):
+        from here every request is refused, on a connection accepted before
+        too; one in flight has `DRAIN_S` to finish, its answer dropped, then
+        every connection is cut and the machine token let go."""
+        with self._lock:
+            self.closed = True
         self.server.shutdown()
         self.server.server_close()
+        end = time.monotonic() + self.DRAIN_S
+        while time.monotonic() < end:
+            with self._lock:
+                if not self._busy:
+                    break
+            time.sleep(0.02)
+        with self._lock:
+            conns, self._machine = list(self._conns), None
+        for c in conns:
+            try:
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
+def _error(why):
+    return json.dumps({"error": f"relay: {why}"}).encode()
 
 
 def _reply(h, status, body, headers=()):
+    """One answer, and the connection closed after it (module docs, "Its lifetime")."""
     h.send_response(status)
     h.send_header("content-type", "application/json")
     for k, v in headers:
         h.send_header(k, v)
     h.send_header("content-length", str(len(body)))
+    h.send_header("connection", "close")
     h.end_headers()
     h.wfile.write(body)
+    h.close_connection = True
 
 
 # ── Headroom ───────────────────────────────────────────────────────────────
@@ -202,24 +380,85 @@ def model_matches(entry, requested):
     return False
 
 
+SCHEMA_VERSION = 1  # the snapshot's (`usage.rs` 495-497) this guard reads
+SCOPES = {"account": (), "model": ("model",), "feature": ("feature",)}  # `WindowScope`'s kinds and what each names (353-361)
+AVAILABILITY = ("available", "exhausted", "unknown")  # `Availability` (421-427)
+
+
+def _flag(v):
+    return v is None or isinstance(v, bool)
+
+
+def _name(v):
+    return isinstance(v, str) and bool(v)
+
+
+def _used(u):
+    """Whether `u` is a well-formed `UsedPercent` (`usage.rs` 287-328):
+    valid, its percent a finite number in 0..=100 (the engine's
+    `from_f64` clamps an overrun to 100 and keeps anything else unknown),
+    or unknown, with its reason."""
+    if not isinstance(u, dict):
+        return False
+    if u.get("state") == "valid":
+        v = u.get("percent")
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and 0 <= v <= 100
+    return u.get("state") == "unknown" and isinstance(u.get("reason"), str)
+
+
+def malformed(snapshot):
+    """What isn't the snapshot's schema in `snapshot` (module docs,
+    "Headroom"): a list of reasons, each `the snapshot is malformed: …`,
+    empty if it is the schema. Every window is checked, whatever it
+    applies to; optional fields may be absent or null."""
+    why = []
+    if snapshot.get("schema_version") != SCHEMA_VERSION:
+        why.append(f"schema_version {str(snapshot.get('schema_version'))[:16]!r}, not {SCHEMA_VERSION}")
+    for flag in ("limit_reached", "spend_control_reached"):
+        if not _flag(snapshot.get(flag)):
+            why.append(f"{flag} isn't a flag")
+    windows = snapshot.get("windows")
+    if not isinstance(windows, list):
+        why.append("windows isn't a list")
+        windows = []
+    for i, w in enumerate(windows):
+        if not isinstance(w, dict):
+            why.append(f"window #{i} isn't an object")
+            continue
+        label = f"window #{i}" + (f" ({w['id'][:64]})" if isinstance(w.get("id"), str) else "")
+        scope = w.get("scope")
+        if not _name(w.get("id")):
+            why.append(f"{label} has no id")
+        if not (isinstance(scope, dict) and scope.get("kind") in SCOPES and all(_name(scope.get(k)) for k in SCOPES[scope["kind"]])):
+            why.append(f"{label}: its scope is none of the schema's")
+        if not _used(w.get("used_percent")):
+            why.append(f"{label}: its used_percent is none of the schema's")
+        if not _flag(w.get("limit_reached")):
+            why.append(f"{label}: its limit_reached isn't a flag")
+        ls = w.get("limit_status")
+        if not (ls is None or (isinstance(ls, dict) and (ls.get("severity") is None or isinstance(ls.get("severity"), str)))):
+            why.append(f"{label}: its limit_status is none of the schema's")
+    models = snapshot.get("model_availability")
+    if not isinstance(models, list):
+        why.append("model_availability isn't a list")
+        models = []
+    for i, m in enumerate(models):
+        if not (isinstance(m, dict) and _name(m.get("model")) and m.get("availability") in AVAILABILITY):
+            why.append(f"model_availability #{i} is none of the schema's")
+    return [f"the snapshot is malformed: {w}" for w in why]
+
+
 def _percent(w):
     p = w.get("used_percent")
-    if isinstance(p, dict) and p.get("state") == "valid":
-        v = p.get("percent")
-        if isinstance(v, (int, float)) and not isinstance(v, bool):
-            return float(v)
-    return None
+    return float(p["percent"]) if p.get("state") == "valid" else None
 
 
 def applying(snapshot, model):
-    """The windows of `snapshot` that constrain a run of `model`: the
-    account's, and each model's that names it (module docs)."""
-    out = []
-    for w in snapshot.get("windows") or []:
-        scope = (w.get("scope") or {}) if isinstance(w, dict) else {}
-        if scope.get("kind") == "account" or (scope.get("kind") == "model" and model_matches(scope.get("model"), model)):
-            out.append(w)
-    return out
+    """The windows of a well-formed `snapshot` (`malformed`) that constrain
+    a run of `model`: the account's, and each model's that names it
+    (module docs)."""
+    return [w for w in snapshot["windows"]
+            if w["scope"]["kind"] == "account" or (w["scope"]["kind"] == "model" and model_matches(w["scope"]["model"], model))]
 
 
 def headroom(status, snapshot, account, model, now_ms):
@@ -228,6 +467,9 @@ def headroom(status, snapshot, account, model, now_ms):
     (module docs). Every reason is nonsecret."""
     if status != 200 or not isinstance(snapshot, dict):
         return [f"no usable usage snapshot (HTTP {status})"]
+    bad = malformed(snapshot)  # before a window is chosen: one it can't read could be the one that binds
+    if bad:
+        return bad
     why = []
     if snapshot.get("provider") != PROVIDER or snapshot.get("account") != account:
         why.append(f"the snapshot is {snapshot.get('provider')!r}/{snapshot.get('account')!r}'s, not {PROVIDER}/{account}'s")
@@ -240,7 +482,7 @@ def headroom(status, snapshot, account, model, now_ms):
         if snapshot.get(flag) is True:
             why.append(f"the provider says {flag}")
     windows = applying(snapshot, model)
-    if not any((w.get("scope") or {}).get("kind") == "account" for w in windows):
+    if not any(w["scope"]["kind"] == "account" for w in windows):
         why.append("the snapshot has no account window")
     for w in windows:
         p, sev = _percent(w), (w.get("limit_status") or {}).get("severity")
@@ -252,8 +494,8 @@ def headroom(status, snapshot, account, model, now_ms):
             why.append(f"window {w.get('id')}: limit reached")
         if sev == "critical":
             why.append(f"window {w.get('id')}: critical")
-    for m in snapshot.get("model_availability") or []:
-        if isinstance(m, dict) and model_matches(m.get("model"), model) and m.get("availability") != "available":
+    for m in snapshot["model_availability"]:
+        if model_matches(m["model"], model) and m["availability"] != "available":
             why.append(f"model {m.get('model')}: {m.get('availability')}")
     return why
 
@@ -262,8 +504,14 @@ def summary(status, snapshot, model):
     """A reading's nonsecret record (module docs)."""
     if status != 200 or not isinstance(snapshot, dict):
         return {"status": status}
+    if malformed(snapshot):  # recorded, never parsed: the reasons say what's wrong
+        return {"status": status, "account": str(snapshot.get("account"))[:64], "observed_at": snapshot.get("observed_at"), "windows": None}
     return {"status": status, "account": snapshot.get("account"), "observed_at": snapshot.get("observed_at"),
             "windows": [[w.get("id"), _percent(w), (w.get("limit_status") or {}).get("severity")] for w in applying(snapshot, model)]}
+
+
+def _not_json(name):
+    raise ValueError(f"{name} isn't JSON")
 
 
 class Guard:
@@ -287,15 +535,16 @@ class Guard:
         q = urllib.parse.urlencode({"provider": PROVIDER, "account": self.account})
         r = urllib.request.Request(f"{self.relay.url}/usage/snapshot?{q}", headers={"authorization": f"Bearer {self.relay.token}"})
         try:
-            with urllib.request.urlopen(r, timeout=30) as resp:
+            with urlopen(r, timeout=30) as resp:
                 raw, status = resp.read(), resp.status
         except urllib.error.HTTPError as e:
+            e.close()
             return e.code, None
         except (urllib.error.URLError, OSError):
             return None, None
-        try:
-            return status, json.loads(raw)
-        except (json.JSONDecodeError, UnicodeDecodeError):
+        try:  # JSON has no NaN or Infinity, and a reading holding one isn't read (module docs, "Headroom")
+            return status, json.loads(raw, parse_constant=_not_json)
+        except (ValueError, UnicodeDecodeError):
             return status, None
 
     def check(self, when):

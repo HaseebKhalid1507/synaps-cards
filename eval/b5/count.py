@@ -65,9 +65,15 @@ OP_DIDS = ("put", "patch", "replace", "collapse", "run", "merge", "move", "remov
 UNCALIBRATED_FRAMING = 8  # §2.7: "7 calls × ~8 (name, id, wrapper)"
 
 
+class Uncounted(RuntimeError):
+    """A count the provider couldn't make (run.py's `finish`, review #14
+    round 7, R7-5): its message names why, nonsecret."""
+
+
 class Counter:
     kind = "?"
     can_flip_default = False
+    counts = True  # it attributes a turn's numbers (report.py's `per_turn`)
     result_framing = 0.0  # input overhead per block result (module docs, "The two framings")
 
     def call(self, call_input):
@@ -159,6 +165,7 @@ class NoCounter(Counter):
     """A run that stopped before it had a counter: nothing to attribute."""
 
     kind = "none"
+    counts = False
 
     def __init__(self, why):
         self.why = why
@@ -198,9 +205,12 @@ class Endpoint(Framings, Counter):
     def text(self, text):
         if text not in self.memo:
             w, wo = text_probe(text, self.tools)
-            if self.base is None:
-                self.base = self.count(wo)
-            self.memo[text] = self.count(w) - self.base
+            try:
+                if self.base is None:
+                    self.base = self.count(wo)
+                self.memo[text] = self.count(w) - self.base
+            except (RuntimeError, OSError, ValueError, KeyError) as e:  # the provider's refusal, a broker gone, an answer not a count
+                raise Uncounted(f"{type(e).__name__}: {str(e)[:300]}") from None
         return self.memo[text]
 
     def call(self, call_input):

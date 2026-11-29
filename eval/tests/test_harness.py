@@ -21,6 +21,10 @@ from b5.calibrate import compact
 import fakes
 from wire import BLOCK, PUT, Wire
 
+# The sentinel machine token's file, outside every run's work directory (review #14 round 7, R7-1).
+_KEEP = tempfile.TemporaryDirectory(prefix="b5-token-")
+TOKEN_FILE = fakes.token_file(_KEEP.name)
+
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 TASKS = taskset.load()
@@ -1760,7 +1764,7 @@ class Pilot(unittest.TestCase):
                     unittest.mock.patch.dict(run.os.environ, fb.env()):
                 a = argparse.Namespace(repeats=3, tasks=None, desk=None, d8_stand_in=False, model="claude-haiku-4-5", budget_usd=1.0,
                                        approved="pilot:claude-haiku-4-5@1", work=tmp, synaps="/x", provider="anthropic", pilot=True,
-                                       dry_run=False, base_url=None, auth="broker", broker_account="inference2")
+                                       dry_run=False, base_url=None, auth="broker", broker_account="inference2", machine_token_file=TOKEN_FILE)
                 run.pilot(a, tasks, "f" * 64)
                 written = [json.loads(x) for x in Path(tmp, "records.jsonl").read_text().splitlines()]
                 meta = json.loads(Path(tmp, "pilot.json").read_text())["meta"]
@@ -1811,19 +1815,24 @@ class Pilot(unittest.TestCase):
             code, err = self.errors(self.ARGV + extra)
             self.assertEqual(code, 2, extra)
             self.assertIn("--auth broker takes --broker-account LABEL", err)
-        with unittest.mock.patch.dict(run.os.environ, {"SYNAPS_AUTH_ENDPOINT": "http://x"}), \
-                unittest.mock.patch.dict(run.os.environ, {"SYNAPS_MACHINE_TOKEN": " "}):
-            with self.assertRaises(SystemExit) as e:
-                run.upstream(argparse.Namespace(provider="anthropic", auth="broker", broker_account="inference2", model="claude-sonnet-5-5"),
-                             spend.Budget(8, "claude-sonnet-5-5"))
-        self.assertEqual(str(e.exception), "--auth broker takes SYNAPS_AUTH_ENDPOINT and SYNAPS_MACHINE_TOKEN in the environment")
+        # The broker's address is the environment's, its machine token a file's (review #14 round 7, R7-1).
+        for env, file, want in (({"SYNAPS_AUTH_ENDPOINT": " "}, TOKEN_FILE, "--auth broker takes the broker's address, SYNAPS_AUTH_ENDPOINT, in the environment"),
+                                ({"SYNAPS_AUTH_ENDPOINT": "http://x"}, None, "--auth broker, the machine token: no file is named (--machine-token-file PATH)")):
+            with unittest.mock.patch.dict(run.os.environ, env):
+                with self.assertRaises(SystemExit) as e:
+                    run.upstream(argparse.Namespace(provider="anthropic", auth="broker", broker_account="inference2", model="claude-sonnet-5-5",
+                                                    machine_token_file=file), spend.Budget(8, "claude-sonnet-5-5"))
+            self.assertEqual(str(e.exception), want)
+        code, err = self.errors(self.ARGV + ["--auth", "broker", "--broker-account", "inference2"])
+        self.assertEqual(code, 2)
+        self.assertIn("--auth broker takes --machine-token-file PATH", err)
 
     def test_broker_auth_gives_the_daemon_the_relay_and_no_key(self):
         # Review #14 round 6, R6-1: the daemon gets the run's relay and the
         # run's token (b5/broker.py), never the machine token, and no key;
         # the harness's own environment keeps neither, once read.
         a = argparse.Namespace(provider="anthropic", auth="broker", broker_account="inference2", model="claude-sonnet-5-5", pilot=True,
-                               dry_run=False, desk=None, repeats=3)
+                               dry_run=False, desk=None, repeats=3, machine_token_file=TOKEN_FILE)
         fb = fakes.FakeBroker()
         self.addCleanup(fb.close)
         with unittest.mock.patch.dict(run.os.environ, {**fb.env(), "ANTHROPIC_API_KEY": "sk-ant-api03-not-the-daemons"}):
@@ -1842,7 +1851,8 @@ class Pilot(unittest.TestCase):
             iso.run_dir = Path(tmp)
             with unittest.mock.patch.dict(run.os.environ, {"ANTHROPIC_API_KEY": "sk-ant-api03-not-the-daemons"}):
                 e = iso.env()
-        self.assertEqual({k: e.get(k) for k in (*run.BROKER_ENV, "SYNAPS_ACCOUNT_ANTHROPIC", "SYNAPS_ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY")},
+        self.assertEqual({k: e.get(k) for k in ("SYNAPS_AUTH_ENDPOINT", "SYNAPS_MACHINE_TOKEN", "SYNAPS_ACCOUNT_ANTHROPIC", "SYNAPS_ANTHROPIC_BASE_URL",
+                                                "ANTHROPIC_API_KEY")},
                          {"SYNAPS_AUTH_ENDPOINT": relay.url, "SYNAPS_MACHINE_TOKEN": relay.token, "SYNAPS_ACCOUNT_ANTHROPIC": "inference2",
                           "SYNAPS_ANTHROPIC_BASE_URL": tap.url, "ANTHROPIC_API_KEY": None})
         # The harness holds no credential, so it makes no provider call.
@@ -2097,11 +2107,11 @@ class OnBroker(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "reached the desk: /x"):
             with contextlib.redirect_stderr(io.StringIO()), unittest.mock.patch.dict(run.os.environ, fb.env()), \
                     unittest.mock.patch.object(run.desk, "Process", reached), tempfile.TemporaryDirectory() as tmp:
-                run.main(real + ["--allow-real-run-on-broker", "--work", tmp])
+                run.main(real + ["--machine-token-file", TOKEN_FILE, "--allow-real-run-on-broker", "--work", tmp])
 
     def test_a_real_run_on_the_broker_gives_its_own_calls_the_broker_and_says_so(self):
         a = argparse.Namespace(provider="anthropic", auth="broker", broker_account="inference2", model="claude-sonnet-5-5", pilot=False,
-                               dry_run=False, desk=None, repeats=3, proxy="cl100k")
+                               dry_run=False, desk=None, repeats=3, proxy="cl100k", machine_token_file=TOKEN_FILE)
         fb = fakes.FakeBroker()
         self.addCleanup(fb.close)
         with unittest.mock.patch.dict(run.os.environ, fb.env()):

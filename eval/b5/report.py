@@ -202,7 +202,7 @@ def per_turn(rec, counter):
             event_started.append({"trigger": t.trigger, "rounds": len(t.rounds)})
             continue
         c = classify.closing(t)
-        a = count.attribute(t, counter, lines) if rec["arm"] == "on" else None
+        a = count.attribute(t, counter, lines) if rec["arm"] == "on" and getattr(counter, "counts", True) else None
         ref, rep = refusals(t)
         mine = count.ops(lines, {x.tool_id for x in t.block_calls()})
         rows.append({

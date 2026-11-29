@@ -44,6 +44,42 @@ own variables, by name (`TOOL_ENV`: the throwaway home, `PATH`, the
 runtime directory, ...), none of `env`'s: the provider's address and
 credential stay the daemon's. The session's journal keeps it (`actor.rs`
 805-808), so it holds nothing secret.
+
+**The sandbox** (review #14 round 7, R7-1). A clean environment isn't a
+boundary: a process of the same user can read another's starting
+environment (`/proc/<pid>/environ`) and its files. So the daemon runs in a
+bubblewrap sandbox (`bwrap`, `sandbox_argv`), and with it everything it
+starts: a shell, the PTY shell, an extension, and the engine's own file
+tools, which run in its process. In it:
+- a PID namespace of its own (`--unshare-pid`, a `/proc` of its own): no
+  process outside it is there to read, the harness and its relay
+  included, nor any other of the user's;
+- a filesystem of its own (a fresh root): the system's directories
+  (`/usr`, `/etc`, and `/bin`, `/lib` and the like as the host has them),
+  read-only; the daemon's binary, read-only; and, writable, the run's own
+  home (its config, plugin and journals), its cwd, its workspaces (`runs`)
+  and its runtime directory, each at its own path, so the socket the
+  harness talks to is the one inside. Nothing else of the user's exists in
+  it: not the home's dotfiles, not `~/.synaps-cli` (the user's config,
+  provider logins and broker files), not the machine token's file, and a
+  `/tmp` of its own. A bind that would show one is refused
+  (`refuse_binds`): one that is, holds or lies in `~/.synaps-cli` or a
+  file `hide` names, or holds the home;
+- `--die-with-parent`, and the namespace's end: once the daemon exits,
+  bwrap does, and every process left in the sandbox is killed, so nothing
+  the agent started outlives the daemon (nor the harness).
+The network stays the machine's: the daemon reaches the harness's tap and
+relay at the loopback addresses it is given, and nothing else needs one.
+The daemon names itself by its namespace's pid, so the harness checks the
+`welcome` against that (`inner_pid`). With no bwrap, or none that can make
+a sandbox, the daemon isn't started.
+
+**What a tool can still reach** (the accepted residual): the daemon's own,
+as in any Synaps session. Its environment holds the provider's address and
+the run's credential (the relay's token on the broker, which fetches an
+access token of the pinned account while the relay lives; a key
+otherwise), and the run's home holds the session's journals. Nothing
+long-lived of the user's is in the sandbox.
 """
 
 import hashlib
@@ -66,6 +102,9 @@ TOOL_ENV = ("HOME", "PATH", "USER", "LANG", "TERM", "SYNAPS_BASE_DIR", "SYNAPS_R
             "PYTHONDONTWRITEBYTECODE")
 
 ROOT = Path(__file__).resolve().parents[2]
+# The sandbox (module docs): the system's directories, read-only, and these, as the host has them (a link or a directory).
+SYSTEM_DIRS = ("/usr", "/etc")
+SYSTEM_LINKS = ("/bin", "/sbin", "/lib", "/lib64", "/lib32", "/libx32")
 PROTOCOL = 3  # the daemon's session wire (SynapsCLI `session/wire.rs`, PROTOCOL_VERSION)
 
 
@@ -104,23 +143,98 @@ def binary(path):
     v = subprocess.run([str(path), "--version"], capture_output=True, text=True)
     return {**binary_digest(path), "version": v.stdout.strip()}
 
-class Isolated:
-    """The daemon (module docs). `env` adds the provider's variables."""
+def refuse_binds(binds, hidden):
+    """Refuse a bind that would show the sandbox what it hides (module
+    docs, "The sandbox"): one that is, holds or lies in a path of `hidden`,
+    or holds the user's home."""
+    home = Path.home().resolve()
+    for b in map(lambda x: Path(x).resolve(), binds):
+        if home.is_relative_to(b):
+            raise RuntimeError(f"the sandbox can't bind {b}: it holds the home, {home}")
+        for h in map(lambda x: Path(x).resolve(), hidden):
+            if h.is_relative_to(b) or b.is_relative_to(h):
+                raise RuntimeError(f"the sandbox can't bind {b}: it would show {h}")
 
-    def __init__(self, synaps, work, env=None):
+
+def sandbox_argv(synaps, binds, cwd, hidden):
+    """bwrap's arguments for the daemon `synaps`, writable `binds`, in
+    `cwd` (module docs, "The sandbox"). The command goes after them, past
+    a `--`."""
+    refuse_binds(binds, hidden)
+    argv = ["--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+    for d in SYSTEM_DIRS:
+        if os.path.isdir(d):
+            argv += ["--ro-bind", d, d]
+    for d in SYSTEM_LINKS:
+        if os.path.islink(d):
+            argv += ["--symlink", os.readlink(d), d]
+        elif os.path.isdir(d):
+            argv += ["--ro-bind", d, d]
+    argv += ["--ro-bind", str(synaps), str(synaps)]
+    for b in binds:
+        argv += ["--bind", str(b), str(b)]
+    return argv + ["--chdir", str(cwd)]
+
+
+def sandbox_works():
+    """Whether bwrap is here and can make the daemon's sandbox."""
+    tool = shutil.which("bwrap")
+    if tool is None:
+        return False
+    sh = os.path.realpath(shutil.which("sh") or "/bin/sh")  # a binary's real path: inside, /bin may be a link
+    with tempfile.TemporaryDirectory(prefix="b5-sb-") as tmp:
+        argv = sandbox_argv(sh, [tmp], tmp, [])
+        try:
+            return subprocess.run([tool, *argv, "--", sh, "-c", "true"], capture_output=True, timeout=30).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+
+def inner_pid(outer, exe):
+    """The pid the sandbox's daemon names itself by, its namespace's, and
+    its pid out here: the descendant of bwrap's `outer` running `exe`,
+    read from /proc (its `NSpid`). None if there's none."""
+    todo = [outer]
+    while todo:
+        p = todo.pop()
+        try:
+            kids = [int(k) for k in Path(f"/proc/{p}/task/{p}/children").read_text().split()]
+        except (OSError, ValueError):
+            kids = []
+        for k in kids:
+            try:
+                argv = Path(f"/proc/{k}/cmdline").read_bytes().split(b"\0")
+                status = Path(f"/proc/{k}/status").read_text()
+            except OSError:
+                continue
+            if argv[:2] == [exe.encode(), b"daemon"]:
+                ns = next((ln.split()[1:] for ln in status.splitlines() if ln.startswith("NSpid:")), None)
+                return (int(ns[-1]), k) if ns else None
+            todo.append(k)
+    return None
+
+
+class Isolated:
+    """The daemon (module docs). `env` adds the provider's variables;
+    `hide`, more paths the sandbox must not show (a broker run's machine
+    token's file), beside the user's ~/.synaps-cli."""
+
+    def __init__(self, synaps, work, env=None, hide=()):
         self.synaps = str(Path(synaps).resolve())
         self.work = Path(work)
         self.home = self.work / "home"
         self.base = self.home / ".synaps-cli"
         self.cwd = self.work / "cwd"
+        self.runs = self.work / "runs"  # every run's workspace (harness.py), under it
         self.extra = dict(env or {})
-        self.daemon, self.sock, self.sessions = None, None, []
+        self.hide = (Path.home() / ".synaps-cli", *map(Path, hide))
+        self.daemon, self.sock, self.sessions, self.pid, self.host_pid = None, None, [], None, None
         self.record = {"synaps": self.synaps}
 
     def install(self, extension=True):
         """The home, its runtime directory and its config; with `extension`
         (every run's), the plugin and `cards-eval` too."""
-        for d in (self.base, self.cwd):
+        for d in (self.base, self.cwd, self.runs):
             d.mkdir(parents=True, exist_ok=True)
         self.run_dir = Path(tempfile.mkdtemp(prefix="b5-", dir="/tmp"))  # the socket path must stay short
         ident = binary(self.synaps)
@@ -173,19 +287,38 @@ class Isolated:
         own = self.own_env()
         return [[k, own[k]] for k in TOOL_ENV if k in own]
 
+    def sandbox_argv(self):
+        """The daemon's sandbox (module docs): its own home, cwd, workspaces
+        and runtime directory, writable; nothing of `hide`."""
+        return sandbox_argv(self.synaps, [self.home, self.cwd, self.runs, self.run_dir], self.cwd, self.hide)
+
     def start(self):
+        """The daemon, in its sandbox (module docs), or not at all."""
+        tool = shutil.which("bwrap")
+        if tool is None:
+            raise RuntimeError("the daemon runs in a sandbox (daemon.py's \"The sandbox\"), and there's no bwrap here")
+        argv = self.sandbox_argv()
         self.dlog = open(self.work / "daemon.log", "w")
-        self.daemon = subprocess.Popen([self.synaps, "daemon", "--foreground", "--idle-exit", "900"], env=self.env(), cwd=self.cwd,
-                                       stdin=subprocess.DEVNULL, stdout=self.dlog, stderr=subprocess.STDOUT)
+        self.daemon = subprocess.Popen([tool, *argv, "--", self.synaps, "daemon", "--foreground", "--idle-exit", "900"], env=self.env(),
+                                       cwd=self.cwd, stdin=subprocess.DEVNULL, stdout=self.dlog, stderr=subprocess.STDOUT)
         for _ in range(300):
             if any(self.run_dir.glob("*.sock")) or self.daemon.poll() is not None:
                 break
             time.sleep(0.1)
         sock = self.run_dir / "daemon.sock"
         if not (sock.exists() and self.daemon.poll() is None):
-            raise RuntimeError(f"the daemon made no socket in its own runtime dir: {sorted(map(str, self.run_dir.glob('*')))}")
+            self.dlog.flush()
+            raise RuntimeError(f"the daemon made no socket in its own runtime dir: {sorted(map(str, self.run_dir.glob('*')))}; "
+                               f"its log: {(self.work / 'daemon.log').read_text()[-600:]!r}")
+        found = inner_pid(self.daemon.pid, self.synaps)
+        if found is None:
+            raise RuntimeError("the sandbox's daemon can't be found under bwrap")
+        self.pid, self.host_pid = found
         self.sock = sock
-        self.record["daemon_pid"] = self.daemon.pid
+        v = subprocess.run([tool, "--version"], capture_output=True, text=True)
+        self.record.update({"daemon_pid": self.pid, "daemon_host_pid": self.host_pid,
+                            "sandbox": {"tool": v.stdout.strip() or "bwrap", "binds": [str(b) for b in (self.home, self.cwd, self.runs, self.run_dir)],
+                                        "namespaces": ["pid", "ipc", "mount"], "hidden": [str(h) for h in self.hide]}})
         return self
 
     def blocks(self, on):
@@ -207,7 +340,7 @@ class Isolated:
     def session(self, cwd, model, name):
         if self.daemon.poll() is not None:
             raise RuntimeError("the daemon started here has exited")
-        s = Session(self.sock, cwd, name, self.version, self.daemon.pid, model, self.tool_env())
+        s = Session(self.sock, cwd, name, self.version, self.pid, model, self.tool_env())
         self.sessions.append(s)
         return s
 

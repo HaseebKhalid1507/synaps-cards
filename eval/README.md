@@ -45,9 +45,10 @@ python3 eval/run.py --estimate
 ANTHROPIC_API_KEY=… python3 eval/run.py --pilot --provider anthropic --model claude-… \
     --budget-usd 8 --approved pilot:claude-…@8 --synaps PATH --work DIR
 # Or on a Synaps auth broker's OAuth (a disclosed deviation, run.py's docs): the
-# machine token stays in the harness's relay, and the account's headroom is read
-# before anything starts and before every run (b5/broker.py).
-SYNAPS_AUTH_ENDPOINT=… SYNAPS_MACHINE_TOKEN=… python3 eval/run.py --pilot --provider anthropic --auth broker \
+# machine token is read from its file (0600, yours; never the environment) and
+# stays in the harness's relay, and the account's headroom is read before
+# anything starts and before every run (b5/broker.py).
+SYNAPS_AUTH_ENDPOINT=… python3 eval/run.py --pilot --provider anthropic --auth broker --machine-token-file FILE \
     --broker-account LABEL --model claude-… --budget-usd 8 --approved pilot:claude-…@8 --synaps PATH --work DIR
 
 # A real run spends money: it needs the approval written out, synaps-desk's
@@ -56,7 +57,7 @@ ANTHROPIC_API_KEY=… python3 eval/run.py --provider anthropic --model claude-�
     --budget-usd 70 --approved claude-…@70 --desk 'synaps-desk-b5 …' --synaps PATH --work DIR
 # Or on a Synaps auth broker's OAuth, its own calls too: refused unless written out (run.py's docs),
 # with the same relay and headroom guard.
-SYNAPS_AUTH_ENDPOINT=… SYNAPS_MACHINE_TOKEN=… python3 eval/run.py --provider anthropic --auth broker \
+SYNAPS_AUTH_ENDPOINT=… python3 eval/run.py --provider anthropic --auth broker --machine-token-file FILE \
     --broker-account LABEL --allow-real-run-on-broker --model claude-… --budget-usd 70 --approved claude-…@70 \
     --desk 'synaps-desk-b5 …' --synaps PATH --work DIR
 ```
@@ -72,10 +73,29 @@ install's build, the desk adapter) inherits it. Every session's tools get
 the daemon's own variables, none of the provider's (b5/daemon.py's "The
 tools' environment"). On a broker the daemon never holds the machine token
 at all, only the harness's relay and a token minted for the run
-(b5/broker.py). It is the daemon's isolation, not an OS sandbox: the
-agent's shell commands run as the user, who can read the user's files and
-another of the user's processes' memory. Run it as a user, or on a
-machine, whose files the agent may touch.
+(b5/broker.py), which the run revokes at its end.
+
+**The daemon runs in a sandbox** (b5/daemon.py's "The sandbox"; review #14
+round 7, R7-1), and with it every tool the agent runs: bubblewrap
+(`bwrap`), which a run needs (Linux; without one the daemon isn't
+started). In it the daemon and its tools have a PID namespace of their
+own, so the harness, its relay and every other process of the user's are
+not there to read (their memory, their environments); a filesystem of
+their own, the system's directories read-only and the run's own home,
+workspaces and runtime directory, so the user's home, `~/.synaps-cli`
+(config, provider logins, broker files) and the machine token's file
+don't exist in it; and nothing in it outlives the daemon.
+
+**What a tool can still reach**, plainly: what any Synaps session's tools
+can. Inside the sandbox, the daemon's own environment holds the
+provider's address and the run's credential (on a broker, the relay's
+address and the run's token; otherwise the key), so a tool the agent
+runs can read it, and on a broker fetch an access token of the pinned
+account through the relay while the run lasts. That access token is
+short-lived, and revoking the relay can't revoke one already fetched. The
+network is the machine's. No long-lived credential is in its reach: not
+the machine token, nor any file or process of the user's outside the
+sandbox.
 
 ## What a real run still needs
 

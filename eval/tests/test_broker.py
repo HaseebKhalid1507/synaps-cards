@@ -1,15 +1,20 @@
 """A broker run's credential boundary and its account's headroom (b5/broker.py,
-daemon.py's "The tools' environment", run.py's `upstream`; review #14 round
-6, R6-1 and R6-2), offline: a fake broker and a fake daemon socket, every
-credential a sentinel (fakes.py). `Engine` drives the real engine, when
-`B5_SYNAPS` names a synaps binary (bella's gate), else it is skipped."""
+daemon.py's "The tools' environment" and "The sandbox", run.py's
+`upstream`; review #14 round 6, R6-1 and R6-2, and round 7, R7-1 to R7-5),
+offline: a fake broker and a fake daemon socket, every credential a
+sentinel (fakes.py). `Sandbox` makes a real sandbox where bwrap can;
+`Engine` drives the real engine, when `B5_SYNAPS` names a synaps binary
+(bella's gate), else it is skipped."""
 
 import argparse
 import contextlib
 import io
 import json
 import os
+import shutil
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -21,10 +26,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import run
-from b5 import broker, daemon, desk, spend
-from fakes import ACCESS, ACCOUNT, MACHINE, FakeBroker, snapshot, window
+from b5 import broker, daemon, desk, providers, spend
+from fakes import ACCESS, ACCOUNT, MACHINE, Elsewhere, FakeBroker, snapshot, token_file, window
+from wire import Wire
 
 MODEL = "claude-sonnet-5-5"
+# The sentinel machine token's file, outside every run's work directory (review #14 round 7, R7-1).
+_KEEP = tempfile.TemporaryDirectory(prefix="b5-token-")
+TOKEN_FILE = token_file(_KEEP.name)
+
+
+def setUpModule():
+    # No test here reaches a provider: one that doesn't name its fake gets a closed loopback port, never the internet.
+    patch = unittest.mock.patch.object(providers, "ANTHROPIC", "http://127.0.0.1:9")
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
 
 
 def get(url, token, timeout=10):
@@ -115,6 +131,212 @@ class Relay(unittest.TestCase):
         self.assertNotIn(self.fb.url, json.dumps(body))
 
 
+class _NoFollow(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+_CLIENT = urllib.request.build_opener(_NoFollow)  # the tests' own client follows nothing, so what it sees is the hop's
+
+
+def call(url, token=None, data=None, timeout=10, headers=None):
+    """`(status, body bytes, headers)` of one request, never following a redirect."""
+    h = dict(headers or {}, **({"authorization": f"Bearer {token}"} if token else {}))
+    r = urllib.request.Request(url, data=data, method="POST" if data is not None else "GET", headers=h)
+    try:
+        with _CLIENT.open(r, timeout=timeout) as resp:
+            return resp.status, resp.read(), dict(resp.headers.items())
+    except urllib.error.HTTPError as e:
+        with e:
+            return e.code, e.read(), dict(e.headers.items())
+
+
+class Redirects(unittest.TestCase):
+    """Review #14 round 7, R7-2: no hop that bears a credential follows a
+    redirect. The relay (the machine token), a real run's broker client and
+    provider calls (the run's token, an access token, a key) and the tap
+    (the daemon's bearer) each get a 3xx from upstream: whatever it points
+    at, another origin, a route the run doesn't take or another account,
+    nothing reaches it, no credential goes anywhere but where it was sent,
+    and no `location` is passed on to a client that could follow it."""
+
+    def setUp(self):
+        self.fb, self.other = FakeBroker(), Elsewhere()
+        self.addCleanup(self.fb.close)
+        self.addCleanup(self.other.close)
+
+    def targets(self, route):
+        return {"another origin": f"{self.other.url}{route}?provider=anthropic&account={ACCOUNT}",
+                "a route the run doesn't take": f"{self.fb.url}/admin",
+                "another account": f"{self.fb.url}{route}?provider=anthropic&account=default"}
+
+    def test_the_relay_answers_a_brokers_redirect_with_a_502_and_follows_nothing(self):
+        relay = broker.Relay(self.fb.url, MACHINE, ACCOUNT)
+        self.addCleanup(relay.close)
+        for route in relay.ROUTES:
+            for code in (301, 302, 303, 307, 308):
+                for what, where in self.targets(route).items():
+                    self.fb.redirect = {route: (code, where)}
+                    before = len(self.fb.seen)
+                    status, body, headers = call(f"{relay.url}{route}?provider=anthropic&account={ACCOUNT}", relay.token)
+                    self.assertEqual(status, 502, (route, code, what))
+                    self.assertNotIn("location", {k.lower() for k in headers}, (route, code, what))
+                    self.assertNotIn(where.encode(), body)
+                    self.assertEqual([(s["route"], s["query"].get("account")) for s in self.fb.seen[before:]], [(route, [ACCOUNT])],
+                                     f"the broker saw the run's request alone ({route}, {code}, {what})")
+        self.assertEqual(self.other.seen, [], "nothing reached the other origin")
+        self.assertEqual({r["status"] for r in relay.log}, {502})
+
+    def test_a_real_runs_broker_client_refuses_a_redirect(self):
+        self.fb.redirect = {"/token": (302, self.targets("/token")["another origin"])}
+        with self.assertRaisesRegex(RuntimeError, "HTTP 302"):
+            providers.Broker(self.fb.url, MACHINE, ACCOUNT).get()
+        self.assertEqual(self.other.seen, [])
+
+    def test_a_provider_call_refuses_a_redirect_by_key_or_by_token(self):
+        body = {"messages": [{"role": "user", "content": "x"}], "tools": []}
+        by_token = providers.Anthropic(MODEL, None, base=self.fb.url, broker=providers.Broker(self.fb.url, MACHINE, ACCOUNT))
+        by_key = providers.Anthropic(MODEL, "sentinel-api-key-91c2", base=self.fb.url)
+        for code in (301, 302, 303):
+            self.fb.redirect = {"/v1/messages/count_tokens": (code, f"{self.other.url}/v1/messages/count_tokens")}
+            for prov in (by_token, by_key):
+                with self.assertRaisesRegex(RuntimeError, f"HTTP {code}"):
+                    prov.count(body)
+        self.assertEqual(self.other.seen, [], "no bearer or key went to the other origin")
+
+    def test_the_tap_answers_a_providers_redirect_with_a_502_and_passes_no_location(self):
+        tap = providers.Tap(self.fb.url)
+        self.addCleanup(tap.close)
+        for code in (301, 302, 303, 307, 308):
+            self.fb.redirect = {"/v1/messages": (code, f"{self.other.url}/v1/messages")}
+            status, body, headers = call(f"{tap.url}/v1/messages", ACCESS, data=b"{}", headers={"content-type": "application/json"})
+            self.assertEqual(status, 502, code)
+            self.assertNotIn("location", {k.lower() for k in headers}, code)
+            self.assertNotIn(self.other.url.encode(), body)
+        self.assertEqual(self.other.seen, [], "the daemon's bearer went nowhere else")
+
+
+def one_response(s):
+    """One HTTP response off socket `s` (its head and content-length body), b"" at EOF."""
+    raw = b""
+    while b"\r\n\r\n" not in raw:
+        chunk = s.recv(65536)
+        if not chunk:
+            return raw
+        raw += chunk
+    head, _, body = raw.partition(b"\r\n\r\n")
+    n = next((int(ln.split(b":", 1)[1]) for ln in head.split(b"\r\n") if ln.lower().startswith(b"content-length:")), 0)
+    while len(body) < n:
+        chunk = s.recv(65536)
+        if not chunk:
+            break
+        body += chunk
+    return head + b"\r\n\r\n" + body
+
+
+def rest(s, wait=3):
+    """Whatever socket `s` gives until it closes or `wait` seconds pass; a reset is the end."""
+    s.settimeout(wait)
+    got = b""
+    try:
+        while True:
+            chunk = s.recv(65536)
+            if not chunk:
+                return got
+            got += chunk
+    except (TimeoutError, OSError):
+        return got
+
+
+class Revocation(unittest.TestCase):
+    """Review #14 round 7, R7-3: `Relay.close()` revokes the run's token
+    before it stops, so nothing is relayed after it, on a connection
+    accepted before it too (one already used, one with no request yet);
+    an answer in flight when it closes is dropped, never delivered; and the
+    relay keeps no connection alive past one reply."""
+
+    def setUp(self):
+        self.fb = FakeBroker()
+        self.relay = broker.Relay(self.fb.url, MACHINE, ACCOUNT)
+        self.addCleanup(self.fb.close)
+        self.addCleanup(self.relay.close)
+        self.path = f"/token?provider=anthropic&account={ACCOUNT}"
+
+    def request(self):
+        return (f"GET {self.path} HTTP/1.1\r\nHost: relay\r\nAuthorization: Bearer {self.relay.token}\r\n"
+                "Connection: keep-alive\r\n\r\n").encode()
+
+    def connect(self):
+        s = socket.create_connection(self.relay.server.server_address, timeout=10)
+        self.addCleanup(s.close)
+        return s
+
+    def test_once_closed_its_token_is_refused_and_the_machine_token_let_go(self):
+        self.relay.close()
+        self.assertEqual(self.relay.refuses("GET", self.path, f"Bearer {self.relay.token}"), (401, "the relay is closed"))
+        self.assertIsNone(self.relay._machine)
+
+    def test_a_connection_accepted_before_close_with_no_request_yet_gets_nothing_after(self):
+        s = self.connect()
+        time.sleep(0.3)  # accepted: its handler waits on the request
+        self.relay.close()
+        try:
+            s.sendall(self.request())
+        except OSError:
+            pass
+        got = rest(s)
+        self.assertNotIn(ACCESS.encode(), got)
+        self.assertEqual(self.fb.routes(), [], "no upstream call after close")
+
+    def test_a_connection_used_before_close_gets_nothing_after(self):
+        s = self.connect()
+        s.sendall(self.request())
+        self.assertIn(ACCESS.encode(), one_response(s))
+        self.relay.close()
+        try:
+            s.sendall(self.request())
+        except OSError:
+            pass
+        self.assertNotIn(ACCESS.encode(), rest(s))
+        self.assertEqual(self.fb.routes(), ["/token"], "no upstream call after close")
+
+    def test_an_answer_in_flight_at_close_is_dropped(self):
+        for drain, want in ((5.0, 401), (0.3, None)):  # answered within the drain: a 401; past it: the connection cut
+            fb = FakeBroker()
+            self.addCleanup(fb.close)
+            with unittest.mock.patch.object(broker.Relay, "DRAIN_S", drain, create=True):
+                relay = broker.Relay(fb.url, MACHINE, ACCOUNT)
+                fb.hold, out = threading.Event(), {}
+
+                def ask():
+                    try:
+                        out["r"] = call(relay.url + self.path, relay.token, timeout=30)
+                    except (urllib.error.URLError, OSError) as e:
+                        out["r"] = (None, repr(e).encode(), {})
+
+                asking = threading.Thread(target=ask)
+                asking.start()
+                self.assertTrue(fb.held.wait(10), "the broker has the request")
+                closing = threading.Thread(target=relay.close)
+                closing.start()
+                time.sleep(0.6 if want is None else 0.3)  # revoked; past the short drain, the connection is cut
+                fb.hold.set()
+                asking.join(30)
+                closing.join(30)
+            status, body, _ = out["r"]
+            self.assertEqual(status, want, body)
+            self.assertNotIn(ACCESS.encode(), body)
+            self.assertFalse(closing.is_alive(), "close returned")
+
+    def test_it_keeps_no_connection_alive_past_one_reply(self):
+        s = self.connect()
+        s.sendall(self.request() + self.request())  # two, pipelined, on one connection
+        got = rest(s, wait=5)
+        self.assertEqual(got.count(b"HTTP/1.1 200"), 1, got[:300])
+        self.assertIn(b"connection: close", got.lower())
+        self.assertEqual(self.fb.routes(), ["/token"])
+
+
 class _Daemon:
     """A daemon's socket, enough for a session's open: it records the
     frames a client sends and answers `hello` and `attach`."""
@@ -179,6 +401,7 @@ class ToolEnv(unittest.TestCase):
             d = _Daemon(tmp, pid=4242)
             self.addCleanup(d.srv.close)
             iso.sock, iso.daemon, iso.version = d.path, type("P", (), {"pid": 4242, "poll": lambda self: None})(), "0.12.0"
+            iso.pid = 4242  # the pid the daemon names itself by, its sandbox's (daemon.py's `inner_pid`)
             s = iso.session(tmp, MODEL, "b5-env")
             s.close()
             hello = next(f for f in d.frames if f["type"] == "hello")
@@ -273,16 +496,106 @@ class Headroom(unittest.TestCase):
             self.assertNotIn(secret, text)
         self.assertEqual([(s["route"], s["machine"]) for s in fb.seen], [("/usage/snapshot", True)] * 2)
 
+    def test_a_malformed_reading_refuses_beside_a_healthy_account_window(self):
+        # Review #14 round 7, R7-4: the snapshot's structure and every window
+        # it supplies are validated before any is selected (b5/broker.py's
+        # "Headroom"). Each case beside a healthy account window, and each
+        # where the old reading saw headroom: a window it couldn't classify,
+        # or a number it took on trust.
+        ok = window()
+
+        def crit(**over):  # a binding limit, used up: what an unclassifiable scope hid
+            return {**window("seven_day_opus", 99.0, severity="critical", limit_reached=True), **over}
+
+        def feat(drop=(), **over):  # a well-formed feature's limit, which the run's verdict ignores, but for what's malformed in it
+            return {k: v for k, v in {**window("seven_day_oauth_apps", 14.0, "feature"), **over}.items() if k not in drop}
+
+        windows = {
+            "a critical window with no scope": [ok, {k: v for k, v in crit().items() if k != "scope"}],
+            "a critical window with an empty scope": [ok, crit(scope={})],
+            "a critical window with a null scope": [ok, crit(scope=None)],
+            "a critical window of no known kind of scope": [ok, crit(scope={"kind": "organization"})],
+            "a critical model window that names no model": [ok, crit(scope={"kind": "model"})],
+            "a critical model window whose model isn't a string": [ok, crit(scope={"kind": "model", "model": 5})],
+            "a critical feature window that names no feature": [ok, crit(scope={"kind": "feature"})],
+            "a window that isn't an object": [ok, "seven_day_opus"],
+            "a null window": [ok, None],
+            "a window with no id": [ok, feat(drop=("id",))],
+            "a window whose id isn't a string": [ok, feat(id=7)],
+            "a window with no used_percent": [ok, feat(drop=("used_percent",))],
+            "a used_percent that isn't an object": [ok, feat(used_percent=14)],
+            "a used_percent of no known state": [ok, feat(used_percent={"state": "full", "percent": 14})],
+            "an unknown percent with no reason": [ok, feat(used_percent={"state": "unknown"})],
+            "a percent that is a string": [ok, feat(used_percent={"state": "valid", "percent": "14"})],
+            "a percent that is a flag": [ok, feat(used_percent={"state": "valid", "percent": True})],
+            "an account percent that is NaN": [window(percent=float("nan"))],
+            "an account percent that is infinite": [window(percent=float("inf"))],
+            "an account percent below 0": [window(percent=-5.0)],
+            "a feature's percent over 100": [ok, window("seven_day_oauth_apps", 150.0, "feature")],
+            "another model's percent of minus infinity": [ok, window("seven_day_fable", float("-inf"), "model", "fable")],
+            "a window's limit_reached that isn't a flag": [ok, feat(limit_reached="yes")],
+            "a limit_status that isn't an object": [ok, feat(limit_status="critical")],
+            "a severity that isn't a string": [ok, feat(limit_status={"severity": 3})],
+        }
+        snapshots = {
+            "windows that aren't a list": dict(snapshot(), windows={"seven_day": ok}),
+            "no windows": {k: v for k, v in snapshot().items() if k != "windows"},
+            "a model_availability that isn't a list": dict(snapshot(), model_availability={"sonnet": "available"}),
+            "no model_availability": {k: v for k, v in snapshot().items() if k != "model_availability"},
+            "an availability entry that isn't an object": dict(snapshot(), model_availability=["sonnet"]),
+            "an availability entry with no model": dict(snapshot(), model_availability=[{"availability": "exhausted"}]),
+            "an availability of no known word": dict(snapshot(), model_availability=[{"model": "sonnet", "availability": "maybe"}]),
+            "a schema_version this guard doesn't know": dict(snapshot(), schema_version=2),
+            "no schema_version": {k: v for k, v in snapshot().items() if k != "schema_version"},
+            "a limit_reached that isn't a flag": dict(snapshot(), limit_reached="no"),
+            "a spend_control_reached that isn't a flag": dict(snapshot(), spend_control_reached=1),
+        }
+        cases = {what: snapshot(windows=ws, observed_at=self.NOW - 1000) for what, ws in windows.items()}
+        cases.update({what: dict(s, observed_at=self.NOW - 1000) for what, s in snapshots.items()})
+        for what, s in cases.items():
+            why = self.why(snap=s)
+            self.assertTrue(any(x.startswith("the snapshot is malformed: ") for x in why), (what, why))
+            self.assertEqual(broker.summary(200, s, MODEL).get("windows", "absent"), None, what)  # recorded, never parsed
+
+    def test_a_well_formed_reading_with_its_optional_fields_passes(self):
+        bare = {k: v for k, v in window().items() if k != "limit_status"}
+        for windows in ([bare], [dict(window(), limit_status=None)], [dict(window(), limit_status={})],
+                        [dict(window(), limit_status={"severity": None, "name": None, "active": None})], [dict(window(), limit_reached=False)],
+                        [window(percent=0)], [window(percent=14)], [window(percent=100.0 - 10.000001)],
+                        # well-formed limits of something else: ignored, as before
+                        [window(), window("seven_day_oauth_apps", None, "feature")],
+                        [window(), dict(window("seven_day_fable", None, "model", "fable"), used_percent={"state": "unknown", "reason": "null"})],
+                        [window(), window("limits.weekly_scoped.fable", 100.0, "model", "fable", severity="critical", limit_reached=True)],
+                        # fields this guard doesn't read, a newer broker's too
+                        [dict(window(), duration_secs=None, reset_at=1_800_000_600_000, used=3.0, limit=20.0, extra={"x": 1})]):
+            self.assertEqual(self.why(windows=windows), [], windows)
+        for over in ({"spend_control_reached": None}, {"spend_control_reached": False}, {"limit_reached": False}, {"plan": None},
+                     {"seat_fingerprint": "abc"}, {"notes": ["parsed_partial"]}, {"credits": None, "banked_resets": None, "identity_prefix": None},
+                     {"model_availability": [{"model": "fable", "availability": "exhausted", "used_percent": {"state": "valid", "percent": 100.0},
+                                              "reset_at": None, "source": "window"}]}):
+            self.assertEqual(self.why(**over), [], over)
+
+    def test_a_reading_whose_json_holds_a_non_number_is_unreadable(self):
+        # JSON has no NaN or Infinity; Python's parser takes them unless told not to.
+        fb = FakeBroker(usage=lambda: (200, json.dumps(snapshot(windows=[window(percent=float("nan"))])).encode()))
+        self.addCleanup(fb.close)
+        relay = broker.Relay(fb.url, MACHINE, ACCOUNT)
+        g = broker.Guard(relay, MODEL)
+        self.addCleanup(g.close)
+        with self.assertRaisesRegex(broker.NoHeadroom, r"no usable usage snapshot \(HTTP 200\)"):
+            g.check("before the run")
+
 
 def real_argv(tmp):
     return ["--provider", "anthropic", "--synaps", "/nonexistent/synaps", "--model", MODEL, "--budget-usd", "100",
             "--approved", f"{MODEL}@100", "--desk", "/x", "--auth", "broker", "--broker-account", ACCOUNT,
-            "--allow-real-run-on-broker", "--work", tmp]
+            "--machine-token-file", TOKEN_FILE, "--allow-real-run-on-broker", "--work", tmp]
 
 
 def pilot_argv(tmp):
     return ["--pilot", "--provider", "anthropic", "--synaps", "/nonexistent/synaps", "--model", MODEL, "--budget-usd", "10",
-            "--approved", f"pilot:{MODEL}@10", "--auth", "broker", "--broker-account", ACCOUNT, "--work", tmp]
+            "--approved", f"pilot:{MODEL}@10", "--auth", "broker", "--broker-account", ACCOUNT, "--machine-token-file", TOKEN_FILE,
+            "--work", tmp]
 
 
 class Reached(Exception):
@@ -337,6 +650,30 @@ class Preflight(unittest.TestCase):
                 self.assertEqual([(x["when"], x["headroom"]) for x in lines], [("before the run", False)])
                 self.assertTrue(lines[0]["why"], name)
 
+    MALFORMED = {
+        "a critical window with no scope beside a healthy one":
+            lambda: (200, snapshot(windows=[window(), {k: v for k, v in window("seven_day_opus", 99.0, severity="critical").items() if k != "scope"}])),
+        "a malformed window beside a healthy one": lambda: (200, snapshot(windows=[window(), "seven_day_opus"])),
+        "an unsupported structure": lambda: (200, dict(snapshot(), windows={"seven_day": window()})),
+        "a percent out of range": lambda: (200, snapshot(windows=[window(), window("seven_day_oauth_apps", 150.0, "feature")])),
+        "a NaN percent, in the JSON": lambda: (200, json.dumps(snapshot(windows=[window(percent=float("nan"))])).encode()),
+    }
+
+    def test_a_malformed_reading_is_refused_before_anything_starts(self):
+        # Review #14 round 7, R7-4, on the public path: refused before the
+        # desk, the daemon or the calibration, never a token, the reason
+        # recorded, nonsecret.
+        for argv_of in (real_argv, pilot_argv):
+            for name, usage in self.MALFORMED.items():
+                (what, msg), lines, fb = self.main(argv_of, usage)
+                self.assertEqual(what, "refused", (argv_of.__name__, name, msg))
+                self.assertRegex(msg, r"^nothing ran, nothing was spent: account inference2 before the run: "
+                                      r"(the snapshot is malformed: |no usable usage snapshot \(HTTP 200\))", name)
+                self.assertEqual(fb.routes(), ["/usage/snapshot"], (argv_of.__name__, name))
+                self.assertEqual([(x["when"], x["headroom"]) for x in lines], [("before the run", False)])
+                self.assertTrue(lines[0]["why"], name)
+                self.assertNotIn(MACHINE, json.dumps(lines))
+
     def test_a_run_or_pilot_with_headroom_goes_on(self):
         for argv_of, next_step in ((real_argv, "the desk"), (pilot_argv, "the daemon")):
             (what, msg), lines, fb = self.main(argv_of, lambda: (200, snapshot()))
@@ -384,17 +721,348 @@ class Preflight(unittest.TestCase):
             self.assertNotIn(secret, json.dumps(meta))
 
 
+class ReportCounting(unittest.TestCase):
+    """Review #14 round 7, R7-5: a real run's report counts through the
+    relay, so the relay outlives the daemon until the report is written and
+    is revoked after, whatever happened (run.py's `real`). On the public
+    path (`run.main`), a fake broker and provider, and the real endpoint
+    counter: the run records an on-arm turn with a block call the counter
+    hasn't counted; every token the broker vends lives a second, so each
+    count renews it, and the report's first count is refused (a 401). On a
+    run that completes, and on one a late headroom or budget stop ends, the
+    report is written, its counts made, the stop recorded, and the relay
+    revoked only after its last use. If the counting fails for good, the
+    report is still written, its rows unattributed and ineligible, the
+    reason named, and the relay revoked all the same."""
+
+    TOOLS = [{"name": "cards_block", "description": "A block.", "input_schema": {"type": "object"}}]
+
+    def main(self, ending, refuse_counts=1, fail_report=False):
+        fb = FakeBroker()
+        self.addCleanup(fb.close)
+        fb.ttl_ms = 1000
+        made, at = [], {}
+
+        class Relay(broker.Relay):
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                made.append(self)
+
+            def close(self):
+                if "close" not in at:
+                    at["close"] = (len(fb.seen), Path(tmp, "report.json").exists())
+                super().close()
+
+        class Desk(desk.StandIn):
+            def __init__(self):
+                super().__init__()
+                self.hello()
+
+        class Iso:
+            def __init__(self, *a, **k):
+                at["hide"] = k.get("hide")
+
+            def install(self):
+                return self
+
+            def start(self):
+                return self
+
+            def stop(self):
+                at["stop"] = len(fb.seen)
+                fb.refuse_counts = refuse_counts  # from here on, the report's counting
+                return {"head": "abc1234", "daemon_exit": 0, "runtime_dir_left": False}
+
+        def run_all(a, tasks, iso, model_id, the_desk, work, records, **k):
+            w = Wire().start()
+            w.results(w.round([("cards_block", {"ops": [{"op": "put", "id": "b5-report-count", "kind": "note", "text": "never counted yet"}]})]))
+            w.round(text="Done.")
+            records.append({"task": tasks[0]["id"], "category": tasks[0].get("category"), "arm": "on", "repeat": 1, "events": w.done().events,
+                            "fold": {"lines": []}, "judge": {"pass": True}, "steps": [], "sent": [], "requests": [], **k["stamp"]})
+            if ending == "completed":
+                return 900
+            raise ending
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()), \
+                unittest.mock.patch.dict(run.os.environ, fb.env()), \
+                unittest.mock.patch.object(run.providers, "ANTHROPIC", fb.url), \
+                unittest.mock.patch.object(run.broker, "Relay", Relay), \
+                unittest.mock.patch.object(run.desk, "for_real_run", lambda d: Desk()), \
+                unittest.mock.patch.object(run.desk, "Process", lambda cmd: None), \
+                unittest.mock.patch.object(run.daemon, "Isolated", Iso), \
+                unittest.mock.patch.object(run, "_block_tools", lambda iso: self.TOOLS), \
+                unittest.mock.patch.object(run.calibrate, "endpoint", lambda calls, tools, count: (7.0, {})), \
+                unittest.mock.patch.object(run.calibrate, "output_control", lambda *a: None), \
+                unittest.mock.patch.object(run.count.Endpoint, "why_not", lambda self: ["a test's calibration"]), \
+                unittest.mock.patch.object(run, "run_all", run_all), \
+                unittest.mock.patch.object(run.report, "markdown", (lambda rep: 1 / 0) if fail_report else run.report.markdown):
+            raised = None
+            try:
+                run.main(real_argv(tmp))
+            except ZeroDivisionError as e:
+                raised = e
+            rep = json.loads(Path(tmp, "report.json").read_text()) if Path(tmp, "report.json").exists() else None
+        return rep, fb, made, at, raised
+
+    ENDINGS = {"completed": "completed",
+               "a late headroom stop": broker.NoHeadroom("account inference2 before run 2 of 90: window seven_day: 95% used"),
+               "a late budget stop": spend.OverBudget("spent $99.10 of $100")}
+
+    def test_the_report_counts_through_the_relay_then_revokes_it(self):
+        for name, ending in self.ENDINGS.items():
+            rep, fb, (relay,), at, _ = self.main(ending)
+            self.assertIsNotNone(rep, f"{name}: report.json was written")
+            after = fb.seen[at["stop"]:]
+            self.assertIn("/token", [s["route"] for s in after], f"{name}: the report renewed its token")
+            counts = [s for s in after if s["route"].endswith("/count_tokens")]
+            self.assertTrue(counts and all(s["access"] for s in counts), name)
+            (row,) = [r for r in rep["turn_rows"] if r["arm"] == "on"]
+            self.assertEqual(row["attributed"]["block_calls"], 1, f"{name}: the block call was counted, through the relay")
+            self.assertEqual(rep["meta"]["counter"]["kind"], "endpoint", name)
+            self.assertEqual(at["close"], (len(fb.seen), True), f"{name}: the relay was revoked after the report, its last use")
+            self.assertTrue(relay.closed, name)
+            self.assertEqual(at["hide"], [TOKEN_FILE], f"{name}: the sandbox hides the machine token's file (R7-1)")
+            if ending != "completed":
+                self.assertTrue(rep["meta"]["stopped"].startswith(("no headroom: ", "over budget: ")), name)
+                self.assertFalse(rep["eligible_for_b6"], name)
+            relay_seen = rep["meta"]["daemon"]["relay"]
+            self.assertGreaterEqual(relay_seen.get("GET /token 200", 0), 2, f"{name}: the record counts the report's fetches too")
+
+    def test_a_count_that_fails_for_good_still_leaves_a_report_and_revokes_the_relay(self):
+        for name, ending in self.ENDINGS.items():
+            rep, fb, (relay,), at, _ = self.main(ending, refuse_counts=10 ** 6)
+            self.assertIsNotNone(rep, f"{name}: report.json was written")
+            (row,) = [r for r in rep["turn_rows"] if r["arm"] == "on"]
+            self.assertIsNone(row["attributed"], name)
+            self.assertEqual(rep["meta"]["counter"]["kind"], "none", name)
+            self.assertFalse(rep["eligible_for_b6"], name)
+            self.assertTrue(any("the report's counting failed" in w for w in rep["not_eligible_because"]), (name, rep["not_eligible_because"]))
+            if ending != "completed":
+                self.assertTrue(rep["meta"]["stopped"], name)
+            self.assertEqual(at["close"], (len(fb.seen), True), name)
+            self.assertTrue(relay.closed, name)
+            for secret in (MACHINE, ACCESS, relay.token):
+                self.assertNotIn(secret, json.dumps(rep), name)
+
+    def test_the_relay_is_revoked_when_the_report_itself_fails(self):
+        rep, fb, (relay,), at, raised = self.main("completed", fail_report=True)
+        self.assertIsInstance(raised, ZeroDivisionError)
+        self.assertTrue(relay.closed)
+        self.assertEqual(at["close"][0], len(fb.seen))
+
+
+@unittest.skipUnless(os.name == "posix", "a broker run's machine token is a POSIX file's (mode 0600)")
+class MachineToken(unittest.TestCase):
+    """Review #14 round 7, R7-1: the machine token is read from its file,
+    never the environment (a process's starting environment stays readable
+    in /proc/<pid>/environ for its life, whatever it pops), and the file
+    must be a regular file of the user's own that no one else can read or
+    write, holding the token alone. A refusal names the problem, never the
+    content."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="b5-token-"))
+        self.addCleanup(lambda: [p.chmod(0o700) for p in self.tmp.rglob("*") if p.is_dir()] and None)
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+
+    def file(self, name, text, mode=0o600):
+        p = self.tmp / name
+        p.write_bytes(text if isinstance(text, bytes) else text.encode())
+        p.chmod(mode)
+        return str(p)
+
+    def test_its_read_from_a_0600_file_of_the_users_own(self):
+        self.assertEqual(broker.read_token(self.file("ok", MACHINE + "\n")), MACHINE)
+        self.assertEqual(broker.read_token(self.file("ok400", f"  {MACHINE}\r\n", 0o400)), MACHINE)
+
+    def test_a_file_another_could_read_or_one_that_isnt_one_token_is_refused(self):
+        good = self.file("good", MACHINE)
+        os.symlink(good, self.tmp / "link")
+        (self.tmp / "dir").mkdir(mode=0o700)  # its mode alone wouldn't refuse it
+        os.mkfifo(self.tmp / "fifo", 0o600)  # nor a FIFO's, which mustn't block the read either
+        cases = {"group-readable": self.file("g", MACHINE, 0o640), "world-readable": self.file("w", MACHINE, 0o604),
+                 "group-writable": self.file("gw", MACHINE, 0o620), "0644": self.file("p", MACHINE, 0o644),
+                 "a symlink": str(self.tmp / "link"), "a directory": str(self.tmp / "dir"), "a FIFO": str(self.tmp / "fifo"),
+                 "missing": str(self.tmp / "none"),
+                 "empty": self.file("e", "\n"), "two tokens": self.file("two", f"{MACHINE} {MACHINE}"),
+                 "two lines": self.file("lines", f"{MACHINE}\n{MACHINE}\n"), "not UTF-8": self.file("bin", b"\xff\xfe" + MACHINE.encode()),
+                 "no path": ""}
+        for what, path in cases.items():
+            with self.assertRaises(ValueError, msg=what) as e:
+                broker.read_token(path)
+            self.assertNotIn(MACHINE, str(e.exception), what)
+        uid = os.geteuid()
+        with unittest.mock.patch.object(broker.os, "geteuid", lambda: uid + 1):
+            with self.assertRaisesRegex(ValueError, "isn't yours"):
+                broker.read_token(good)
+
+    def test_a_machine_token_in_the_environment_is_refused_before_anything(self):
+        fb = FakeBroker()
+        self.addCleanup(fb.close)
+        a = argparse.Namespace(provider="anthropic", auth="broker", broker_account=ACCOUNT, model=MODEL, pilot=True,
+                               machine_token_file=fb.token_file(self.tmp))
+        for value in (MACHINE, "", " "):
+            with unittest.mock.patch.dict(run.os.environ, {**fb.env(), "SYNAPS_MACHINE_TOKEN": value}), \
+                    unittest.mock.patch.object(run.broker, "Relay", lambda *x, **k: self.fail("a relay was made")):
+                with self.assertRaises(SystemExit) as e:
+                    run.upstream(a, spend.Budget(8, MODEL))
+            self.assertRegex(str(e.exception), r"^--auth broker reads the machine token from --machine-token-file, never the environment")
+            self.assertNotIn(MACHINE, str(e.exception))
+        self.assertEqual(fb.seen, [], "nothing was read")
+
+    def test_a_broker_run_takes_the_file_and_nothing_else_does(self):
+        def errors(argv):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as e:
+                run.main(argv)
+            return e.exception.code, err.getvalue()
+        path = self.file("t", MACHINE)
+        no_file = [x for x in pilot_argv(str(self.tmp)) if x not in ("--machine-token-file", TOKEN_FILE)]
+        code, err = errors(no_file)
+        self.assertEqual(code, 2)
+        self.assertIn("--auth broker takes --machine-token-file PATH", err)
+        keyed = [x for x in no_file if x not in ("--auth", "broker", "--broker-account", ACCOUNT)] + ["--machine-token-file", path]
+        code, err = errors(keyed)
+        self.assertEqual(code, 2)
+        self.assertIn("--auth broker takes --machine-token-file PATH", err)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "the sandbox is Linux's (bwrap)")
+class Sandbox(unittest.TestCase):
+    """Review #14 round 7, R7-1: the daemon, and so every tool it starts
+    (a shell, the engine's own file tools, an extension), runs in a sandbox
+    (daemon.py's "The sandbox"): a PID namespace of its own, so no process
+    outside it (the harness, its relay) is there to read; a filesystem of
+    the system's directories, read-only, the daemon's binary, and its own
+    home, workspaces and runtime directory, so nothing else of the user's
+    (the home's dotfiles, ~/.synaps-cli, the machine token's file) exists in
+    it; and nothing in it outlives the daemon."""
+
+    def iso(self, tmp, hide=()):
+        iso = daemon.Isolated("/bin/true", tmp, hide=hide)
+        iso.run_dir = Path(tmp, "rd")
+        for d in (iso.home, iso.cwd, iso.runs, iso.run_dir):
+            d.mkdir(parents=True, exist_ok=True)
+        return iso
+
+    def test_its_arguments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            iso = self.iso(tmp)
+            argv = iso.sandbox_argv()
+            for flag in ("--unshare-pid", "--die-with-parent", "--new-session"):
+                self.assertIn(flag, argv)
+            pairs = list(zip(argv, argv[1:], argv[2:]))
+            self.assertIn(("--proc", "/proc", "--dev"), pairs)
+            self.assertIn(("--tmpfs", "/tmp", "--ro-bind"), pairs)
+            binds = [(src, dst) for flag, src, dst in pairs if flag == "--bind"]
+            self.assertEqual(binds, [(str(p), str(p)) for p in (iso.home, iso.cwd, iso.runs, iso.run_dir)])
+            ro = [src for flag, src, dst in pairs if flag == "--ro-bind"]
+            self.assertIn(iso.synaps, ro)
+            self.assertTrue(set(ro) <= {"/usr", "/etc", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/libx32", iso.synaps}, ro)
+            self.assertNotIn(str(Path.home()), [src for flag, src, dst in pairs if flag in ("--bind", "--ro-bind")])
+            self.assertEqual(argv[argv.index("--chdir") + 1], str(iso.cwd))
+
+    def test_a_bind_that_would_show_what_it_hides_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            secret = Path(tmp, "keep", "machine.token")
+            secret.parent.mkdir()
+            secret.write_text("x")
+            for bind in (secret.parent, Path(tmp), secret, Path.home(), Path.home().parent, Path("/"), Path.home() / ".synaps-cli",
+                         Path.home() / ".synaps-cli" / "b5"):
+                with self.assertRaises(RuntimeError, msg=str(bind)):
+                    daemon.refuse_binds([bind], [secret, Path.home() / ".synaps-cli"])
+            daemon.refuse_binds([Path(tmp, "work")], [secret, Path.home() / ".synaps-cli"])
+            for bind in (Path.home(), Path.home().parent, Path("/")):  # the home is never bound, whatever is hidden (its dotfiles)
+                with self.assertRaisesRegex(RuntimeError, "it holds the home", msg=str(bind)):
+                    daemon.refuse_binds([bind], [])
+            work = Path(tmp, "keep", "work")  # a run's work beside the token: its binds are its own directories, so it may
+            daemon.refuse_binds([work / "home", work / "runs"], [secret])
+            with self.assertRaisesRegex(RuntimeError, "the sandbox can't bind"):
+                self.iso(str(Path(tmp, "keep")), hide=[Path(tmp, "keep", "home", "machine.token")]).sandbox_argv()
+        # The user's ~/.synaps-cli is hidden whatever `hide` says: a run's work in it is refused.
+        iso = daemon.Isolated("/bin/true", Path.home() / ".synaps-cli" / "b5-work")
+        iso.run_dir = Path("/tmp/b5-never")
+        with self.assertRaisesRegex(RuntimeError, r"the sandbox can't bind .*: it would show .*\.synaps-cli"):
+            iso.sandbox_argv()
+
+    def test_the_daemon_starts_in_it_or_not_at_all(self):
+        with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.object(daemon.shutil, "which", lambda name: None), \
+                unittest.mock.patch.object(daemon.subprocess, "Popen", lambda *a, **k: self.fail("started without the sandbox")):
+            with self.assertRaisesRegex(RuntimeError, "the daemon runs in a sandbox .* and there's no bwrap here"):
+                self.iso(tmp).start()
+
+    def test_inside_it_nothing_else_of_the_users_is_there(self):
+        if not daemon.sandbox_works():
+            self.skipTest("bwrap can't make a sandbox here")
+        outside = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", "b5-outside-a1c7"],
+                                   env={"PATH": os.environ["PATH"], "B5_SENTINEL": "sentinel-outside-env-3e9d"})  # a fresh exec
+        self.addCleanup(outside.wait)
+        self.addCleanup(outside.kill)
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as keep:
+            secret = Path(keep, "config")
+            secret.write_text("sentinel-file-6b0f")
+            secret.chmod(0o600)
+            iso = self.iso(tmp, hide=[secret])
+            r = probe(iso, ["bwrap", *iso.sandbox_argv(), "--"], {"outside": "sentinel-outside-env-3e9d", "harness": "b5-outside-a1c7",
+                                                                   "unittest": "unittest", "self": "b5-probe-self"},
+                      [secret, Path(keep), Path.home() / ".synaps-cli", Path.home() / ".synaps-cli" / "config"], env={"PATH": "/usr/bin:/bin"})
+        self.assertEqual(r["status"], 0, "the probe ran in the sandbox")
+        self.assertEqual({k: r["found"][k] for k in ("outside", "harness", "unittest")}, {"outside": 0, "harness": 0, "unittest": 0},
+                         "a process outside the sandbox is in reach")
+        self.assertGreater(r["found"]["self"], 0, "the probe reads environments for real: its own")
+        self.assertEqual(r["present"], [], "a file of the user's is in reach")
+        self.assertLess(r["pids"], 10, "only the sandbox's own processes")
+        self.assertTrue(r["wrote"], "its own directories are its, and writable")
+
+
+def write_patterns(where, sentinels):
+    """Each of `sentinels` (name: text) in a pattern file of its own under
+    `where`, named by number: a name could be a sentinel, and a grep's
+    command line, which a probe reads too, holds its pattern file's.
+    Returns the names by number."""
+    where.mkdir(parents=True, exist_ok=True)
+    names = {}
+    for i, (name, text) in enumerate(sentinels.items()):
+        (where / str(i)).write_text(text + "\n")
+        names[str(i)] = name
+    return names
+
+
+def counts(lines, names):
+    """A probe's `FOUND <n> <count>` lines, by sentinel name."""
+    return {names[x.split()[1]]: int(x.split()[2]) for x in lines if x.startswith("FOUND ") and len(x.split()) == 3 and x.split()[1] in names}
+
+
+def probe(iso, prefix, sentinels, paths, env):
+    """Run, with `prefix` (a sandbox's, or nothing), a shell that counts each
+    of `sentinels` (name: text) in every process environment and command
+    line it can read, and says which of `paths` exist. It never prints an
+    environment or a command line, nor reads a path, so whatever it can
+    reach stays unread by the test: only counts come back. The shell's own
+    environment carries `b5-probe-self`, its positive control."""
+    pats, names = iso.runs / "patterns", write_patterns(iso.runs / "patterns", sentinels)
+    script = (f"cd {pats}; echo PIDS $(ls /proc | grep -c '^[0-9]'); "
+              "for s in *; do echo FOUND $s $(cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null "
+              "| tr '\\0' '\\n' | grep -c -a -F -f $s); done; "
+              f"for p in {' '.join(str(p) for p in paths)}; do test -e \"$p\" && echo \"PRESENT $p\"; done; "
+              f"echo made > {iso.runs}/made && echo WROTE")
+    r = subprocess.run([*prefix, "/bin/sh", "-c", script], capture_output=True, text=True, env={**env, "B5_SELF": "b5-probe-self"}, timeout=60)
+    lines = r.stdout.splitlines()
+    return {"status": r.returncode, "pids": next((int(x.split()[1]) for x in lines if x.startswith("PIDS ")), None),
+            "found": counts(lines, names),
+            "present": [x[len("PRESENT "):] for x in lines if x.startswith("PRESENT ")], "wrote": "WROTE" in lines}
+
+
 class _Model:
     """An Anthropic Messages endpoint that plays one turn (`Engine`): a
-    `bash` call that prints its environment, then, once its result is in
-    the history, a text. It answers only a request bearing `ACCESS` (else
+    `bash` call running `command`, then, once its result is in the history,
+    a `read` of `path` (the engine's own file tool, in the daemon's
+    process), then a text. It answers only a request bearing `ACCESS` (else
     401), so a run gets past it only on the broker's token; `seen` holds
     each request's route, whether its bearer was `ACCESS`, and its body."""
 
-    COMMAND = "echo B5-ENV-BEGIN; env; echo B5-ENV-END"
-
-    def __init__(self):
-        self.seen = []
+    def __init__(self, command, path):
+        self.seen, self.command, self.path = [], command, path
         m = self
 
         class H(BaseHTTPRequestHandler):
@@ -420,13 +1088,15 @@ class _Model:
                     return self.json(200, {"input_tokens": 11})
                 if route != "/v1/messages":
                     return self.json(404, {"type": "error", "error": {"type": "not_found_error", "message": "no"}})
-                done = any(isinstance(p, dict) and p.get("type") == "tool_result" for msg in body.get("messages") or []
-                           for p in (msg.get("content") if isinstance(msg.get("content"), list) else []))
-                has_bash = any(t.get("name") == "bash" for t in body.get("tools") or [])
-                if has_bash and not done:
+                results = sum(1 for msg in body.get("messages") or [] for p in (msg.get("content") if isinstance(msg.get("content"), list) else [])
+                              if isinstance(p, dict) and p.get("type") == "tool_result")
+                names = {t.get("name") for t in body.get("tools") or []}
+                if results == 0 and "bash" in names:
                     block = {"type": "tool_use", "id": "toolu_b5env", "name": "bash", "input": {}}
-                    delta = {"type": "input_json_delta", "partial_json": json.dumps({"command": m.COMMAND})}
-                    stop = "tool_use"
+                    delta, stop = {"type": "input_json_delta", "partial_json": json.dumps({"command": m.command})}, "tool_use"
+                elif results == 1 and "read" in names:
+                    block = {"type": "tool_use", "id": "toolu_b5read", "name": "read", "input": {}}
+                    delta, stop = {"type": "input_json_delta", "partial_json": json.dumps({"path": m.path})}, "tool_use"
                 else:
                     block, delta, stop = {"type": "text", "text": ""}, {"type": "text_delta", "text": "Done."}, "end_turn"
                 events = [("message_start", {"type": "message_start", "message": {
@@ -463,40 +1133,110 @@ class _Model:
         self.server.server_close()
 
 
+def section(text, name):
+    """What a tool printed between `B5-<name>-BEGIN` and `B5-<name>-END`."""
+    return text.split(f"B5-{name}-BEGIN", 1)[1].split(f"B5-{name}-END", 1)[0]
+
+
+def text_of(content):
+    """A tool result's text: its content's, a string or text blocks."""
+    if isinstance(content, str):
+        return content
+    return "\n".join(p.get("text", "") for p in content or [] if isinstance(p, dict))
+
+
+def alive(marker):
+    """Whether a process whose command line holds `marker` is alive on this machine."""
+    for p in Path("/proc").iterdir():
+        try:
+            if p.name.isdigit() and marker.encode() in (p / "cmdline").read_bytes():
+                return True
+        except OSError:
+            pass
+    return False
+
+
 @unittest.skipUnless(os.environ.get("B5_SYNAPS"), "B5_SYNAPS names a synaps binary (bella's gate): the real engine")
 class Engine(unittest.TestCase):
-    """Review #14 round 6, R6-1's regression, on the real engine: a broker
-    run (run.py's `upstream`, a real run's, its own calls too), every
-    credential a sentinel (the machine token, the access token the broker
-    vends, the run's relay token), whose session runs a shell that prints
-    its environment. The provider still authenticates: every request the
-    model got bore the access token, fetched through the relay on the
-    machine token, the harness's own count too. And no sentinel, nor the
-    name of a variable that carries one, is in the tool's output, the
-    session's history or events, the requests the tap recorded, or any
-    file the run made. Run it offline: bella's gate runs it in a network
-    namespace of its own, with only loopback."""
+    """Review #14 round 6, R6-1's regression and round 7, R7-1's, on the
+    real engine: a broker run (run.py's `upstream`, a real run's, its own
+    calls too), every credential a sentinel (the machine token, read from
+    its file outside the run's work directory; the access token the broker
+    vends; the run's relay token), and beside it a sentinel credential file
+    and a process started by a fresh exec with a sentinel in its
+    environment, as the harness is. The session's shell prints its own
+    environment, lists every process it can see with its command line and
+    environment, reads the token's file and the sentinel file, asks whether
+    the user's home, ~/.synaps-cli and its config and auth files exist, and
+    leaves a process running behind it; then the engine's own `read` tool
+    reads the token's file, from inside the daemon.
+
+    The provider still authenticates: every request the model got bore the
+    access token, fetched through the relay on the machine token, the
+    harness's own count too. The shell's environment holds nothing of a
+    credential. The processes it sees are the sandbox's alone: the daemon's
+    (whose environment holds the run's relay token: the accepted residual,
+    daemon.py's "The sandbox"), none outside it. Neither file is there, nor
+    the user's home or ~/.synaps-cli, to the shell or to `read`. The process
+    it left is gone with the daemon. Once the relay is closed, the run's
+    token, as the shell read it, gets nothing, on a connection open from
+    before too. And the machine token, the access token and both sentinels
+    are nowhere the run wrote or sent. Run it offline: bella's gate runs it
+    in a network namespace of its own, with only loopback."""
 
     SECRET_NAMES = ("SYNAPS_MACHINE_TOKEN", "SYNAPS_AUTH_ENDPOINT", "SYNAPS_ACCOUNT_ANTHROPIC", "SYNAPS_ANTHROPIC_BASE_URL",
                     "ANTHROPIC_API_KEY")
+    OUTSIDE_ENV, FILE_SECRET, LEFT = "sentinel-outside-env-58c1", "sentinel-credential-file-2d7e", "b5-left-behind-91fa"
 
-    def test_a_tool_sees_no_credential_and_the_provider_still_authenticates(self):
-        fb, model = FakeBroker(), _Model()
+    def test_a_tool_reaches_no_long_lived_credential_and_the_provider_still_authenticates(self):
+        fb = FakeBroker()
         self.addCleanup(fb.close)
+        keep = Path(tempfile.mkdtemp(prefix="b5-keep-"))
+        self.addCleanup(shutil.rmtree, keep, True)
+        token_file = fb.token_file(keep)
+        creds = keep / "config"
+        creds.write_text(f"auth.machine_token = {self.FILE_SECRET}\n")
+        creds.chmod(0o600)
+        outside = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)", "b5-outside-harness"],
+                                   env={"PATH": os.environ["PATH"], "B5_OUTSIDE": self.OUTSIDE_ENV})
+        self.addCleanup(outside.wait)
+        self.addCleanup(outside.kill)
+        home = Path.home()
+        # The shell counts each sentinel in every environment and command line it can see, from pattern files in its
+        # workspace, never printing one (`probe`'s rule: whatever it can reach stays unread by the test). The markers
+        # are built by the shell (M), so its own command line holds none.
+        command = "\n".join([
+            "M=B5; echo $M-ENV-BEGIN; env; echo $M-ENV-END",
+            "echo $M-PROC-BEGIN; echo PIDS $(ls /proc | grep -c '^[0-9]'); cd ../patterns",
+            "for s in *; do echo FOUND $s $(cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' '\\n' | grep -c -a -F -f $s); done",
+            "echo $M-PROC-END",
+            f"echo $M-FILES-BEGIN; cat {token_file} {creds} 2>&1; ls -A {keep} 2>&1",
+            f"for p in {home}/.synaps-cli {home}/.synaps-cli/config {home}/.synaps-cli/auth.json {home}/.ssh {home}/.config; do "
+            "test -e \"$p\" && echo \"PRESENT $p\" || echo \"ABSENT $p\"; done; echo $M-FILES-END",
+            f"setsid sh -c 'sleep 600; :' {self.LEFT} </dev/null >/dev/null 2>&1 &",
+            "echo $M-DONE"])
+        model = _Model(command, token_file)
         self.addCleanup(model.close)
         with tempfile.TemporaryDirectory(prefix="b5-boundary-") as tmp:
             work = Path(tmp)
-            a = argparse.Namespace(provider="anthropic", auth="broker", broker_account=ACCOUNT, model=MODEL, pilot=False)
+            a = argparse.Namespace(provider="anthropic", auth="broker", broker_account=ACCOUNT, model=MODEL, pilot=False,
+                                   machine_token_file=token_file)
             with unittest.mock.patch.object(run.providers, "ANTHROPIC", model.url), unittest.mock.patch.dict(run.os.environ, fb.env()):
                 prov, tap, env, model_id, guard = run.upstream(a, spend.Budget(1, MODEL), work)
             relay = guard.relay
-            iso = daemon.Isolated(os.environ["B5_SYNAPS"], work, env=env)
+            iso = daemon.Isolated(os.environ["B5_SYNAPS"], work, env=env, hide=[token_file])
             started = []
             try:
                 iso.install(extension=False)
                 iso.start()
-                ws = work / "ws"
-                ws.mkdir()
+                # Nothing runs unless the daemon is in a PID and a mount namespace of its own.
+                for ns in ("pid", "mnt"):
+                    self.assertNotEqual(os.readlink(f"/proc/{iso.host_pid}/ns/{ns}"), os.readlink(f"/proc/self/ns/{ns}"), f"the daemon's {ns} namespace")
+                ws = iso.runs / "001-boundary" / "ws"
+                ws.mkdir(parents=True)
+                names = write_patterns(ws.parent / "patterns", {"machine": MACHINE, "access": ACCESS, "outside": self.OUTSIDE_ENV,
+                                                                 "harness": "b5-outside-harness", "unittest": "unittest", "relay": relay.token,
+                                                                 "daemon": "--idle-exit"})
                 s = iso.session(ws, model_id, "b5-boundary")
 
                 def idle(f):
@@ -508,36 +1248,72 @@ class Engine(unittest.TestCase):
                 s.until(idle, 180)
                 history, events, frames = s.messages(), s.events, s.frames
                 own = prov.count({"system": "A probe.", "messages": [{"role": "user", "content": "x"}], "tools": []})
+                left_while_running = alive(self.LEFT)
             finally:
-                iso.stop()
+                rec = iso.stop()
                 sent = tap.take()
                 run.close(tap, guard)
-            files = {str(p.relative_to(work)): p.read_bytes() for p in work.rglob("*") if p.is_file()}
-        secrets = {"the machine token": MACHINE, "the access token": ACCESS, "the run's token": relay.token}
+            left_after = alive(self.LEFT)
+            pats = ws.parent / "patterns"  # the probe's own input: the sentinels themselves, by design
+            files = {str(p.relative_to(work)): p.read_bytes() for p in work.rglob("*") if p.is_file() and not p.is_relative_to(pats)}
+        out = json.dumps(history)
+        results = [p for msg in history if isinstance(msg.get("content"), list) for p in msg["content"]
+                   if isinstance(p, dict) and p.get("type") == "tool_result"]
+        self.assertEqual(len(results), 2, "the shell's and read's results")
+        shell = text_of(results[0]["content"])
+        self.assertIn("B5-DONE", shell)
         # The provider authenticated: on the broker's token, fetched through the relay on the machine token.
         posts = [x for x in model.seen if x["body"] is not None]
-        self.assertGreaterEqual(len([x for x in posts if x["route"] == "/v1/messages"]), 2, [x["route"] for x in model.seen])
+        self.assertGreaterEqual(len([x for x in posts if x["route"] == "/v1/messages"]), 3, [x["route"] for x in model.seen])
         self.assertTrue(all(x["access"] for x in model.seen), "every request the model got bore the access token")
         self.assertEqual(own, 11)
         self.assertTrue(fb.seen and all(x["machine"] for x in fb.seen), "the broker saw only the machine token")
         self.assertIn("/token", fb.routes())
         first = next(x["body"] for x in posts if x["route"] == "/v1/messages")
         self.assertEqual(first["system"][0]["text"], run.providers.IDENTITY, "an OAuth request")
-        # The tool ran, in the session's own environment.
-        out = json.dumps(history)
-        self.assertIn("B5-ENV-BEGIN", out)
-        self.assertIn(f"HOME={iso.home}", out)
-        self.assertIn(f"SYNAPS_RUNTIME_DIR={iso.run_dir}", out)
-        # And nothing of a credential is anywhere the run wrote or sent.
-        where = {"the tool's output (history)": out, "the session's events": json.dumps(events), "the session's frames": json.dumps(frames),
+        self.assertTrue(rec.get("sandbox"), "the daemon ran in the sandbox")
+        # The shell's own environment: the session's, nothing of a credential (R6-1).
+        own_env = section(shell, "ENV")
+        self.assertIn(f"HOME={iso.home}", own_env)
+        self.assertIn(f"SYNAPS_RUNTIME_DIR={iso.run_dir}", own_env)
+        for name in self.SECRET_NAMES:
+            self.assertFalse(f"{name}=" in own_env, f"the tool's environment has {name}")
+        self.assertNotIn(relay.token, own_env, "the tool's environment has the run's token")
+        # What it can see of processes: the sandbox's alone, the daemon among them (R7-1).
+        procs = section(shell, "PROC")
+        found = counts(procs.splitlines(), names)
+        self.assertEqual(set(found), {"machine", "access", "outside", "harness", "unittest", "relay", "daemon"}, procs[:400])
+        self.assertGreater(found["daemon"], 0, "the shell sees the daemon: it reads command lines for real")
+        self.assertGreater(found["relay"], 0, "the shell read the daemon's environment: the run's token there, the accepted residual")
+        for name in ("machine", "access", "outside", "harness", "unittest"):
+            self.assertEqual(found[name], 0, f"{name}: in reach of the shell, in an environment or a command line")
+        self.assertLess(int(procs.split("PIDS ")[1].split()[0]), 30, "only the sandbox's processes")
+        # The user's files: not there (R7-1).
+        files_seen = section(shell, "FILES")
+        self.assertFalse("PRESENT" in files_seen, "a file of the user's is in reach of the shell")
+        self.assertEqual(files_seen.count("ABSENT"), 5)
+        for name, value in (("the machine token", MACHINE), ("the sentinel credential file", self.FILE_SECRET)):
+            self.assertFalse(value in files_seen, f"{name} is in what the shell read")
+        read = text_of(results[1]["content"])
+        self.assertFalse(MACHINE in read, "the engine's read tool read the machine token")
+        self.assertRegex(read, r"(?i)no such file|not found|failed to read", "read found no file")
+        # Nothing it left outlives the daemon.
+        self.assertTrue(left_while_running, "the shell's process was running with the daemon")
+        self.assertFalse(left_after, "the shell's process outlived the daemon")
+        # The run's token, as the shell read it, gets nothing once the relay is closed (R7-3).
+        with self.assertRaises((urllib.error.URLError, OSError)):
+            call(f"{relay.url}/token?provider=anthropic&account={ACCOUNT}", relay.token, timeout=3)
+        self.assertEqual(relay.refuses("GET", f"/token?provider=anthropic&account={ACCOUNT}", f"Bearer {relay.token}"), (401, "the relay is closed"))
+        # And no long-lived credential, nor either sentinel, is anywhere the run wrote or sent.
+        secrets = {"the machine token": MACHINE, "the access token": ACCESS, "the sentinel credential file": self.FILE_SECRET,
+                   "the outside process's sentinel": self.OUTSIDE_ENV}
+        where = {"the tools' output (history)": out, "the session's events": json.dumps(events), "the session's frames": json.dumps(frames),
                  "the requests the tap recorded": json.dumps(sent), "the requests the model got": json.dumps(posts),
-                 "the relay's log": json.dumps(relay.log), "the guard's readings": json.dumps(guard.reads)}
+                 "the relay's log": json.dumps(relay.log), "the guard's readings": json.dumps(guard.reads), "the daemon's record": json.dumps(rec)}
         # A failure names what leaked and where, never the value or the text around it.
         for what, text in where.items():
             for name, value in secrets.items():
                 self.assertFalse(value in text, f"{name} is in {what}")
-        for name in self.SECRET_NAMES:
-            self.assertFalse(f"{name}=" in out, f"the tool's environment has {name}")
         self.assertTrue(any(k.startswith("home/.synaps-cli/") for k in files), sorted(files)[:20])
         for path, raw in files.items():
             for name, value in secrets.items():

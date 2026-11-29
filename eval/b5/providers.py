@@ -78,6 +78,8 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import broker
+
 ANTHROPIC = "https://api.anthropic.com"
 ANTHROPIC_VERSION = "2023-06-01"
 IDENTITY = "You are Claude Code, Anthropic's official CLI for Claude."  # the OAuth transport identity (module docs)
@@ -174,7 +176,7 @@ def post(url, body, headers, timeout=120):
     data = json.dumps(body, ensure_ascii=False).encode()
     r = urllib.request.Request(url, data=data, method="POST", headers={"content-type": "application/json", **headers})
     try:
-        with urllib.request.urlopen(r, timeout=timeout) as resp:
+        with broker.urlopen(r, timeout=timeout) as resp:  # a redirect isn't followed (b5/broker.py's "No redirect")
             return json.loads(resp.read())
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"{url}: HTTP {e.code}: {e.read()[:600]!r}") from None
@@ -207,7 +209,7 @@ class Broker:
             q = urllib.request.Request(f"{self.endpoint}/token?provider=anthropic&account={self.account}",
                                        headers={"authorization": f"Bearer {self._machine}"})
             try:
-                with urllib.request.urlopen(q, timeout=30) as r:
+                with broker.urlopen(q, timeout=30) as r:
                     v = json.loads(r.read())
             except urllib.error.HTTPError as e:
                 raise RuntimeError(f"the broker's /token for {self.account}: HTTP {e.code}") from None
@@ -237,7 +239,7 @@ class Broker:
             r = urllib.request.Request(url, data=json.dumps(body, ensure_ascii=False).encode(), method="POST",
                                        headers={"content-type": "application/json", **headers, "authorization": f"Bearer {self.get()}"})
             try:
-                with urllib.request.urlopen(r, timeout=timeout) as resp:
+                with broker.urlopen(r, timeout=timeout) as resp:
                     return json.loads(resp.read())
             except urllib.error.HTTPError as e:
                 text = e.read()[:600]
@@ -451,11 +453,22 @@ class Tap:
                 headers = {k: v for k, v in self.headers.items() if k.lower() not in tap.HOP}
                 req = urllib.request.Request(tap.upstream + self.path, data=raw, method=self.command, headers=headers)
                 try:
-                    resp = urllib.request.urlopen(req, timeout=600)
+                    resp = broker.urlopen(req, timeout=600)  # the daemon's bearer goes nowhere else (b5/broker.py's "No redirect")
                 except urllib.error.HTTPError as e:
                     resp = e
                 with resp:  # the upstream connection, closed once relayed
-                    rec["status"] = resp.status if hasattr(resp, "status") else resp.code
+                    status = resp.status if hasattr(resp, "status") else resp.code
+                    if broker.redirect(status):  # neither followed nor passed on to a client that could follow it
+                        rec["status"] = 502
+                        body = json.dumps({"type": "error", "error": {"type": "api_error",
+                                                                      "message": f"the tap: upstream answered {status}, a redirect: not followed"}}).encode()
+                        self.send_response(502)
+                        self.send_header("content-type", "application/json")
+                        self.send_header("content-length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                    rec["status"] = status
                     self.send_response(rec["status"])
                     for k, v in resp.headers.items():
                         if k.lower() not in tap.HOP:
