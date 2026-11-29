@@ -413,7 +413,8 @@ class ToolEnv(unittest.TestCase):
             self.assertEqual(dict(iso.tool_env())["PATH"], os.environ["PATH"])
             self.assertEqual(dict(iso.tool_env())["HOME"], str(iso.home))
 
-    @unittest.skipUnless(hasattr(socket, "AF_UNIX"), "the daemon's wire is a Unix socket")
+    @unittest.skipUnless(hasattr(socket, "AF_UNIX") and hasattr(socket, "SO_PEERCRED"),
+                         "the daemon's wire is a Unix socket, its listener checked by SO_PEERCRED (daemon.py's `connect`)")
     def test_every_session_hello_carries_it_never_null(self):
         with tempfile.TemporaryDirectory() as tmp:
             iso = self.iso(tmp)
