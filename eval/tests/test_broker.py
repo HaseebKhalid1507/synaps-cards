@@ -1253,6 +1253,9 @@ class MachineToken(unittest.TestCase):
             with self.assertRaises(ValueError, msg=what) as e:
                 broker.read_token(path)
             self.assertNotIn(MACHINE, str(e.exception), what)
+        for what in ("a directory", "a FIFO"):  # refused as what they are, not by a later check that happens to catch them
+            with self.assertRaisesRegex(ValueError, "isn't a regular file", msg=what):  # (a directory's links, a FIFO's nothing)
+                broker.read_token(cases[what])
         uid = os.geteuid()
         with unittest.mock.patch.object(broker.os, "geteuid", lambda: uid + 1):
             with self.assertRaisesRegex(ValueError, "isn't yours"):
