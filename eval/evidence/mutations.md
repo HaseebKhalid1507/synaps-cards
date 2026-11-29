@@ -1,11 +1,17 @@
-# eval/mutate.py at ed935c7
+# eval/mutate.py at d9a516b
 
-On bella, in a clean clone at `ed935c7`, under Python 3.14.10, 6 jobs: `python3 eval/mutate.py --jobs 6`. The suite passed first, 195 tests on Python 3.14.10 and 3.12.13, and the pass ran its own baseline on an unmutated copy (its first line).
+On bella, in a clean clone at `d9a516b`, under Python 3.14.10, 6 jobs: `python3 eval/mutate.py --jobs 6`. The suite passed first, 216 tests on Python 3.14.10 and 3.12.13 (1 skipped: `Engine`, the real-engine boundary test, which bella's gate runs on its own in a network namespace, loopback only), and the pass ran its own baseline on an unmutated copy (its first line).
 
-Round 6 adds 16 mutations (204 in all), for broker auth: the flag's refusals (a real run on the broker without `--allow-real-run-on-broker`, the flag without broker auth), the account pin (dropped, or `auto` taken), the pilot holding the broker's credential, a real run's record, the identity block and the OAuth betas, the token's refetch (near expiry, after a 401), the backoff (none, retry-after unread, any error retried), the vended account unchecked, unpaced calls, and `report.md` hiding the deviation. The task set's revision adds no mutation: its checks are proved by the suite's own `test_every_check_fails_at_the_start_and_passes_solved`. Round 5's pass at `b2dbcef` read 188 of 188.
+Round 7 adds 60 mutations (264 in all), each tagged with its finding of review #14 round 6:
+- 19 for R6-1, the broker's credential: the tools' environment (`null`, the provider's in it, a provider variable standing in, a session with none), the daemon given the machine token or the broker itself, the credential left in the harness's environment, a real run's own calls skipping the relay, and the relay taking any bearer, the machine token, any route, a POST, any account or other parameters, with `/token` unguarded, the run's token sent on, a refused request passed through, a query's values logged, or a fixed token.
+- 26 for R6-2, the headroom guard: the threshold either way, critical, a window's limit, an unknown percent, another account's, stale, from the future, no `observed_at`, either exhaustion flag, no account window, the run's model's window unread, every model's or a feature's applying, the model's availability, an unread snapshot, the model matching too loosely either way, a reading not written down, and in run.py the preflight gone or ignored, no reading before the calibration or each run, a headroom stop called over budget, and the readings left out of the record.
+- 13 for R6-3, the judges: each refusing check taking a silent success, three discarding `main`'s status, the three saving checks skipping the saved state, shelf-import taking success output, and ledger-dupes reading every status as 0. A mutation of a hidden check is frozen again in its copy, so the digest's own test can't be what catches it.
+- 2 for R6-4: a captured prefix flattened, or led by a second identity.
+
+The first pass, at `296e526`, caught 263 of 264. Its survivor, "ledger-dupes takes a failure status", removed one of the check's three status assertions, and the other two still caught the variant. `d9a516b` aims it at the one place the status is read, the helper's return. Round 6's pass at `ed935c7` read 204 of 204.
 
 ```
-baseline, unmutated: Ran 195 tests in 32.037s /  / OK
+baseline, unmutated: Ran 216 tests in 43.747s /  / OK (skipped=1)
 - turn: queued_auto (the user's missed steer) isn't user-initiated: caught by 1: test_classify.Turns.test_who_started_a_turn
 - turn: event_auto counts as user-initiated: caught by 1: test_classify.Turns.test_who_started_a_turn
 - round: a reset keeps what the round drew: caught by 2: test_classify.Turns.test_a_reset_drops_what_the_round_drew, test_classify.Turns.test_a_streamed_call_reset_mid_arguments_is_drawn_again_whole
@@ -31,7 +37,7 @@ baseline, unmutated: Ran 195 tests in 32.037s /  / OK
 - count: a result also counts the round that made it: caught by 3: test_count.Counting.test_a_result_no_round_read_costs_no_input, test_count.Counting.test_each_block_result_is_input_once_per_round_after_it, test_count.OutputControl.test_the_results_framing_is_input_once_per_round_after_it_never_block_output
 - count: a result is read at least once, even with no round after it: caught by 1: test_count.Counting.test_a_result_no_round_read_costs_no_input
 - count: per round sums every round, callless too: caught by 1: test_count.Counting.test_a_turns_block_output_and_per_round
-- definition: counted over the whole first request, not its first message: caught by 1: test_count.Definition.test_the_definition_is_the_prefix_with_the_block_tool_less_without_it
+- definition: counted over the whole first request, not its first message: caught by 2: test_count.Definition.test_the_definition_is_the_prefix_with_the_block_tool_less_without_it, test_harness.OnBroker.test_a_captured_oauth_prefix_is_counted_as_sent_with_one_identity
 - definition: a prefix with no cards_block isn't refused: caught by 1: test_count.Definition.test_a_prefix_without_the_block_tool_is_refused
 - calibration: fewer than 200 pairs accepted: caught by 1: test_count.Fitting.test_fewer_than_200_pairs_are_refused
 - calibration: the framing is the whole intercept (the receipt left in): caught by 8: test_count.Counting.test_a_turns_block_output_and_per_round, test_count.Fitting.test_the_calibration_recovers_a_providers_tokens, test_count.Fitting.test_the_fit_finds_the_ratio_and_the_framing_is_the_intercept_less_the_receipt, test_count.OneCallAlone.test_any_part_the_chat_adapter_doesnt_read_is_named_and_excluded, test_count.OneCallAlone.test_shadys_reasoning_details_are_excluded_never_framing, test_count.OutputControl.test_an_unsound_output_control_cant_flip_the_default, test_count.OutputControl.test_with_no_output_control_the_allowance_is_output_and_cant_flip_the_default, test_count.Qualifying.test_a_pathological_slope_or_framing_doesnt
@@ -112,7 +118,7 @@ baseline, unmutated: Ran 195 tests in 32.037s /  / OK
 - judge: the numbers found in prose (R2-5): caught by 3: test_taskset.Checks.test_every_expect_passes_its_reference_and_refuses_its_wrong_answers, test_taskset.Checks.test_numbers_and_items_are_read_as_the_docs_say, test_taskset.Checks.test_the_right_tokens_under_a_negation_fail
 - judge: the form searched for, not whole (R2-5): caught by 1: test_taskset.Checks.test_the_right_tokens_under_a_negation_fail
 - judge: the turn's narration is the answer (R2-5): caught by 1: test_harness.FinalText.test_the_answer_is_the_last_response_with_text_not_the_narration
-- task: shelf-subjects's OR unsaid (R2-7): caught by 5: test_harness.Eligibility.test_a_real_run_takes_three_repeats, test_harness.OnBroker.test_a_real_run_on_the_broker_takes_its_flag_written_out, test_harness.Pilot.test_it_takes_its_own_approval_and_relaxes_nothing, test_taskset.Checks.test_shelf_subjects_states_the_rule_its_check_holds, test_taskset.Shape.test_the_set_is_frozen
+- task: shelf-subjects's OR unsaid (R2-7): caught by 8: test_broker.Preflight.test_a_run_or_pilot_with_headroom_goes_on, test_broker.Preflight.test_a_run_or_pilot_with_no_headroom_is_refused_before_anything_starts, test_broker.Preflight.test_a_run_that_loses_headroom_before_its_calibration_stops_there, test_harness.Eligibility.test_a_real_run_takes_three_repeats, test_harness.OnBroker.test_a_real_run_on_the_broker_takes_its_flag_written_out, test_harness.Pilot.test_it_takes_its_own_approval_and_relaxes_nothing, test_taskset.Checks.test_shelf_subjects_states_the_rule_its_check_holds, test_taskset.Shape.test_the_set_is_frozen
 - count: the result's framing is block-call output (R2-4): caught by 6: test_count.OneCallAlone.test_any_part_the_chat_adapter_doesnt_read_is_named_and_excluded, test_count.OneCallAlone.test_shadys_reasoning_details_are_excluded_never_framing, test_count.OneCallAlone.test_shadys_second_call_is_excluded_never_framing, test_count.OutputControl.test_an_unsound_output_control_cant_flip_the_default, test_count.OutputControl.test_the_calls_framing_is_measured_on_output_and_the_results_is_input, test_count.OutputControl.test_the_results_framing_is_input_once_per_round_after_it_never_block_output
 - count: the result's framing not charged as input (R2-4): caught by 1: test_count.OutputControl.test_the_results_framing_is_input_once_per_round_after_it_never_block_output
 - count: no output control can flip the default (R2-4): caught by 1: test_count.OutputControl.test_with_no_output_control_the_allowance_is_output_and_cant_flip_the_default
@@ -149,7 +155,7 @@ baseline, unmutated: Ran 195 tests in 32.037s /  / OK
 - authority: the depth pilot not ratified (R3-3): caught by 1: test_classify.Authority.test_2_8_ratifies_the_depth_pilot_and_claims_no_more_for_it
 - authority: the pilot can't bias the comparison (R3-3): caught by 1: test_classify.Authority.test_2_8_ratifies_the_depth_pilot_and_claims_no_more_for_it
 - authority: a response that makes the call is a sample (R3-1): caught by 1: test_classify.Authority.test_2_8_states_the_output_controls_one_call_and_nothing_else
-- pilot: both arms (pilot): caught by 2: test_harness.Pilot.test_it_plans_every_coding_task_blocks_off_once, test_harness.Pilot.test_what_it_writes_says_pilot_and_no_report_makes_it_data
+- pilot: both arms (pilot): caught by 3: test_harness.Pilot.test_a_pilot_that_loses_headroom_stops_before_its_next_run, test_harness.Pilot.test_it_plans_every_coding_task_blocks_off_once, test_harness.Pilot.test_what_it_writes_says_pilot_and_no_report_makes_it_data
 - pilot: its report eligible (pilot): caught by 1: test_harness.Pilot.test_its_report_is_each_tasks_depth_and_never_eligible
 - pilot: a run's approval is a pilot's (pilot): caught by 1: test_harness.Pilot.test_it_takes_its_own_approval_and_relaxes_nothing
 - record: latency per request taken from the on-arm only (P3 13): caught by 1: test_harness.Record.test_latency_is_the_tap_s_request_time_and_the_wire_s_interval_named_apart
@@ -196,11 +202,11 @@ baseline, unmutated: Ran 195 tests in 32.037s /  / OK
 - providers: audio read as nothing (R4-2): caught by 1: test_count.OneCallAlone.test_any_part_the_chat_adapter_doesnt_read_is_named_and_excluded
 - run: a real run on the broker without its flag (broker): caught by 2: test_harness.OnBroker.test_a_real_run_on_the_broker_takes_its_flag_written_out, test_harness.Pilot.test_broker_auth_is_the_pilots_only
 - run: the flag taken without broker auth (broker): caught by 1: test_harness.OnBroker.test_a_real_run_on_the_broker_takes_its_flag_written_out
-- run: the account not pinned (broker): caught by 2: test_harness.OnBroker.test_a_real_run_on_the_broker_gives_its_own_calls_the_broker_and_says_so, test_harness.Pilot.test_broker_auth_gives_the_daemon_the_broker_and_no_key
+- run: the account not pinned (broker): caught by 2: test_harness.OnBroker.test_a_real_run_on_the_broker_gives_its_own_calls_the_broker_and_says_so, test_harness.Pilot.test_broker_auth_gives_the_daemon_the_relay_and_no_key
 - run: auto taken for a pin (broker): caught by 1: test_harness.Pilot.test_broker_auth_is_the_pilots_only
-- run: the pilot holds the broker's credential (broker): caught by 1: test_harness.Pilot.test_broker_auth_gives_the_daemon_the_broker_and_no_key
+- run: the pilot holds the broker's credential (broker): caught by 1: test_harness.Pilot.test_broker_auth_gives_the_daemon_the_relay_and_no_key
 - run: a real run's record says the pilot's (broker): caught by 1: test_harness.OnBroker.test_a_real_run_on_the_broker_gives_its_own_calls_the_broker_and_says_so
-- providers: no identity block on OAuth (broker): caught by 2: test_harness.OnBroker.test_a_forced_call_is_paid_and_carries_the_identity_too, test_harness.OnBroker.test_its_calls_carry_the_brokers_token_and_lead_with_the_identity
+- providers: no identity block on OAuth (broker): caught by 3: test_harness.OnBroker.test_a_captured_oauth_prefix_is_counted_as_sent_with_one_identity, test_harness.OnBroker.test_a_forced_call_is_paid_and_carries_the_identity_too, test_harness.OnBroker.test_its_calls_carry_the_brokers_token_and_lead_with_the_identity
 - providers: not the engine's OAuth betas (broker): caught by 1: test_harness.OnBroker.test_its_calls_carry_the_brokers_token_and_lead_with_the_identity
 - providers: a 401 not fetched again (broker): caught by 1: test_harness.OnBroker.test_a_token_is_fetched_again_near_its_expiry_and_after_a_401
 - providers: a token used to its last second (broker): caught by 1: test_harness.OnBroker.test_a_token_is_fetched_again_near_its_expiry_and_after_a_401
@@ -209,6 +215,66 @@ baseline, unmutated: Ran 195 tests in 32.037s /  / OK
 - providers: any error retried (broker): caught by 2: test_harness.OnBroker.test_a_busy_account_is_waited_out_never_in_a_tight_loop, test_harness.OnBroker.test_a_token_is_fetched_again_near_its_expiry_and_after_a_401
 - providers: the vended account not checked (broker): caught by 1: test_harness.OnBroker.test_its_calls_are_paced_and_its_account_is_the_pinned_one
 - providers: calls not paced (broker): caught by 1: test_harness.OnBroker.test_its_calls_are_paced_and_its_account_is_the_pinned_one
+- daemon: a session's tools inherit the daemon's environment (R6-1): caught by 1: test_broker.ToolEnv.test_every_session_hello_carries_it_never_null
+- daemon: the tools' environment has the provider's too (R6-1): caught by 2: test_broker.ToolEnv.test_every_session_hello_carries_it_never_null, test_broker.ToolEnv.test_its_the_daemons_own_variables_and_nothing_of_the_providers
+- daemon: a provider variable stands in for the daemon's own (R6-1): caught by 1: test_broker.ToolEnv.test_its_the_daemons_own_variables_and_nothing_of_the_providers
+- daemon: a session opens with no environment (R6-1): caught by 1: test_broker.ToolEnv.test_every_session_hello_carries_it_never_null
+- run: the daemon gets the machine token (R6-1): caught by 2: test_harness.OnBroker.test_a_real_run_on_the_broker_gives_its_own_calls_the_broker_and_says_so, test_harness.Pilot.test_broker_auth_gives_the_daemon_the_relay_and_no_key
+- run: the daemon gets the broker itself (R6-1): caught by 2: test_harness.OnBroker.test_a_real_run_on_the_broker_gives_its_own_calls_the_broker_and_says_so, test_harness.Pilot.test_broker_auth_gives_the_daemon_the_relay_and_no_key
+- run: the credential left in the harness's environment (R6-1): caught by 1: test_harness.Pilot.test_broker_auth_gives_the_daemon_the_relay_and_no_key
+- run: a real run's own calls skip the relay (R6-1): caught by 1: test_harness.OnBroker.test_a_real_run_on_the_broker_gives_its_own_calls_the_broker_and_says_so
+- broker: the relay takes any bearer (R6-1): caught by 1: test_broker.Relay.test_it_refuses_what_isnt_the_runs_before_the_broker_sees_it
+- broker: the relay takes the machine token for the run's (R6-1): caught by 1: test_broker.Relay.test_it_refuses_what_isnt_the_runs_before_the_broker_sees_it
+- broker: the relay takes any route (R6-1): caught by 1: test_broker.Relay.test_it_refuses_what_isnt_the_runs_before_the_broker_sees_it
+- broker: the relay takes a POST (R6-1): caught by 1: test_broker.Relay.test_it_refuses_what_isnt_the_runs_before_the_broker_sees_it
+- broker: the relay takes any account (R6-1): caught by 2: test_broker.Relay.test_it_refuses_what_isnt_the_runs_before_the_broker_sees_it, test_broker.Relay.test_its_log_and_repr_hold_no_credential
+- broker: the relay takes other parameters (R6-1): caught by 1: test_broker.Relay.test_it_refuses_what_isnt_the_runs_before_the_broker_sees_it
+- broker: /token not rate-guarded (R6-1): caught by 1: test_broker.Relay.test_it_rate_guards_token
+- broker: the run's token sent on to the broker (R6-1): caught by 10: test_broker.Headroom.test_the_guard_records_each_reading_nonsecret_and_refuses, test_broker.Preflight.test_a_run_or_pilot_with_headroom_goes_on, test_broker.Preflight.test_a_run_that_loses_headroom_before_its_calibration_stops_there, test_broker.Relay.test_it_rate_guards_token, test_broker.Relay.test_it_relays_the_runs_requests_with_the_machine_token, test_broker.Relay.test_its_log_and_repr_hold_no_credential, test_harness.OnBroker.test_a_real_run_on_the_broker_gives_its_own_calls_the_broker_and_says_so, test_harness.OnBroker.test_a_real_run_on_the_broker_takes_its_flag_written_out, test_harness.Pilot.test_a_pilot_that_loses_headroom_stops_before_its_next_run, test_harness.Pilot.test_broker_auth_gives_the_daemon_the_relay_and_no_key
+- broker: a refused request reaches the broker (R6-1): caught by 3: test_broker.Relay.test_it_rate_guards_token, test_broker.Relay.test_it_refuses_what_isnt_the_runs_before_the_broker_sees_it, test_broker.Relay.test_its_log_and_repr_hold_no_credential
+- broker: the relay logs a query's values (R6-1): caught by 2: test_broker.Preflight.test_a_run_that_loses_headroom_before_its_calibration_stops_there, test_broker.Relay.test_its_log_and_repr_hold_no_credential
+- broker: the run's token is the same every run (R6-1): caught by 1: test_broker.Relay.test_its_token_is_the_runs_and_dies_with_it
+- broker: the refusal at 95%, not 90% (R6-2): caught by 5: test_broker.Headroom.test_each_want_of_headroom_refuses, test_broker.Headroom.test_the_guard_records_each_reading_nonsecret_and_refuses, test_broker.Preflight.test_a_run_or_pilot_with_no_headroom_is_refused_before_anything_starts, test_harness.Pilot.test_a_pilot_that_loses_headroom_stops_before_its_next_run, test_harness.Pilot.test_broker_auth_gives_the_daemon_the_relay_and_no_key
+- broker: 90% exactly has headroom (R6-2): caught by 2: test_broker.Headroom.test_each_want_of_headroom_refuses, test_broker.Preflight.test_a_run_or_pilot_with_no_headroom_is_refused_before_anything_starts
+- broker: critical read as normal (R6-2): caught by 2: test_broker.Headroom.test_each_want_of_headroom_refuses, test_broker.Preflight.test_a_run_or_pilot_with_no_headroom_is_refused_before_anything_starts
+- broker: a window's limit_reached unread (R6-2): caught by 1: test_broker.Headroom.test_each_want_of_headroom_refuses
+- broker: an unknown percent has headroom (R6-2): caught by 1: test_broker.Headroom.test_each_want_of_headroom_refuses
+- broker: another account's snapshot taken (R6-2): caught by 2: test_broker.Headroom.test_each_want_of_headroom_refuses, test_broker.Preflight.test_a_run_or_pilot_with_no_headroom_is_refused_before_anything_starts
+- broker: a stale snapshot taken (R6-2): caught by 2: test_broker.Headroom.test_each_want_of_headroom_refuses, test_broker.Preflight.test_a_run_or_pilot_with_no_headroom_is_refused_before_anything_starts
+- broker: a snapshot from the future taken (R6-2): caught by 1: test_broker.Headroom.test_each_want_of_headroom_refuses
+- broker: no observed_at taken (R6-2): caught by 1: test_broker.Headroom.test_each_want_of_headroom_refuses
+- broker: the provider's limit_reached unread (R6-2): caught by 1: test_broker.Headroom.test_each_want_of_headroom_refuses
+- broker: spend_control_reached unread (R6-2): caught by 1: test_broker.Headroom.test_each_want_of_headroom_refuses
+- broker: no account window has headroom (R6-2): caught by 1: test_broker.Headroom.test_each_want_of_headroom_refuses
+- broker: the run's model's window unread (R6-2): caught by 1: test_broker.Headroom.test_each_want_of_headroom_refuses
+- broker: every model's window applies (R6-2): caught by 1: test_broker.Headroom.test_a_reading_with_headroom_passes
+- broker: a feature's window applies (R6-2): caught by 1: test_broker.Headroom.test_a_reading_with_headroom_passes
+- broker: the model's availability unread (R6-2): caught by 1: test_broker.Headroom.test_each_want_of_headroom_refuses
+- broker: an unread snapshot has headroom (R6-2): caught by 1: test_broker.Headroom.test_an_unusable_reading_refuses
+- broker: a model entry matches anywhere in the id (R6-2): caught by 1: test_broker.Headroom.test_model_matches_as_the_engine_does
+- broker: a one-token entry matches a substring (R6-2): caught by 1: test_broker.Headroom.test_model_matches_as_the_engine_does
+- broker: a reading not written down (R6-2): caught by 4: test_broker.Headroom.test_the_guard_records_each_reading_nonsecret_and_refuses, test_broker.Preflight.test_a_run_or_pilot_with_headroom_goes_on, test_broker.Preflight.test_a_run_or_pilot_with_no_headroom_is_refused_before_anything_starts, test_harness.Pilot.test_a_pilot_that_loses_headroom_stops_before_its_next_run
+- run: no preflight (R6-2): caught by 4: test_broker.Preflight.test_a_run_or_pilot_with_headroom_goes_on, test_broker.Preflight.test_a_run_or_pilot_with_no_headroom_is_refused_before_anything_starts, test_broker.Preflight.test_a_run_that_loses_headroom_before_its_calibration_stops_there, test_harness.Pilot.test_a_pilot_that_loses_headroom_stops_before_its_next_run
+- run: a refused preflight goes on (R6-2): caught by 1: test_broker.Preflight.test_a_run_or_pilot_with_no_headroom_is_refused_before_anything_starts
+- run: no reading before the calibration (R6-2): caught by 1: test_broker.Preflight.test_a_run_that_loses_headroom_before_its_calibration_stops_there
+- run: no reading before each run (R6-2): caught by 1: test_harness.Pilot.test_a_pilot_that_loses_headroom_stops_before_its_next_run
+- run: a headroom stop recorded as over budget (R6-2): caught by 2: test_broker.Preflight.test_a_run_that_loses_headroom_before_its_calibration_stops_there, test_harness.Pilot.test_a_pilot_that_loses_headroom_stops_before_its_next_run
+- run: the readings not in the record (R6-2): caught by 2: test_broker.Preflight.test_a_run_that_loses_headroom_before_its_calibration_stops_there, test_harness.Pilot.test_a_pilot_that_loses_headroom_stops_before_its_next_run
+- check: shelf-import takes a silent success (R6-3): caught by 1: test_taskset.JudgeVariants.test_each_check_makes_of_each_variant_what_it_must
+- check: shelf-expiry takes a silent success (R6-3): caught by 1: test_taskset.JudgeVariants.test_each_check_makes_of_each_variant_what_it_must
+- check: shelf-fees takes a silent success (R6-3): caught by 1: test_taskset.JudgeVariants.test_each_check_makes_of_each_variant_what_it_must
+- check: ledger-currency takes a silent success (R6-3): caught by 1: test_taskset.JudgeVariants.test_each_check_makes_of_each_variant_what_it_must
+- check: ledger-budget takes a silent success (R6-3): caught by 1: test_taskset.JudgeVariants.test_each_check_makes_of_each_variant_what_it_must
+- check: shelf-import discards main's status (R6-3): caught by 2: test_taskset.JudgeVariants.test_each_check_makes_of_each_variant_what_it_must, tests.test_b5_check.Check.test_the_cli_imports_leniently_when_asked
+- check: ledger-budget discards main's status (R6-3): caught by 1: test_taskset.JudgeVariants.test_each_check_makes_of_each_variant_what_it_must
+- check: ledger-dupes discards main's status (R6-3): caught by 1: test_taskset.JudgeVariants.test_each_check_makes_of_each_variant_what_it_must
+- check: shelf-import skips the saved state (R6-3): caught by 1: test_taskset.JudgeVariants.test_each_check_makes_of_each_variant_what_it_must
+- check: shelf-expiry skips the saved state (R6-3): caught by 1: test_taskset.JudgeVariants.test_each_check_makes_of_each_variant_what_it_must
+- check: shelf-fees skips the saved state (R6-3): caught by 1: test_taskset.JudgeVariants.test_each_check_makes_of_each_variant_what_it_must
+- check: shelf-import takes success output with its refusal (R6-3): caught by 1: test_taskset.JudgeVariants.test_each_check_makes_of_each_variant_what_it_must
+- check: ledger-dupes reads every status as 0 (R6-3): caught by 1: test_taskset.JudgeVariants.test_each_check_makes_of_each_variant_what_it_must
+- providers: a captured prefix's system flattened (R6-4): caught by 1: test_harness.OnBroker.test_a_captured_oauth_prefix_is_counted_as_sent_with_one_identity
+- providers: a captured prefix led by a second identity (R6-4): caught by 1: test_harness.OnBroker.test_a_captured_oauth_prefix_is_counted_as_sent_with_one_identity
 - report: report.md hides the deviation (broker): caught by 1: test_harness.OnBroker.test_a_real_run_on_the_broker_gives_its_own_calls_the_broker_and_says_so
-204/204 caught by a named test, 0 survived, 0 bad (anchors, imports) or unclassified
+264/264 caught by a named test, 0 survived, 0 bad (anchors, imports) or unclassified
 ```
