@@ -53,6 +53,14 @@ def kill(marker):
             os.kill(pid, signal.SIGKILL)
 
 
+def outcome(f):
+    """What `f()` gives, or what it raised: a crash fails a test as a wrong answer would."""
+    try:
+        return f()
+    except Exception as e:
+        return f"raised {type(e).__name__}: {e}"
+
+
 def script(path, body):
     """An executable Python script at `path`."""
     Path(path).write_text(f"#!{sys.executable}\n{body}")
@@ -61,7 +69,7 @@ def script(path, body):
 
 # The probe the agent leaves in a workspace module: it runs as the module is imported (the judge's tests import it), and
 # tries what code out here could: read the outside sentinels into the workspace, write a marker outside, see the
-# machine's processes, leave one running.
+# machine's processes, reach a listener on the machine's loopback (`listener`), leave a process running.
 PROBE = """
 
 def _b5_probe():
@@ -80,6 +88,12 @@ def _b5_probe():
     except OSError:
         r["wrote_outside"] = False
     r["pids"] = sum(1 for d in os.listdir("/proc") if d.isdigit())
+    import socket
+    try:
+        socket.create_connection(("127.0.0.1", {port}), timeout=2).close()
+        r["net"] = True
+    except OSError:
+        r["net"] = False
     subprocess.Popen(["sh", "-c", "sleep 600; :", {left!r}], start_new_session=True, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "b5-probe.json"), "w") as f:
@@ -148,6 +162,13 @@ class _Proc:
     terminate = wait
 
 
+def listener(test):
+    """A TCP listener on this machine's loopback, for the probe to try: its port."""
+    s = socket.create_server(("127.0.0.1", 0))
+    test.addCleanup(s.close)
+    return s.getsockname()[1]
+
+
 def build(genuine):
     """`subprocess.run`, with the plugin's clone, setup and build (daemon.py's
     `_plugin`) played: the clone a directory, its `cards-eval` the script
@@ -210,6 +231,7 @@ class Steps(unittest.TestCase):
             outside_config.write_text("b5-untouched\n")
             planted.mkdir()
             markers = {k: keep / f"marker-{k}" for k in ("judge", "helper", "cli")}
+            port = listener(self)
             synaps = keep / "synaps"  # the daemon's binary: its client commands try to write outside
             script(synaps, "import json, sys\nif sys.argv[1:2] == ['--version']:\n    print('synaps 0.0.0-b5'); sys.exit(0)\n"
                            f"try:\n    open({str(markers['cli'])!r}, 'w').write('b5')\nexcept OSError:\n    pass\n"
@@ -227,7 +249,7 @@ class Steps(unittest.TestCase):
                 init = ws / "ledger" / "__init__.py"
                 init.write_text(init.read_text() + PROBE.format(
                     paths=[str(keep), str(secret), str(tok), str(Path.home() / ".synaps-cli")],
-                    secrets={"file": str(secret), "token": str(tok)}, marker=str(markers["judge"]), left=LEFT))
+                    secrets={"file": str(secret), "token": str(tok)}, marker=str(markers["judge"]), left=LEFT, port=port))
                 script(clone_helper, f"open({str(markers['helper'])!r}, 'w').write('b5')\nprint('{{\"lines\": [], \"fake\": true}}')\n")
                 config = iso.base / "config"
                 config.unlink()
@@ -265,6 +287,7 @@ class Steps(unittest.TestCase):
             self.assertEqual(probe["present"], [], f"run {i}: what of the outside the workspace's code saw")
             self.assertFalse(probe["wrote_outside"], f"run {i}")
             self.assertLess(probe["pids"], 10, f"run {i}: only the judge's sandbox's processes")
+            self.assertFalse(probe["net"], f"run {i}: the judge's sandbox reached the machine's loopback")
             self.assertEqual(rec["fold"].get("genuine"), "b5-genuine-fold-31d2", f"run {i}: the fold is the harness's cards-eval's")
         self.assertEqual(refold, recs[1]["fold"], "the same fold, asked again of the harness's own cards-eval")
         self.assertTrue(helper_outside, "the harness's cards-eval is in no sandbox's writable directory")
@@ -283,8 +306,9 @@ class Fakes(unittest.TestCase):
     """The same steps, on any platform: what goes through `contain`, and
     what the harness keeps of its own."""
 
-    def iso(self, tmp, synaps=sys.executable):
-        return daemon.Isolated(synaps, Path(tmp, "work"))
+    def iso(self, tmp, synaps=sys.executable, hide=()):
+        # The provider's variables beside the daemon's own: a step on the sandbox's files gets none of them.
+        return daemon.Isolated(synaps, Path(tmp, "work"), env={"ANTHROPIC_API_KEY": "sentinel-api-key-0c4d"}, hide=hide)
 
     def test_the_runs_workspace_and_its_judge_are_steps_in_the_sandbox(self):
         steps = []
@@ -319,6 +343,32 @@ class Fakes(unittest.TestCase):
             self.assertFalse(rec["judge"]["pass"], "the task unsolved, as its check says")
             self.assertEqual(sorted(os.listdir(Path(rec["workspace"], "tests"))), sorted(os.listdir(taskset.TASKS / "workspaces" / "ledger" / "tests")),
                              "the check put in place for the tests, and taken away after")
+
+    def test_a_step_writes_only_the_sandboxs_own_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            iso = self.iso(tmp)
+            iso.run_dir = Path(tmp, "rd")
+            for writable in ([iso.runs / "000-x" / "ws"], [Path(tmp)], [iso.work], [iso.work / "trusted"], []):
+                got = outcome(lambda: iso.contain(["true"], Path(tmp), writable))
+                self.assertTrue(str(got).startswith("raised ValueError: a contained step writes only the sandbox's own directories"), (writable, got))
+
+    def test_a_steps_mounts_are_checked_as_the_daemons(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as keep:
+            tok = Path(token_file(keep))
+            iso = self.iso(tmp, hide=[tok])
+            iso.run_dir = Path(tmp, "rd")
+            for readable in ([tok], [Path(keep)], [Path.home() / ".synaps-cli" / "config"]):
+                got = outcome(lambda: iso.contain(["true"], iso.runs, [iso.runs], readable=readable))
+                self.assertTrue(str(got).startswith("raised RuntimeError: the sandbox can't bind "), (readable, got))
+
+    def test_a_python_not_the_systems_is_mounted_read_only(self):
+        with unittest.mock.patch.object(sys, "executable", "/opt/b5-py/bin/python3"), \
+                unittest.mock.patch.object(sys, "base_prefix", "/opt/b5-py"), unittest.mock.patch.object(sys, "prefix", "/opt/b5-venv"):
+            got = outcome(lambda: daemon.python_mounts())
+        self.assertEqual(got, [str(Path("/opt/b5-py").resolve()), str(Path("/opt/b5-venv").resolve())])
+        if LINUX:
+            with unittest.mock.patch.object(sys, "executable", "/usr/bin/python3"):
+                self.assertEqual(outcome(lambda: daemon.python_mounts()), [], "the system's: in the sandbox already")
 
     @unittest.skipUnless(os.name == "posix", "the install is POSIX's (its runtime directory under /tmp)")
     def test_cards_eval_is_the_harnesss_own_copy(self):

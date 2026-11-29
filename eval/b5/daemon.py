@@ -396,11 +396,11 @@ class Isolated:
         own = [Path(b) for b in self.binds() if b is not None]
         if not writable or any(Path(w) not in own for w in writable):
             raise ValueError(f"a contained step writes only the sandbox's own directories, not {[str(w) for w in writable]}")
+        sb = sandbox_argv(list(writable), cwd, self.hide, ro=[*readable, *python_mounts()], net=net)
         tool = shutil.which("bwrap")
         if tool is None:
             raise RuntimeError("the harness's steps on the sandbox's files run in a sandbox (daemon.py's \"The harness's own steps\"), "
                                "and there's no bwrap here")
-        sb = sandbox_argv(list(writable), cwd, self.hide, ro=[*readable, *python_mounts()], net=net)
         return subprocess.run([tool, *sb, "--", *map(str, argv)], cwd="/", env={"PATH": "/usr/bin:/bin"} if env is None else env,
                               input=input, capture_output=True, text=True, timeout=timeout)
 

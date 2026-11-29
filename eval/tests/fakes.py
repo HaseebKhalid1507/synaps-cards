@@ -59,14 +59,15 @@ class FakeBroker:
     answer 401 next; `hold`, when set, is an event `/token` waits on before
     it answers (`held` is set once one waits); `count_reply`, when set, is
     asked of each count request's body, and what it returns that isn't
-    None is the answer instead (`special`: review #14 round 8, R8-4); a
-    `usage()` whose status is `"cut"` answers its snapshot cut short."""
+    None is the answer instead (`special`: review #14 round 8, R8-4), and
+    `token_reply`, when set, is `/token`'s; a `usage()` whose status is
+    `"cut"` answers its snapshot cut short."""
 
     def __init__(self, machine=MACHINE, account=ACCOUNT, usage=None, count=42):
         self.seen, self.machine, self.account, self.count = [], machine, account, count
         self.usage = usage or (lambda: (200, snapshot(account)))
         self.redirect, self.ttl_ms, self.refuse_counts, self.hold, self.held = {}, None, 0, None, threading.Event()
-        self.count_reply = None
+        self.count_reply = self.token_reply = None
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -86,6 +87,8 @@ class FakeBroker:
                     self.send_header("location", where)
                     self.send_header("content-length", "0")
                     return self.end_headers()
+                if route == "/token" and fake.token_reply is not None:
+                    return self.special(*fake.token_reply)
                 if route == "/token":
                     if fake.hold is not None:
                         fake.held.set()

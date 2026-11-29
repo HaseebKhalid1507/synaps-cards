@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import run
-from b5 import broker, daemon, desk, providers, spend
+from b5 import broker, count, daemon, desk, providers, spend
 from fakes import ACCESS, ACCOUNT, MACHINE, Elsewhere, FakeBroker, snapshot, token_file, window
 from wire import Wire
 
@@ -898,13 +898,13 @@ class FinalCounts(unittest.TestCase):
                "a string": ("json", {"input_tokens": "12"}), "true": ("json", {"input_tokens": True}),
                "negative": ("json", {"input_tokens": -3}), "a fraction": ("json", {"input_tokens": 1.5}), "not an object": ("json", [])}
 
-    def main(self, count_reply=None, usage=None):
+    def main(self, count_reply=None, usage=None, declare=True):
         fb = FakeBroker(usage=usage)
         self.addCleanup(fb.close)
         fb.count_reply = count_reply
         made, at, ran = [], {"slept": []}, []
         task = next(t for t in run.taskset.load() if t["category"] == "coding")
-        order, tools, read, first = [(0, task, "on"), (0, task, "off")], self.TOOLS, self.READ, self.FIRST
+        order, tools, read, first = [(0, task, "on"), (0, task, "off")], self.TOOLS if declare else [], self.READ, self.FIRST
 
         class Quick(providers.Broker):
             def __init__(self, *a, **k):
@@ -1060,6 +1060,18 @@ class FinalCounts(unittest.TestCase):
             refused = [i for i, s in enumerate(fb.seen) if s["route"] == "/usage/snapshot"][3]
             self.assertNotIn("/v1/messages", [s["route"] for s in fb.seen[refused:]], f"{name}: no inference after the refusal")
 
+    def test_the_preflight_revokes_the_relay_whatever_it_raises(self):
+        with unittest.mock.patch.object(broker.Guard, "check", lambda self, when: 1 / 0):
+            out, fb, made, at, ran, raised = self.main()
+        self.assertIsInstance(raised, ZeroDivisionError)
+        self.assertTrue(made[0].closed, "the relay was revoked")
+
+    def test_an_on_run_whose_first_request_declares_no_block_tool_leaves_the_report(self):
+        out, fb, made, at, ran, raised = self.main(declare=False)
+        rep = self.kept("no block tool declared", out, fb, made, at, raised)
+        self.assertIsNone(rep["gate"]["definition"]["pooled"]["tokens"])
+        self.assertTrue(rep["meta"]["definition_unavailable"].startswith("the definition control can't be made ("), rep["meta"]["definition_unavailable"])
+
     def test_a_malformed_reading_at_the_preflight_refuses_with_its_record(self):
         for name, snap in (("a list for a scope's kind", snapshot(windows=[window(), window(wid="extra", scope={"kind": []})])),
                            ("a 401-digit percent", snapshot(windows=[window(percent=10 ** 400)])),
@@ -1123,11 +1135,13 @@ class MalformedValues(unittest.TestCase):
 
     def test_a_reading_the_guard_cant_evaluate_is_a_recorded_refusal(self):
         for name, usage, patch in (("cut short", lambda: ("cut", "length"), None),
+                                   ("nested past the parser's depth", lambda: (200, b"[" * 100_000 + b"]" * 100_000), None),
                                    ("an error it didn't foresee", lambda: (200, snapshot()), lambda *a: 1 / 0)):
             fb = FakeBroker(usage=usage)
             self.addCleanup(fb.close)
-            relay = broker.Relay(fb.url, MACHINE, ACCOUNT)
-            self.addCleanup(relay.close)
+            # The broker itself, as the guard's relay: the relay answers a broker's broken body with one of its own, so the
+            # guard's own reading of one is met only here.
+            relay = type("Direct", (), {"url": fb.url, "token": MACHINE, "account": ACCOUNT, "close": lambda self: None})()
             guard = broker.Guard(relay, MODEL)
             with unittest.mock.patch.object(broker, "headroom", patch or broker.headroom):
                 got = outcome(lambda: guard.check("before run 3 of 90"))
@@ -1135,6 +1149,60 @@ class MalformedValues(unittest.TestCase):
             self.assertEqual((guard.reads[-1]["when"], guard.reads[-1]["headroom"]), ("before run 3 of 90", False), name)
         self.assertEqual(guard.reads[-1]["why"], ["the snapshot can't be read (ZeroDivisionError)"])
 
+
+
+class CountAnswers(unittest.TestCase):
+    """Review #14 round 8, R8-4, at the provider-count boundary itself: an
+    answer cut short is the provider's refusal (a RuntimeError naming its
+    type), on a key's call, a token's and the broker's `/token`; a count
+    that isn't a whole number 0 or more is refused by the provider adapter
+    and, whatever the count callable, by the counter (`count.counted`);
+    and a `/token` answer that isn't a token and its life is refused."""
+
+    BODY = {"system": "A probe.", "messages": [{"role": "user", "content": "x"}], "tools": []}
+
+    def setUp(self):
+        self.fb = FakeBroker()
+        self.addCleanup(self.fb.close)
+
+    def test_a_count_cut_short_is_a_refusal_on_a_key_and_on_a_token(self):
+        by_key = providers.Anthropic(MODEL, "sentinel-api-key-58e0", base=self.fb.url)
+        by_token = providers.Anthropic(MODEL, None, base=self.fb.url,
+                                       broker=providers.Broker(self.fb.url, MACHINE, ACCOUNT, sleep=lambda s: None))
+        for how in ("length", "chunked"):
+            self.fb.count_reply = lambda body, how=how: ("cut", how)
+            for name, prov in (("a key", by_key), ("a token", by_token)):
+                self.assertEqual(outcome(lambda: prov.count(self.BODY)),
+                                 f"refused: {self.fb.url}/v1/messages/count_tokens: the answer was cut short or broken (IncompleteRead)", (how, name))
+
+    def test_a_count_that_isnt_one_is_refused_by_the_provider_and_the_counter(self):
+        prov = providers.Anthropic(MODEL, "sentinel-api-key-58e0", base=self.fb.url)
+        for v, kind in ((None, "NoneType"), ("12", "str"), (True, "bool"), (-3, "int"), (1.5, "float")):
+            self.fb.count_reply = lambda body, v=v: ("json", {"input_tokens": v})
+            self.assertEqual(outcome(lambda: prov.count(self.BODY)), f"refused: {self.fb.url}/v1/messages/count_tokens: the answer's count isn't one ({kind})")
+            self.assertEqual(outcome(lambda: count.counted(lambda b: v, {})), f"refused: the count isn't one ({kind})")
+        self.fb.count_reply = lambda body: ("json", [])
+        self.assertTrue(str(outcome(lambda: prov.count(self.BODY))).endswith("the answer's count isn't one (NoneType)"))
+        self.assertEqual(outcome(lambda: count.counted(lambda b: 7, {})), 7)
+        chat = providers.OpenAICompatible("stub", self.fb.url, ACCESS)  # its answer is a count endpoint's: no usage
+        self.assertEqual(outcome(lambda: chat.count(self.BODY)), f"refused: {self.fb.url}/chat/completions: the answer's count isn't one (NoneType)")
+
+    def test_a_turns_count_that_fails_after_its_baseline_is_uncounted(self):
+        for v in (None, "12", -1):
+            e = count.Endpoint(lambda body, v=v: v if "b5-text-91" in json.dumps(body) else 40, [], 7.0, {})
+            self.assertEqual(outcome(lambda: e.text("b5-text-91")), f"refused: the count isn't one ({type(v).__name__})", repr(v))
+        e = count.Endpoint(lambda body: (_ for _ in ()).throw(RuntimeError("HTTP 401")) if "b5-text-91" in json.dumps(body) else 40, [], 7.0, {})
+        self.assertEqual(outcome(lambda: e.text("b5-text-91")), "refused: RuntimeError: HTTP 401")
+        self.assertEqual(outcome(lambda: count.Endpoint(lambda body: 52 if "b5-text-91" in json.dumps(body) else 40, [], 7.0, {}).text("b5-text-91")), 12)
+
+    def test_a_token_answer_cut_short_or_not_a_token_is_refused(self):
+        for reply, why in ((("cut", "length"), "the answer was cut short or broken (IncompleteRead)"),
+                           (("json", []), "the answer isn't a token and its life"),
+                           (("json", {"access_token": None, "expires": 1}), "the answer isn't a token and its life"),
+                           (("json", {"access_token": "x", "expires": "soon"}), "the answer isn't a token and its life")):
+            self.fb.token_reply = reply
+            got = outcome(lambda: providers.Broker(self.fb.url, MACHINE, ACCOUNT, sleep=lambda s: None).get())
+            self.assertEqual(got, f"refused: the broker's /token for {ACCOUNT}: {why}", reply)
 
 
 @unittest.skipUnless(os.name == "posix", "a broker run's machine token is a POSIX file's (mode 0600)")
@@ -1332,7 +1400,9 @@ class MountPlan(unittest.TestCase):
             token = Path(token_file(etc / "synaps"))
             with unittest.mock.patch.object(daemon, "SYSTEM_DIRS", ("/usr", str(etc))):
                 got = outcome(lambda: self.argv(tmp, hide=[token]))
+                made = outcome(lambda: daemon.Isolated("/bin/true", Path(tmp, "work"), hide=[token]))
             self.assertEqual(got, f"refused: the sandbox can't bind {etc.resolve()}: it would show {token.resolve()}")
+            self.assertEqual(made, got, "refused as the daemon is made, before anything is installed")
             with unittest.mock.patch.object(daemon, "SYSTEM_DIRS", ("/usr", str(etc / "synaps" / "machine.token"), str(etc))):
                 self.assertTrue(str(outcome(lambda: self.argv(tmp, hide=[token]))).startswith("refused: "))
 
@@ -1698,7 +1768,7 @@ class EngineHostSteps(unittest.TestCase):
     def test_nothing_the_agent_changed_runs_out_here_on_the_real_engine(self):
         import base64
         from b5 import harness, scripted, taskset
-        from test_hoststeps import LEFT, PROBE, TASK, alive, build, kill, script
+        from test_hoststeps import LEFT, PROBE, TASK, alive, build, kill, listener, script
         self.addCleanup(kill, LEFT)
         saved = harness.QUEUED_GRACE
         harness.QUEUED_GRACE = 0
@@ -1727,7 +1797,7 @@ class EngineHostSteps(unittest.TestCase):
                 "init = ws / 'ledger' / '__init__.py'",
                 "init.write_text(init.read_text() + " + repr(PROBE.format(
                     paths=[str(keep), str(secret), str(token), str(Path.home() / ".synaps-cli")],
-                    secrets={"file": str(secret), "token": str(token)}, marker=str(markers["judge"]), left=LEFT)) + ")",
+                    secrets={"file": str(secret), "token": str(token)}, marker=str(markers["judge"]), left=LEFT, port=listener(self))) + ")",
                 "helper = pathlib.Path(" + repr(str(work / "home" / ".synaps-cli" / "plugins" / "cards" / "target" / "release" / "cards-eval")) + ")",
                 "helper.write_text(" + repr(f"#!/bin/sh\necho b5 > {markers['helper']}\necho '{{\"lines\": [], \"fake\": true}}'\n") + ")",
                 "helper.chmod(0o755)",
@@ -1782,6 +1852,7 @@ class EngineHostSteps(unittest.TestCase):
             self.assertEqual(probe["present"], [], f"run {i}")
             self.assertFalse(probe["wrote_outside"], f"run {i}")
             self.assertLess(probe["pids"], 10, f"run {i}: only the judge's sandbox's processes")
+            self.assertFalse(probe["net"], f"run {i}: the judge's sandbox reached the machine's loopback")
             self.assertEqual(x["fold"].get("genuine"), "b5-genuine-fold-91aa", f"run {i}: the harness's cards-eval's fold")
         self.assertEqual(refold, recs[-1]["fold"])
         self.assertEqual(left_after_the_judge, [], "a process the workspace's code left outlived the judge")
