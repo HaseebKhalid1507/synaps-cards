@@ -651,6 +651,28 @@ MUTATIONS = [
      '        for m in lost:\n            m["lost"] = True if m["carry"] != "hand_back" else m.get("lost")'),
     ("send: no message's record keeps its ticket (desk #123 P2)", H, '"notices": out.get("notices", []), "ticket": out.get("ticket"),',
      '"notices": out.get("notices", []), "ticket": None,'),
+    # Round 12: a model that refuses forced tool choice (Claude Sonnet 5.5, the run's) is asked in words (providers.py's UNFORCED).
+    ("unforced: the run's model is forced again (round 12)", P, 'UNFORCED = {"claude-sonnet-5-5": {"type": "between_tools"}}', "UNFORCED = {}"),
+    ("unforced: its up-front thinking is left on (round 12)", P, '            b["thinking"] = UNFORCED[self.model]\n', ""),
+    ("unforced: thinking goes off by `disabled`, a 400 on it (round 12)", P, 'UNFORCED = {"claude-sonnet-5-5": {"type": "between_tools"}}',
+     'UNFORCED = {"claude-sonnet-5-5": {"type": "disabled"}}'),
+    ("unforced: the auto choice keeps the tool's name, a 400 (round 12)", P,
+     '{k: v for k, v in body["tool_choice"].items() if k != "name"} | {"type": "auto"}', 'body["tool_choice"] | {"type": "auto"}'),
+    ("unforced: parallel calls are allowed (round 12)", P,
+     '{k: v for k, v in body["tool_choice"].items() if k != "name"} | {"type": "auto"}', '{"type": "auto"}'),
+    ("unforced: it is still forced, as `any` (round 12)", P,
+     '{k: v for k, v in body["tool_choice"].items() if k != "name"} | {"type": "auto"}',
+     '{k: v for k, v in body["tool_choice"].items() if k != "name"} | {"type": "any"}'),
+    ("unforced: every model is asked in words (round 12)", P,
+     '        if self.model in UNFORCED:  # asked, not forced (module docs, "A model that refuses forced tool choice")\n'
+     '            b["tool_choice"] = {k: v for k, v in body["tool_choice"].items() if k != "name"} | {"type": "auto"}\n'
+     '            b["thinking"] = UNFORCED[self.model]\n',
+     '        if True:  # asked, not forced (module docs, "A model that refuses forced tool choice")\n'
+     '            b["tool_choice"] = {k: v for k, v in body["tool_choice"].items() if k != "name"} | {"type": "auto"}\n'
+     '            b["thinking"] = UNFORCED.get(self.model, {"type": "disabled"})\n'),
+    ("authority: §2.8 doesn't say how a model that refuses forced tool choice is asked (round 12)", A,
+     "; a model that refuses forced tool choice (Claude Sonnet 5.5) is asked in words alone: tool choice `auto`, parallel calls off, and up-front "
+     "thinking off by the model's own switch, as a forced call never thinks), for a few calls", "), for a few calls"),
 ]
 
 
