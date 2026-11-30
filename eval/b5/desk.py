@@ -45,10 +45,12 @@ take the click) or lost (sent, never received).
   "say": "…", "history"}` (D8): take block `id` (the harness picks it: the
   agent's latest live block of the task's kind), edit it as `edit` says,
   hand it back with `say`. → `{"text": the hand-back message, with its
-  notices}` or `{"ok": false, "refused": "…"}`. `edit` is the task's
-  (tasks/set.json), never the agent's proposal's: `{"append_step":
-  "label"}` (a plan's new last step), `{"append_text": "…"}` (a note's
-  text, appended) or `{"keep": "all"}` (a diff's every hunk kept).
+  notices, "notices": …, "ticket": …}`, as a send's reply (its ticket is
+  settled as a send's is), or `{"ok": false, "refused": "…"}`. `edit` is
+  the task's (tasks/set.json), never the agent's proposal's:
+  `{"append_step": "label"}` (a plan's new last step), `{"append_text":
+  "…"}` (a note's text, appended) or `{"keep": "all"}` (a diff's every
+  hunk kept).
 
 **The stand-in** (`StandIn`) speaks the same protocol in process, for the
 dry run only: it mints `v<N>` as one more than any version in the history

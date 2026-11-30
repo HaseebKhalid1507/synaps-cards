@@ -158,6 +158,113 @@ class HandBack(unittest.TestCase):
         self.assertTrue(out["text"].startswith("Apply it.\n[stand-in hand-back of block plan: "))
 
 
+class _Carriers(desk.Desk):
+    """D6b's carriers as synaps-desk's adapter keeps them (desk #123:
+    `b5_desk.rs` `ride` and `settle`, `desires.rs` `lost` and `settle`),
+    offline. A click's desire rides the next nonempty message, a send's or
+    a hand-back's, under a fresh carrier: its ticket. Settled: a desire the
+    history has the notice of is delivered, and gone; a lost carrier (its
+    ticket in `lost`), or one no longer in flight, rides again at the same
+    version; one still in flight (the history not grown since it was sent)
+    is held, never guessed lost."""
+
+    def __init__(self):
+        self.desires, self.flying, self.settled, self.tickets = {}, [], [], 0
+
+    def request(self, req):
+        op, history = req["op"], req.get("history") or []
+        if op == "dismiss":
+            self.desires[req["id"]] = {"version": 1 + desk._highest(history), "carrier": None}
+            return {"ok": True}
+        if op == "send":
+            return self.ride(req["body"], history)
+        if op == "hand_back":
+            return self.ride(f"{req['say']} (block {req['block']['id']}, edited)\n[the edit]", history)
+        if op == "settle":
+            self.settled.append(list(req["lost"]))
+            for d in self.desires.values():
+                if d["carrier"] in req["lost"]:
+                    d["carrier"] = None
+            in_flight = {t for t, at in self.flying if len(history) <= at}
+            seen = desk.notices_in("\n".join(desk.text_of(m) for m in history if m.get("role") == "user"))
+            for i, d in list(self.desires.items()):
+                if seen.get((i, "dismissed"), 0) >= d["version"]:
+                    del self.desires[i]
+                elif d["carrier"] not in in_flight:
+                    d["carrier"] = None
+            self.flying = [(t, at) for t, at in self.flying if t in in_flight]
+            return {"ok": True, "feedback": []}
+        return {"ok": False, "refused": f"no {op}"}
+
+    def ride(self, body, history):
+        ride = sorted(i for i, d in self.desires.items() if d["carrier"] is None)
+        if not ride:
+            return {"text": body, "notices": [], "ticket": None}
+        self.tickets += 1
+        for i in ride:
+            self.desires[i]["carrier"] = self.tickets
+        self.flying.append((self.tickets, len(history)))
+        v = {i: self.desires[i]["version"] for i in ride}
+        line = "[block " + ", ".join(f"{i} v{v[i]}" for i in ride) + " dismissed]"
+        return {"text": f"{body}\n{line}", "notices": [[i, "dismissed", v[i]] for i in ride], "ticket": self.tickets}
+
+
+class HandBackTicket(unittest.TestCase):
+    """A hand-back's ticket is kept as a send's is (desk #123's review, P2;
+    desk.py's `settle`): lost, with the history unchanged, its ticket is
+    settled as lost, so the notices it carried ride the next message at the
+    same version under a fresh carrier, and once delivered ride no more.
+    Delivered, it is settled as nothing lost. One that carried nothing has
+    no ticket to settle (the control)."""
+
+    def setUp(self):
+        self.helper = harness.helper
+        harness.helper = lambda cards_eval, cmd, payload: {"blocks": [{"id": "plan", "kind": "plan", "dismissed": False, "pending": False}]}
+        self.grace, harness.QUEUED_GRACE = harness.QUEUED_GRACE, 0
+
+    def tearDown(self):
+        harness.helper, harness.QUEUED_GRACE = self.helper, self.grace
+
+    def play(self, heard, dismissed=True):
+        """The hand-back, then two messages, each heard by the agent or not
+        (`heard`), through `Runner.turn`; a click on `notes` pending first."""
+        d, turn = _Carriers(), [{"ev": "turn_started", "trigger": "user", "user_text": "x"}, {"ev": "idle"}]
+        s = _HeardSession([turn, turn, turn], heard)
+        if dismissed:
+            self.assertEqual(d.dismiss("j1", "notes", s.messages()), {"ok": True})
+        r = harness.Runner(_Iso([]), "m", d, Path("/nonexistent"))
+        r.arm = "on"
+        rec = {"steps": [], "sent": []}
+        for starter in ({"hand_back": HandBack.HB}, {"say": "Carry on."}, {"say": "Thanks."}):
+            self.assertEqual(r.turn(s, "j1", starter, [], rec), [])
+        self.assertEqual(rec["steps"], [{"step": "hand_back", "as": "block", "block": "plan"}])
+        return d, rec["sent"]
+
+    def test_a_lost_hand_backs_ticket_is_settled_as_lost_and_its_notice_rides_the_next_message(self):
+        d, (hb, again, after) = self.play([False, True, True])
+        self.assertEqual(d.settled, [[1], [], []], "the history is unchanged: the lost hand-back's ticket goes in `lost`")
+        self.assertEqual((hb["carry"], hb["notices"], hb.get("lost")), ("hand_back", [["notes", "dismissed", 1]], True))
+        self.assertEqual(hb.get("ticket"), 1, "the hand-back's ticket is kept, as a send's is")
+        self.assertEqual((again["text"], again["notices"], again["ticket"]), ("Carry on.\n[block notes v1 dismissed]", [["notes", "dismissed", 1]], 2),
+                         "the next message carries it, at the same version, under a fresh carrier")
+        self.assertNotIn("lost", again)
+        self.assertEqual((after["text"], after["notices"], after["ticket"]), ("Thanks.", [], None), "delivered, it rides no more")
+        self.assertEqual(d.desires, {})
+
+    def test_a_delivered_hand_backs_ticket_is_kept_and_nothing_is_settled_lost(self):
+        d, (hb, again, after) = self.play([True, True, True])
+        self.assertEqual((hb.get("ticket"), hb["notices"], hb.get("lost")), (1, [["notes", "dismissed", 1]], None))
+        self.assertEqual(d.settled, [[], [], []])
+        self.assertEqual([(m["text"], m["ticket"]) for m in (again, after)], [("Carry on.", None), ("Thanks.", None)])
+        self.assertEqual(d.desires, {})
+
+    def test_a_lost_hand_back_that_carried_nothing_has_no_ticket_to_settle(self):
+        d, (hb, again, after) = self.play([False, True, True], dismissed=False)
+        self.assertEqual((hb["carry"], hb.get("ticket"), hb["notices"], hb.get("lost")), ("hand_back", None, [], True))
+        self.assertEqual(d.settled, [[], [], []])
+        self.assertEqual([(m["text"], m["ticket"]) for m in (again, after)], [("Carry on.", None), ("Thanks.", None)])
+
+
 class FinalText(unittest.TestCase):
     def test_the_answer_is_the_last_response_with_text_not_the_narration(self):
         # A tool-using question: "I'll run the tests." rides the call, the
@@ -800,6 +907,25 @@ class _Session:
 
     def close(self):
         pass
+
+
+class _HeardSession(_Session):
+    """A `_Session` whose history grows by what reached the agent: each
+    message sent is heard, or never arrives, as `heard` says in turn."""
+
+    def __init__(self, script, heard):
+        super().__init__(script)
+        self.heard, self.history = list(heard), super().messages()
+
+    def submit(self, text):
+        super().submit(text)
+        if self.heard.pop(0):
+            self.history += [{"role": "user", "content": text}, {"role": "assistant", "content": "Done."}]
+
+    steer = submit
+
+    def messages(self):
+        return list(self.history)
 
 
 def _as(cls, obj):

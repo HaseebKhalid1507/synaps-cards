@@ -24,7 +24,9 @@ the run's model. Then the task's user side, step by step (taskset.py):
   turn's end starts its own turn, and the harness follows it;
 - after each turn the desk settles on the session's history; a message
   sent that turn that the history doesn't have is lost (desk.py's
-  `settle`): its ticket goes in `lost`, and its record says `lost`.
+  `settle`): its ticket goes in `lost`, and its record says `lost`. A
+  hand-back is such a message: its record keeps its ticket as a send's
+  does (`sent`; desk #123's review, P2).
 
 **A dismissal** clicks the first block on the board as the desk draws it
 then: the session's history folded by cards-spec (`cards-eval fold`), its
@@ -213,10 +215,8 @@ class Runner:
 
     def send(self, s, conv, carry, body, rec, steer=False):
         out = self.desk.send(conv, carry, body, s.messages())
-        text = out["text"]
-        (s.steer if steer else s.submit)(text)
-        rec["sent"].append({"carry": carry, "text": text, "notices": out.get("notices", []), "ticket": out.get("ticket"),
-                            "at_event": len(s.events)})
+        (s.steer if steer else s.submit)(out["text"])
+        rec["sent"].append(sent(carry, out, s))
 
     def turn(self, s, conv, starter, fires, rec):
         """One turn (module docs): its unfired steers, when it ended first.
@@ -256,7 +256,7 @@ class Runner:
                     return []
                 rec["steps"].append({"step": "hand_back", "as": "block", "block": block})
                 s.submit(out["text"])
-                rec["sent"].append({"carry": "hand_back", "text": out["text"], "notices": out.get("notices", []), "at_event": len(s.events)})
+                rec["sent"].append(sent("hand_back", out, s))
         pending = list(fires)
         rounds, started = 0, False
         end = time.monotonic() + self.timeout
@@ -341,6 +341,15 @@ def ended(events):
         if e.get("ev") == "turn_started":
             return False
     return True
+
+
+def sent(carry, out, s):
+    """The record of a message on the wire: what the desk returned for it
+    (desk.py's `send`, or `hand_back`), `text` as sent, the notices that
+    rode it and its ticket, so a lost one's ticket is settled (module
+    docs). A send's and a hand-back's alike (desk #123's review, P2)."""
+    return {"carry": carry, "text": out["text"], "notices": out.get("notices", []), "ticket": out.get("ticket"),
+            "at_event": len(s.events)}
 
 
 def _last_card(events):
