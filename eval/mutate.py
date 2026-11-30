@@ -638,6 +638,19 @@ MUTATIONS = [
     ("report: a failed teardown is eligible (R9-3)", R, "    if failed:  # a step of the daemon's teardown failed", "    if False:  # a step of the daemon's teardown failed"),
     ("report: the pilot's failed teardown isn't named (R9-3)", R, '+ ([f"the daemon\'s teardown failed: {\'; \'.join(failed)}"] if (failed :=', '+ ([] if (failed :='),
     ("report: a record without its head breaks the markdown (R9-3)", R, "f\"Head `{str(m.get('head') or '?')[:7]}`, task set", "f\"Head `{m.get('head', '?')[:7]}`, task set"),
+    # Desk #123's review, P2: a hand-back's ticket, kept as a send's is, and settled when it's lost (desk.py's `settle`).
+    ("hand-back: its ticket isn't kept (desk #123 P2)", H, '                rec["sent"].append(sent("hand_back", out, s))',
+     '                rec["sent"].append({"carry": "hand_back", "text": out["text"], "notices": out.get("notices", []), "at_event": len(s.events)})'),
+    ("hand-back: a lost one's ticket isn't settled as lost (desk #123 P2)", H,
+     '        self.desk.settle(conv, history, lost=[m["ticket"] for m in lost if m.get("ticket") is not None])',
+     '        self.desk.settle(conv, history, lost=[m["ticket"] for m in lost if m.get("ticket") is not None and m["carry"] != "hand_back"])'),
+    ("hand-back: a delivered one is settled as lost (desk #123 P2)", H,
+     '        lost = [m for m in rec["sent"][sent_before:] if not desk.received(history, m["text"])]',
+     '        lost = [m for m in rec["sent"][sent_before:] if not desk.received(history, m["text"]) or m["carry"] == "hand_back"]'),
+    ("hand-back: a lost one's record doesn't say lost (desk #123 P2)", H, '        for m in lost:\n            m["lost"] = True',
+     '        for m in lost:\n            m["lost"] = True if m["carry"] != "hand_back" else m.get("lost")'),
+    ("send: no message's record keeps its ticket (desk #123 P2)", H, '"notices": out.get("notices", []), "ticket": out.get("ticket"),',
+     '"notices": out.get("notices", []), "ticket": None,'),
 ]
 
 
