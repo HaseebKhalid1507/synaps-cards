@@ -62,8 +62,12 @@ framing doesn't grow with its length, and a long one costs output), each
 sent as a request that makes the model call `cards_block` once with
 exactly that input and nothing else (`forced`: the provider's forced
 tool choice, Anthropic's `tool_choice` `tool` and an OpenAI-compatible
-one's `function`, parallel calls off). Asking isn't evidence (review #14
-round 3, R3-1): a response is a **sample** only if it is one call and
+one's `function`, parallel calls off; a model that refuses forced tool
+choice, as Claude Sonnet 5.5, the run's, does, is asked in words alone:
+`auto`, parallel calls off, its up-front thinking off, as providers.py's
+"A model that refuses forced tool choice" says; round 12). Asking isn't
+evidence (review #14 round 3, R3-1): a response is a **sample** only if
+it is one call and
 nothing else (`alone`): a reported output count; stopped by the call,
 not cut off at the cap or for another reason; exactly one call, to
 `cards_block`, its arguments JSON; and no text, thinking, reasoning,
@@ -290,7 +294,8 @@ def endpoint(calls, tools, count):
 def forced(call_input, tools):
     """The output control's request for one call (module docs): the model
     made to call `cards_block` with `call_input`, and nothing else. Neutral
-    form, Anthropic's `tool_choice` (providers.py converts it)."""
+    form, Anthropic's `tool_choice` (providers.py converts it, and asks a
+    model that refuses it in words: its `UNFORCED`)."""
     return {"system": FORCE_SYSTEM, "tools": tools, "tool_choice": {"type": "tool", "name": "cards_block", "disable_parallel_tool_use": True},
             "messages": [{"role": "user", "content": [{"type": "text", "text": FORCE + compact(call_input)}]}]}
 

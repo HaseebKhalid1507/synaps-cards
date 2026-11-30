@@ -364,7 +364,8 @@ def chat(*inputs, text=None, reasoning=None, finish="tool_calls", raw=None, fiel
 
 class Stub:
     """A provider's forced-call endpoint, offline: every POST is answered
-    by `answer(request)`; `seen` keeps the requests."""
+    by `answer(request)`, a body, or `(status, body)`; `seen` keeps the
+    requests."""
 
     def __init__(self, answer):
         self.seen, stub = [], self
@@ -376,8 +377,10 @@ class Stub:
             def do_POST(self):
                 req = json.loads(self.rfile.read(int(self.headers["content-length"])))
                 stub.seen.append(req)
-                raw = json.dumps(answer(req)).encode()
-                self.send_response(200)
+                out = answer(req)
+                status, out = out if isinstance(out, tuple) else (200, out)
+                raw = json.dumps(out).encode()
+                self.send_response(status)
                 self.send_header("content-length", str(len(raw)))
                 self.end_headers()
                 self.wfile.write(raw)
@@ -533,6 +536,94 @@ class OneCallAlone(unittest.TestCase):
         e, _, _ = self.measure(anthropic(SMALL))
         self.assertEqual((e.output["exact"], e.output["excluded"], e.output["framing"]), (1, 0, 6), "only CALLS[0] asked for SMALL")
         self.assertTrue(e.can_flip_default, e.describe().get("why_not"))
+
+
+SONNET = "claude-sonnet-5-5"  # the run's model (B5b's), which refuses forced tool choice
+
+
+def as_sonnet(answer):
+    """`answer`, behind the checks Claude Sonnet 5.5's Messages API makes
+    (round 12). Its free count endpoint made the same ones, each with these
+    words (builds/r12/count-probe): a forced tool choice, `tool` or `any`,
+    refused whatever the thinking; `thinking` `disabled` refused, its off
+    being `between_tools`; and an `auto` choice that names a tool refused."""
+    def err(message):
+        return 400, {"type": "error", "error": {"type": "invalid_request_error", "message": message}}
+
+    def checked(req):
+        choice, thinking = req.get("tool_choice") or {}, req.get("thinking") or {}
+        if choice.get("type") in ("tool", "any"):
+            return err('tool_choice: type "tool" and "any" are not supported for this model.')
+        if thinking.get("type") == "disabled":
+            return err('To turn thinking off on this model, send "thinking": {"type": "between_tools"} instead of {"type": "disabled"}.')
+        if choice.get("type") == "auto" and "name" in choice:
+            return err("tool_choice.auto.name: Extra inputs are not permitted")
+        return answer(req)
+    return checked
+
+
+class Unforced(unittest.TestCase):
+    """A model that refuses forced tool choice (round 12; calibrate.py's
+    "The output control", providers.py's "A forced call"): Claude Sonnet
+    5.5, the run's, answers `tool_choice` `tool` or `any` with HTTP 400,
+    whatever its thinking. So its output control asks in words alone:
+    `auto`, parallel calls off as asked, and up-front thinking off by its
+    own switch, `between_tools`, as a forced call never thinks. What a
+    sample is doesn't change: one call and nothing else."""
+
+    def measure(self, answer, model=SONNET):
+        """As `OneCallAlone.measure`, through the Anthropic adapter for
+        `model`: the counter, what was paid, the requests as sent."""
+        count = endpoint_count(result=55)
+        framing, raw = calibrate.endpoint(CALLS, TOOLS, count)
+        e, paid, stub = Endpoint(count, TOOLS, framing, raw), [], Stub(answer)
+        try:
+            e.output = calibrate.output_control(CALLS, TOOLS, providers.Anthropic(model, "k", base=stub.url, on_usage=paid.append).force, e.text)
+        finally:
+            stub.close()
+        return e, paid, stub.seen
+
+    def test_the_runs_model_is_asked_in_words_and_its_control_qualifies(self):
+        # At cc898ff the first request was refused (HTTP 400), and the run with it.
+        e, paid, seen = self.measure(as_sonnet(anthropic(ASKED)))
+        out = e.output
+        self.assertEqual((out["requests"], out["samples"], out["excluded"], out["exact"], out["framing"]), (16, 16, 0, 16, 6))
+        self.assertEqual((e.call_framing, e.result_framing), (6, 54))
+        self.assertTrue(e.can_flip_default, e.describe().get("why_not"))
+        self.assertEqual(len(paid), 16, "each request paid, as a probe")
+        self.assertEqual({json.dumps(r["tool_choice"]) for r in seen}, {json.dumps({"type": "auto", "disable_parallel_tool_use": True})})
+        self.assertEqual({json.dumps(r["thinking"]) for r in seen}, {json.dumps({"type": "between_tools"})})
+        # Nothing else changed: the words, the system, the tools and the cap
+        # are the forced request's, as a model that takes it gets them.
+        _, _, forced = self.measure(anthropic(ASKED), model="claude-stub")
+        rest = [{k: v for k, v in r.items() if k not in ("model", "tool_choice", "thinking")} for r in seen]
+        self.assertEqual(rest, [{k: v for k, v in r.items() if k not in ("model", "tool_choice")} for r in forced])
+
+    def test_a_model_that_takes_forced_tool_choice_is_still_forced(self):
+        for model in ("claude-stub", "claude-haiku-5-5", "claude-sonnet-5"):
+            with self.subTest(model=model):
+                _, _, seen = self.measure(anthropic(ASKED), model=model)
+                self.assertEqual(len(seen), 16)
+                for r in seen:
+                    self.assertEqual(r["tool_choice"], {"type": "tool", "name": "cards_block", "disable_parallel_tool_use": True})
+                    self.assertNotIn("thinking", r)
+
+    def test_a_reply_that_isnt_one_call_alone_is_still_excluded(self):
+        # Asked in words, the model may write first, think first (a progress
+        # update, between_tools' thinking block), call twice, or not call.
+        for answer, reason in [
+            (anthropic(ASKED, thinking=True), "thinking: 16"),
+            (anthropic(ASKED, text="Calling cards_block now."), "text: 16"),
+            (anthropic(ASKED, SMALL), "2 calls: 16"),
+            (anthropic(text="Here is the input you gave.", stop="end_turn"), "no call: 16"),
+        ]:
+            with self.subTest(reason=reason):
+                e, paid, _ = self.measure(as_sonnet(answer))
+                self.assertFalse(e.can_flip_default)
+                self.assertEqual((e.output["excluded"], e.output["samples"], e.output["framing"]), (16, 0, None), "never folded in")
+                self.assertIn("16 of the output control's 16 requests: not one call and nothing else (", e.describe()["why_not"])
+                self.assertIn(reason, e.describe()["why_not"])
+                self.assertEqual(len(paid), 16, "every request is paid, excluded or not")
 
 
 class Qualifying(unittest.TestCase):

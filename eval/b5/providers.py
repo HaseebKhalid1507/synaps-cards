@@ -40,6 +40,22 @@ response's content is read the same way: every block that isn't
 `tool_use` or `text` is named. Each is paid, with an endpoint too,
 whatever it carried: its usage goes to `on_usage` before it returns.
 
+**A model that refuses forced tool choice** (`UNFORCED`; round 12) is
+asked, not forced. Claude Sonnet 5.5, the run's model, answers
+Anthropic's `tool_choice` `tool` or `any` with HTTP 400 ("not supported
+for this model"), whatever its thinking: Anthropic's docs list it among
+the models that reject forced tool use, and its free count endpoint
+refuses the same bodies with the same words. Its forced call goes with
+`tool_choice` `auto` and the rest of the body's choice (parallel calls
+off), without the tool's name, which `auto` refuses; the body's words
+ask for the call, as they always did. A forced call never thinks, so
+neither does this one before it calls: up-front thinking goes off by the
+model's own switch (Sonnet 5.5's `between_tools`; `disabled` is a 400 on
+it). Nothing else in the request changes, and whether the response is
+one call and nothing else is still `alone`'s to say: a reply that writes
+or thinks first, calls twice or doesn't call is excluded and counted, as
+any other. Every other model is forced as before.
+
 **OAuth through a Synaps auth broker** (`Broker`; run.py's "The pilot's
 credential", and a real run's with `--allow-real-run-on-broker`): the
 `anthropic` provider's own calls (the counts and the forced calls) carry
@@ -86,6 +102,8 @@ ANTHROPIC_VERSION = "2023-06-01"
 IDENTITY = "You are Claude Code, Anthropic's official CLI for Claude."  # the OAuth transport identity (module docs)
 OAUTH_BETA = "claude-code-20250219,oauth-2025-04-20"  # the engine's OAuth betas (module docs)
 FORCE_MAX_TOKENS = 4096  # a forced call's cap: the output control's calls are at most 2 KiB
+# A model that refuses forced tool choice, by its id as given, and its switch for up-front thinking off (module docs).
+UNFORCED = {"claude-sonnet-5-5": {"type": "between_tools"}}
 
 
 # ── The neutral form and OpenAI's chat ─────────────────────────────────────
@@ -355,6 +373,9 @@ class Anthropic:
         usage goes to `on_usage` first."""
         b = self._system({"model": self.model, "max_tokens": FORCE_MAX_TOKENS, "messages": body["messages"], "tools": body["tools"],
                           "tool_choice": body["tool_choice"]}, body.get("system"))
+        if self.model in UNFORCED:  # asked, not forced (module docs, "A model that refuses forced tool choice")
+            b["tool_choice"] = {k: v for k, v in body["tool_choice"].items() if k != "name"} | {"type": "auto"}
+            b["thinking"] = UNFORCED[self.model]
         r = self._post(f"{self.base}/v1/messages", b, timeout=300)
         u = r.get("usage") or {}
         if r.get("model"):

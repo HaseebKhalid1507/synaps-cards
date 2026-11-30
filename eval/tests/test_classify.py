@@ -287,6 +287,14 @@ class Authority(unittest.TestCase):
         self.assertIn("**The result's framing** (the pair's allowance less the call's) is input overhead", self.DOC)
         self.assertIn("never attributed to block-call output", self.DOC)
 
+    def test_2_8_states_how_a_model_that_refuses_forced_tool_choice_is_asked(self):
+        # Round 12: Claude Sonnet 5.5, the run's model, refuses forced tool
+        # choice (HTTP 400, whatever its thinking). Its output control asks
+        # in words; what a sample is stays as round 3 ratified it.
+        self.assertIn("a model that refuses forced tool choice (Claude Sonnet 5.5) is asked in words alone: tool choice `auto`, "
+                      "parallel calls off, and up-front thinking off by the model's own switch, as a forced call never thinks", self.DOC)
+        self.assertIn("a response is a sample only if it **is** one call and nothing else", self.DOC)
+
     def test_2_8_states_each_allowance_as_it_is_computed(self):
         # Review #14 round 3, R3-3: calibrate.endpoint subtracts the receipt
         # too (`d - args - receipt`); §2.8 said `with − without − arguments`,
