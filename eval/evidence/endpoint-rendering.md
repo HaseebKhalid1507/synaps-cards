@@ -68,3 +68,14 @@ replies. `test_count.EndpointRendering` replays them through `calibrate.endpoint
 - Counted compact (`4d5c4cd`'s form), it doesn't: quartiles 51 / 62 / 610.
 - The output side is 39 on every sample, so the probe's one exclusion is all that remains of its `why_not`.
 - Counted as `json.dumps`, the output samples would spread.
+
+## At the head
+
+The endpoint calibration on `claude-sonnet-5-5` ran in a clean clone at `c0c7fd0`, exactly as `run.py` 331-332 makes
+it, through the broker, using the count endpoint only. Every other route was refused: there was no `/v1/messages`, no
+usage snapshot and no model list. **It qualifies:** pair allowance 46, quartiles 46 / 46 / 46 (interquartile 0),
+range 46 – 46, baselines 1868 three times, 581 counts, and `endpoint_problems` empty. All 288 pair differences are the
+ones the round 12 probe counted at `4d5c4cd`, and all 288 argument counts are the diagnosis's `json.dumps` counts. The
+tools and the calibration set have the probe's digests. With the probe's output control as recorded put on that
+counter, the call's framing is 39, the result's 7, and its `why_not` is only the probe's one exclusion: "1 of the
+output control's 16 requests: not one call and nothing else (text: 1), excluded, never framing".
