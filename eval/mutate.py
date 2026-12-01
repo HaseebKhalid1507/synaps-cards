@@ -673,6 +673,25 @@ MUTATIONS = [
     ("authority: §2.8 doesn't say how a model that refuses forced tool choice is asked (round 12)", A,
      "; a model that refuses forced tool choice (Claude Sonnet 5.5) is asked in words alone: tool choice `auto`, parallel calls off, and up-front "
      "thinking off by the model's own switch, as a forced call never thinks), for a few calls", "), for a few calls"),
+    # Round 13, a disclosed amendment to §2.8: the endpoint calibration counts a call's arguments as the endpoint renders
+    # them in history (calibrate.py's `history`, `json.dumps`); what the model writes, and the run counts, stays compact.
+    ("endpoint: a call's arguments in its pair counted compact, 4d5c4cd's form (round 13)", K,
+     "        args = text(history(c))\n", "        args = text(compact(c))\n"),
+    ("endpoint: the history rendering keeps non-ASCII raw (round 13)", K, "    return json.dumps(v)\n", "    return json.dumps(v, ensure_ascii=False)\n"),
+    ("endpoint: the history rendering is compact-separated (round 13)", K, "    return json.dumps(v)\n",
+     '    return json.dumps(v, separators=(",", ":"))\n'),
+    ("count: an endpoint's call counted as rendered in history, not as the model wrote it (round 13)", N,
+     "return self.text(compact(call_input)) + self.call_framing", "return self.text(calibrate.history(call_input)) + self.call_framing"),
+    ("calibrate: the output control's arguments counted as rendered in history (round 13)", K,
+     "        args = None if why else text(compact(got))\n", "        args = None if why else text(history(got))\n"),
+    ("count: an op on a dismissed block counted as rendered in history (round 13)", N,
+     'unseen_tokens += counter.text(compact(sent[o["op"]]))', 'unseen_tokens += counter.text(calibrate.history(sent[o["op"]]))'),
+    ("authority: §2.8 counts an endpoint's arguments compact again (round 13)", A,
+     "`arguments` the call's arguments as the endpoint renders them in history (JSON with `, ` and `: ` between items and non-ASCII escaped, "
+     "as Python's `json.dumps` writes it: the form `d` holds, not the compact JSON the model writes, which block-call output counts)",
+     "`arguments` the call's compact arguments"),
+    ("authority: §2.8 doesn't disclose round 13's amendment (round 13)", A,
+     "  - **A disclosed amendment (B5a round 13, before any comparison data).**", "  - **Round 13.**"),
 ]
 
 
