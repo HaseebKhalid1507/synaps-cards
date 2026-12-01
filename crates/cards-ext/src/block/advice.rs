@@ -1,12 +1,34 @@
-//! Every refusal's advice, followed (#16's review, round 2): each refusal in
-//! `fixtures/blocks/limits.json` and `invalid.json` that gives advice is
-//! followed as the advice says, and the call that follows it is taken. The
-//! test runs the calls; it doesn't read the advice's words. A metric
-//! series' "an append rolls off the oldest", read as a remedy, sent a put's
-//! 33 numbers into an append of the same 33, refused the same way. That
-//! advice, and the label's old "put the rest in its note" (B5a's chain), are
-//! kept here as traps: followed, they're refused, and no refusal may give
-//! them.
+//! Every advice the parser can give, followed (#16's review, rounds 2 and 3).
+//!
+//! **Which advice:** what a refusal says after `"; "` (or `"); "`, as
+//! [`advice`] reads it). [`sources`] reads them from the parser's source
+//! (`limits::parser_source`), not from the corpus: the text after `"; "` in
+//! each string literal, and each teach line given to `known`, which gives
+//! `"unknown key; {teach}"`. A `{name}` in one is the `&str` or number the
+//! source names so, where it spells one out, and any text where not (a
+//! collapse's keys to leave out).
+//!
+//! **Followed:** each refused call in `fixtures/blocks/limits.json` and
+//! `invalid.json` that gives advice is followed as the advice says
+//! ([`advised`]), and every call that follows it must be taken (for an
+//! advice that lists choices, one of them). The test runs the calls; it
+//! doesn't read the advice's words. Every advice in the source must be
+//! given by at least one such call, and every advice a call is given must be
+//! one of the source's, so a new advice with no case that gives it, followed
+//! and taken, fails.
+//!
+//! **What that doesn't cover:** it reads strings. Advice the source doesn't
+//! write after `"; "` in a literal isn't seen, except a parameter put there
+//! (`"; {teach}"`), which fails until it's read where it's given, as
+//! `known`'s is. Nor does it cover a refusal with no advice, or calls no case
+//! tries: a case shows the advice works there, not for every call that gets
+//! it (a call with two faults is refused again for the other).
+//!
+//! A metric series' "an append rolls off the oldest", read as a remedy,
+//! sent a put's 33 numbers into an append of the same 33, refused the same
+//! way. That advice, and the label's old "put the rest in its note" (B5a's
+//! chain), are kept here as traps: followed, they're refused, and no refusal
+//! may give them.
 
 use cards_spec::block::{
     CALL_MAX_BYTES, GROUP_MAX, HUNKS_MAX, IDS_MAX, METRIC_VALUE_MAX, NOTE_LINES_MAX, NOTE_TEXT_MAX, OPS_MAX, PLAN_STEPS_MAX, SERIES_MAX,
@@ -14,7 +36,7 @@ use cards_spec::block::{
 };
 use serde_json::{Value, json};
 
-use super::limits::cases;
+use super::limits::{cases, parser_source};
 
 /// A refusal's advice after "; ", if it has one.
 pub(super) fn advice(error: &str) -> Option<&str> {
@@ -118,15 +140,18 @@ fn text(v: &Value) -> Vec<char> {
 
 type Follow = Box<dyn Fn(&Value, &[Seg]) -> Vec<Value>>;
 
+/// A follow given the keys the advice names.
+type FollowNamed = Box<dyn Fn(&Value, &[Seg], &[&str]) -> Vec<Value>>;
+
 /// What following an advice must give.
 enum Then {
     /// Every call it makes is taken.
     Taken(Follow),
     /// One of them is (the advice lists choices).
     OneOf(Follow),
-    /// None is refused for the same reason (the advice names what a field
-    /// takes, not a value for it).
-    NotAgain(Follow),
+    /// Every call it makes is taken, the keys the advice names (its
+    /// `{named}`: "id or open") left out, and only those.
+    Named(FollowNamed),
     /// A trap: followed, a call is refused. No refusal may give it.
     Trap(Follow),
 }
@@ -266,7 +291,27 @@ fn withdraw_hunk(call: &Value, at: &[Seg]) -> Vec<Value> {
     vec![json!({ "ops": all })]
 }
 
-/// Every advice a refusal gives, and how it is followed.
+/// `key` in the op `at` is in.
+fn in_op(at: &[Seg], key: &str) -> Vec<Seg> {
+    [op_path(at), vec![Seg::Key(key.into())]].concat()
+}
+
+/// The call with its op's `keys` left out, those it has.
+fn leave_out(call: &Value, at: &[Seg], keys: &[&str]) -> Value {
+    keys.iter().fold(call.clone(), |c, k| without(&c, &in_op(at, k)))
+}
+
+fn named(text: &str, f: impl Fn(&Value, &[Seg], &[&str]) -> Vec<Value> + 'static) -> Advice {
+    Advice { text: text.into(), into: Sends::Same, then: Then::Named(Box::new(f)) }
+}
+
+/// "x takes a, b and c": the key it's given for, left out.
+fn takes(teach: &str) -> Advice {
+    taken(teach, |call, at| vec![without(call, at)])
+}
+
+/// Every advice a refusal gives, and how it is followed. A `{name}` in one
+/// is any text, as in [`sources`].
 pub(super) fn advised() -> Vec<Advice> {
     let field = |text: &str, field: &'static str, limit: usize, f: Follow| Advice {
         text: text.into(),
@@ -398,13 +443,31 @@ pub(super) fn advised() -> Vec<Advice> {
         taken("use upper or end", |call, at| vec![with(call, at, json!("upper")), with(call, at, json!("end"))]),
         taken("at takes after", |call, at| vec![without(call, at)]),
         taken("a replace takes id, kind, title, body and why", |call, at| vec![without(call, at)]),
-        taken("give it without id or ids", |call, at| {
-            let op = op_path(at);
-            let c = without(call, &[op.clone(), vec![Seg::Key("id".into())]].concat());
-            vec![without(&c, &[op, vec![Seg::Key("ids".into())]].concat())]
+        // A collapse's run and its blocks (#16's review, round 3): each way
+        // the advice offers is taken, the keys it names left out.
+        taken("give it with run:true", |call, at| vec![with(call, &in_op(at, "run"), json!(true))]),
+        taken("give it with run:true and without open", |call, at| {
+            vec![leave_out(&with(call, &in_op(at, "run"), json!(true)), at, &["open"])]
+        }),
+        named("leave it out, or give it with run:true and without {named}", |call, at, keys| {
+            vec![without(call, at), leave_out(&with(call, &in_op(at, "run"), json!(true)), at, keys)]
+        }),
+        named("give it without {named}, or leave run and summary out", |call, at, keys| {
+            vec![leave_out(call, at, keys), leave_out(call, at, &["run", "summary"])]
+        }),
+        named("give it a summary and no {named}, or leave run out", |call, at, keys| {
+            vec![leave_out(&with(call, &in_op(at, "summary"), json!("Explored the relay")), at, keys), without(call, at)]
+        }),
+        taken("leave it out", |call, at| vec![without(call, at)]),
+        taken("leave it out and give the run a summary", |call, at| {
+            vec![with(&without(call, at), &in_op(at, "summary"), json!("Explored the relay"))]
         }),
         taken("only a block can be here", |call, at| vec![with(call, at, json!("group"))]),
-        Advice { text: "a plan takes steps".into(), into: Sends::Same, then: Then::NotAgain(Box::new(|call, at| vec![without(call, at)])) },
+        // "a plan takes steps": what was given, in steps.
+        taken("a plan takes steps", |call, at| {
+            let v = get(&mut call.clone(), at).clone();
+            vec![with(&without(call, at), &[&at[..at.len() - 1], &[Seg::Key("steps".into())]].concat(), v)]
+        }),
         taken("item ids are unique in their list", |call, at| vec![with(call, at, json!("fresh"))]),
         taken("give hunks or from, not both", |call, at| {
             vec![without(call, at), without(call, &[&at[..at.len() - 1], &[Seg::Key("from".into())]].concat())]
@@ -412,16 +475,301 @@ pub(super) fn advised() -> Vec<Advice> {
         taken("from takes \"edits\"", |call, at| vec![with(call, at, json!("edits"))]),
         taken("an agent's hunk is open, so leave state out", |call, at| vec![without(call, at)]),
         taken("a note takes text", |call, at| vec![without(call, at)]),
+        // The rest of the source's advice (#16's review, round 3).
+        takes("a step takes id, label, state and note"),
+        takes("a status takes text, detail, progress and state"),
+        takes("progress takes n and of"),
+        takes("a diff takes file, state, from and hunks"),
+        takes("a hunk takes id, at, lines and state"),
+        takes("a metric takes label, value, was, unit, series and state"),
+        takes("a file takes path, line, note and state"),
+        takes("a patch takes id, set, append, remove, order and state"),
+        takes("a collapse takes id, ids, open, run and summary"),
+        takes("a merge takes into, title and ids"),
+        takes("a move takes id, target, slot and at"),
+        takes("a remove takes id, ids and why"),
+        Advice {
+            text: "use plan, status, diff, note, metric or file".into(),
+            into: Sends::Same,
+            then: Then::OneOf(Box::new(|call, at| {
+                ["plan", "status", "diff", "note", "metric", "file"].map(|k| with(call, at, json!(k))).to_vec()
+            })),
+        },
+        // An item's path where a list's goes: its list (a hunk's, its lines).
+        taken("append to its list (steps) or to its lines (hunks.h1.lines)", |call, at| {
+            let k = key(at);
+            let list = if k.starts_with("hunks.") { format!("{k}.lines") } else { k.split('.').next().unwrap().to_string() };
+            let v = get(&mut call.clone(), at).clone();
+            vec![with(&without(call, at), &[&at[..at.len() - 1], &[Seg::Key(list)]].concat(), v)]
+        }),
+        // An item's path where a field's goes: each field it was given, by its path.
+        taken("set one of its fields, like steps.fix.label", |call, at| {
+            let k = key(at).to_string();
+            let mut c = without(call, at);
+            for (f, v) in get(&mut call.clone(), at).as_object().unwrap() {
+                c = with(&c, &[&at[..at.len() - 1], &[Seg::Key(format!("{k}.{f}"))]].concat(), v.clone());
+            }
+            vec![c]
+        }),
     ]
 }
 
-/// Every refusal that gives advice, followed: the calls that follow it are
-/// taken (or, for an advice that only names what a field takes, not refused
-/// again for the same reason), and no refusal gives a trap.
+/// A string literal in the parser's source: where it starts (a byte
+/// offset), its line, and its text, unescaped.
+struct Literal {
+    at: usize,
+    line: usize,
+    text: String,
+}
+
+/// The string literals in `text`, and `text` with every comment and literal
+/// blanked, so the code alone can be searched. A lexer only as deep as the
+/// parser's source needs: `//` and `/* */` comments, `"…"` and its escapes,
+/// `r"…"` and `r#"…"#`, char literals and lifetimes.
+fn lex(text: &str) -> (Vec<Literal>, String) {
+    let b = text.as_bytes();
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let (mut code, mut lits, mut i) = (Vec::with_capacity(b.len()), Vec::new(), 0);
+    while i < b.len() {
+        let rest = &b[i..];
+        let raw = rest[0] == b'r' && matches!(rest.get(1), Some(b'"' | b'#')) && (i == 0 || !ident(b[i - 1]));
+        let end = if rest.starts_with(b"//") {
+            i + rest.iter().position(|&c| c == b'\n').unwrap_or(rest.len())
+        } else if rest.starts_with(b"/*") {
+            i + rest.windows(2).position(|w| w == b"*/").unwrap() + 2
+        } else if rest[0] == b'"' || raw {
+            let hashes = if raw { rest[1..].iter().take_while(|&&c| c == b'#').count() } else { 0 };
+            let open = if raw { hashes + 2 } else { 1 };
+            let close = format!("\"{}", "#".repeat(hashes));
+            let mut j = open;
+            while !rest[j..].starts_with(close.as_bytes()) {
+                j += if !raw && rest[j] == b'\\' { 2 } else { 1 };
+            }
+            let body = &text[i + open..i + j];
+            let line = text[..i].matches('\n').count() + 1;
+            lits.push(Literal { at: i, line, text: if raw { body.to_string() } else { unescape(body) } });
+            i + j + close.len()
+        } else if rest[0] == b'\'' {
+            let n = text[i + 1..].chars().next().map_or(1, char::len_utf8);
+            if rest.get(1) == Some(&b'\\') {
+                i + 2 + rest[2..].iter().position(|&c| c == b'\'').unwrap() + 1
+            } else if rest.get(1 + n) == Some(&b'\'') {
+                i + n + 2
+            } else {
+                i + 1 // a lifetime
+            }
+        } else {
+            code.push(rest[0]);
+            i += 1;
+            continue;
+        };
+        let blank = rest[0] != b'\'' || end > i + 1;
+        code.extend(b[i..end].iter().map(|&c| if c == b'\n' || !blank { c } else { b' ' }));
+        i = end;
+    }
+    (lits, String::from_utf8(code).unwrap())
+}
+
+/// A Rust string literal's text: `\"`, `\\`, `\n`, `\t`, `\0`, `\u{…}`, and
+/// a line continued with `\`.
+fn unescape(s: &str) -> String {
+    let mut out = String::new();
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('0') => out.push('\0'),
+            Some('u') => {
+                let hex: String = it.by_ref().skip(1).take_while(|&c| c != '}').collect();
+                out.push(char::from_u32(u32::from_str_radix(&hex, 16).unwrap()).unwrap());
+            }
+            Some('\n') => while it.next_if(|c| c.is_whitespace()).is_some() {},
+            Some(c) => out.push(c),
+            None => {}
+        }
+    }
+    out
+}
+
+/// An advice's text: words, and `{name}` where a value goes that the
+/// source doesn't spell out (any text, at least one character).
+#[derive(Clone, Debug, PartialEq)]
+enum Part {
+    Text(String),
+    Any(String),
+}
+
+/// `text` in [`Part`]s: each `{name}` (or `{}`, `{:…}`) a value, put in by
+/// `value` where it knows it; `{{`, `}}` and any other brace as it is.
+fn parts(text: &str, value: &dyn Fn(&str) -> Option<String>) -> Vec<Part> {
+    let mut out = Vec::new();
+    let mut words = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(['{', '}']) {
+        words.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let name_end = rest[1..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).map(|n| n + 1);
+        match name_end {
+            _ if rest.starts_with("{{") || rest.starts_with("}}") => {
+                words.push(rest.as_bytes()[0] as char);
+                rest = &rest[2..];
+            }
+            Some(n) if rest.starts_with('{') && (rest[n..].starts_with('}') || rest[n..].starts_with(':')) => {
+                let name = &rest[1..n];
+                let close = rest.find('}').unwrap();
+                match value(name).filter(|_| close == n) {
+                    Some(v) => words.push_str(&v),
+                    None => {
+                        if !words.is_empty() {
+                            out.push(Part::Text(std::mem::take(&mut words)));
+                        }
+                        out.push(Part::Any(name.to_string()));
+                    }
+                }
+                rest = &rest[close + 1..];
+            }
+            _ => {
+                words.push(rest.as_bytes()[0] as char);
+                rest = &rest[1..];
+            }
+        }
+    }
+    words.push_str(rest);
+    if !words.is_empty() {
+        out.push(Part::Text(words));
+    }
+    out
+}
+
+/// Whether `s` is an advice `t` can give.
+fn matches(t: &[Part], s: &str) -> bool {
+    filled(t, s).is_some()
+}
+
+/// What each `{name}` of `t` is in `s`, if `t` can give `s`.
+fn filled<'a>(t: &[Part], s: &'a str) -> Option<Vec<&'a str>> {
+    match t.split_first() {
+        None => s.is_empty().then(Vec::new),
+        Some((Part::Text(w), rest)) => filled(rest, s.strip_prefix(w.as_str())?),
+        Some((Part::Any(_), rest)) => (1..=s.len()).filter(|&k| s.is_char_boundary(k)).find_map(|k| {
+            let mut v = filled(rest, &s[k..])?;
+            v.insert(0, &s[..k]);
+            Some(v)
+        }),
+    }
+}
+
+fn shown(t: &[Part]) -> String {
+    t.iter()
+        .map(|p| match p {
+            Part::Text(w) => w.clone(),
+            Part::Any(n) => format!("{{{n}}}"),
+        })
+        .collect()
+}
+
+/// One advice the parser's source can give: where, and its text.
+pub(super) struct Source {
+    file: &'static str,
+    line: usize,
+    text: Vec<Part>,
+}
+
+/// Every advice in the parser's source (module docs), and the advice given
+/// as a parameter: a literal's whole advice a `{name}` alone. Of those,
+/// `known`'s `{teach}` is read where `known` is called; any other fails.
+pub(super) fn sources() -> (Vec<Source>, Vec<Source>) {
+    let src: Vec<_> = parser_source()
+        .into_iter()
+        .map(|(file, text, first)| {
+            let (lits, code) = lex(&text);
+            (file, text, first, lits, code)
+        })
+        .collect();
+    // A `{name}` the source spells out: a `&str` or a number, `const` or `let`.
+    let value = |name: &str| {
+        src.iter().find_map(|(_, text, _, lits, _)| {
+            let named = [format!("const {name}: &str = "), format!("let {name} = ")];
+            let lit = named.iter().find_map(|pre| {
+                let at = text.find(pre.as_str())? + pre.len();
+                lits.iter().find(|l| l.at == at).map(|l| l.text.clone())
+            });
+            lit.or_else(|| {
+                let pre = format!("const {name}: usize = ");
+                let n: String = text[text.find(&pre)? + pre.len()..].chars().take_while(char::is_ascii_digit).collect();
+                (!n.is_empty()).then_some(n)
+            })
+        })
+    };
+    let (mut given, mut passed) = (Vec::new(), Vec::new());
+    for (file, _, first, lits, code) in &src {
+        let at = |l: &Literal| (*file, first + l.line - 1);
+        for l in lits {
+            let Some(a) = advice(&l.text) else { continue };
+            let text = parts(a, &value);
+            let (file, line) = at(l);
+            let source = Source { file, line, text };
+            if matches!(source.text.as_slice(), [Part::Any(_)]) { passed.push(source) } else { given.push(source) }
+        }
+        for (i, _) in code.match_indices("known(") {
+            let before = code[..i].trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+            if before.len() != i || before.ends_with("fn ") {
+                continue;
+            }
+            let open = i + "known".len();
+            let mut depth = 0;
+            let close = open
+                + code[open..]
+                    .char_indices()
+                    .find(|&(_, c)| {
+                        depth += match c {
+                            '(' => 1,
+                            ')' => -1,
+                            _ => 0,
+                        };
+                        depth == 0
+                    })
+                    .unwrap()
+                    .0;
+            let teach = lits.iter().rfind(|l| l.at > open && l.at < close).expect("known( without a teach line");
+            let (file, line) = at(teach);
+            given.push(Source { file, line, text: parts(&teach.text, &value) });
+        }
+    }
+    (given, passed)
+}
+
+/// Advice the source has that no call can be given, and why.
+const NO_CALL_GIVES: [(&str, &str, &str); 1] =
+    [("body.rs", "a user's step takes id, label and state", "the user's edit's (message.rs): a call's steps are the agent's")];
+
+/// Every advice the parser's source can give is given by a refused call in
+/// the corpus, and followed there, every call it makes is taken (for an
+/// advice that lists choices, one of them). No refusal gives a trap, and
+/// every advice a refusal gives is one of the source's.
 #[test]
-fn every_refusal_s_advice_followed_is_taken() {
+fn every_advice_the_parser_can_give_is_followed() {
     let table = advised();
-    let mut seen = vec![false; table.len()];
+    let (given, passed) = sources();
+    let passed: Vec<(&str, String)> = passed.iter().map(|s| (s.file, shown(&s.text))).collect();
+    assert_eq!(passed, [("block.rs", "{teach}".to_string())], "advice from a parameter: read where it's called");
+    // The source's advice, each text once, with where it is.
+    let mut texts: Vec<(Vec<Part>, Vec<String>)> = Vec::new();
+    for s in &given {
+        let at = format!("{}:{}", s.file, s.line);
+        match texts.iter_mut().find(|(t, _)| *t == s.text) {
+            Some((_, ats)) => ats.push(at),
+            None => texts.push((s.text.clone(), vec![at])),
+        }
+    }
+    let pattern = |a: &Advice| parts(&a.text, &|_| None);
+    let mut followed = vec![0; texts.len()];
+    let mut used = vec![false; table.len()];
     let mut wrong = Vec::new();
     for case in cases("limits").into_iter().chain(cases("invalid")) {
         if case.get("error").is_none() {
@@ -430,38 +778,60 @@ fn every_refusal_s_advice_followed_is_taken() {
         let call = &case["input"];
         let error = parse_call(call).expect_err("a refused case").to_string();
         let Some(a) = advice(&error) else { continue };
-        let i = table.iter().position(|t| t.text == a).unwrap_or_else(|| panic!("an advice no one follows here: {a:?} ({error})"));
-        seen[i] = true;
+        let from: Vec<usize> = (0..texts.len()).filter(|&i| matches(&texts[i].0, a)).collect();
+        let [from] = from[..] else {
+            wrong.push(format!("{error}: the advice of {} of the source's", from.len()));
+            continue;
+        };
+        let rows: Vec<usize> = (0..table.len()).filter(|&i| matches(&pattern(&table[i]), a)).collect();
+        let [i] = rows[..] else {
+            wrong.push(format!("{error}: {} rows follow it", rows.len()));
+            continue;
+        };
+        used[i] = true;
         let at = segs(error.split_once(": ").unwrap().0);
         let refusals = |calls: &[Value]| -> Vec<String> {
             assert!(!calls.is_empty(), "{error}: followed, no call");
             calls.iter().filter_map(|c| parse_call(c).err().map(|e| e.to_string())).collect()
         };
-        match &table[i].then {
-            Then::Trap(_) => wrong.push(format!("{error}: a trap")),
+        let refused = match &table[i].then {
+            Then::Trap(_) => Some("a trap".to_string()),
             Then::Taken(f) => {
                 let r = refusals(&f(call, &at));
-                if !r.is_empty() {
-                    wrong.push(format!("{error}: followed, refused: {r:?}"));
-                }
+                (!r.is_empty()).then(|| format!("followed, refused: {r:?}"))
             }
             Then::OneOf(f) => {
                 let calls = f(call, &at);
-                if refusals(&calls).len() == calls.len() {
-                    wrong.push(format!("{error}: followed, every choice refused"));
-                }
+                (refusals(&calls).len() == calls.len()).then(|| "followed, every choice refused".to_string())
             }
-            Then::NotAgain(f) => {
-                if refusals(&f(call, &at)).contains(&error) {
-                    wrong.push(format!("{error}: followed, refused again"));
-                }
+            Then::Named(f) => {
+                let keys: Vec<&str> = filled(&pattern(&table[i]), a).unwrap()[0].split(" or ").collect();
+                let r = refusals(&f(call, &at, &keys));
+                (!r.is_empty()).then(|| format!("followed (leaving out {keys:?}), refused: {r:?}"))
             }
+        };
+        match refused {
+            Some(why) => wrong.push(format!("{error}: {why}")),
+            None => followed[from] += 1,
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+    for (file, text, why) in NO_CALL_GIVES {
+        assert!(given.iter().any(|s| s.file == file && shown(&s.text) == text), "{text}: not in {file} ({why})");
+    }
+    let never: Vec<String> = texts
+        .iter()
+        .zip(&followed)
+        .filter(|((t, _), n)| **n == 0 && !NO_CALL_GIVES.iter().any(|(_, x, _)| shown(t) == *x))
+        .map(|((t, ats), _)| format!("{} ({})", shown(t), ats.join(", ")))
+        .collect();
+    assert!(never.is_empty(), "advice the parser can give that no refused case gives, followed and taken: {never:#?}");
     let unseen: Vec<&str> =
-        table.iter().zip(&seen).filter(|(t, s)| !**s && !matches!(t.then, Then::Trap(_))).map(|(t, _)| t.text.as_str()).collect();
+        table.iter().zip(&used).filter(|(t, u)| !**u && !matches!(t.then, Then::Trap(_))).map(|(t, _)| t.text.as_str()).collect();
     assert!(unseen.is_empty(), "advice no refusal gives: {unseen:?}");
+    // Counted, so a lexer that misses a literal fails here: a new advice is
+    // followed in a case, then counted.
+    assert_eq!((given.len(), texts.len()), (59, 58), "the source's advice: lines, texts");
 }
 
 /// The traps are traps: followed where they were given, a call is refused

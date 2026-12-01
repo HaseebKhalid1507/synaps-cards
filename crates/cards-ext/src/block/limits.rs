@@ -8,23 +8,34 @@
 //! **The definition** is what `initialize` declares for `block`: the
 //! description and `schema-blocks.json`.
 //!
-//! **Every limit** comes from the parser, not from a list kept by hand
-//! (#16's review, round 2). Every line of `cards-spec`'s call parser
-//! (`block.rs`, `block/op.rs`, `block/body.rs` and `block/patch.rs`) that
-//! measures a length or a count is in [`SITES`], with the rows it enforces,
-//! or why it is no limit of a call's. A new such line fails until it is
-//! there, and the rows it names must be declared, each refused one with its
-//! cases in `fixtures/blocks/limits.json` (at the bound, and one past it).
-//! The minimums are rows too (an empty required text or list), and what the
-//! definition lets be empty is accepted empty.
+//! **Every limit** is checked two ways: a lexical inventory of the parser's
+//! source lines, and executed boundary cases (#16's review, rounds 2 and 3).
+//! - **The inventory** is a source-change detector, not a proof. Every line
+//!   of `cards-spec`'s call parser ([`PARSER`]: `block.rs`, `block/op.rs`,
+//!   `block/body.rs`, `block/patch.rs`, and `doc.rs`'s `string`, the check
+//!   every text goes through) that has one of [`MEASURES`]' words or calls
+//!   one of [`CHECKS`] is in [`SITES`], with the rows it enforces, or why it
+//!   is no limit of a call's. A new or changed such line fails until it is
+//!   read and listed again. The test matches strings: it doesn't parse Rust
+//!   or follow a check into a helper it calls, and it can't tell whether a
+//!   line's rows are the right ones. Review does that.
+//! - **The rows** a line names must be declared, each refused one with its
+//!   cases in `fixtures/blocks/limits.json` (at the bound, and one past it),
+//!   which run. The minimums are rows too (an empty required text or list),
+//!   and what the definition lets be empty is accepted empty.
 //!
-//! **What that doesn't cover:** a line that measures with none of
-//! [`MEASURES`]' words or [`CHECKS`]' calls (moving a line, as rustfmt may,
-//! fails until it's re-read; it never passes); number ranges (a status's
-//! progress, a file's line) and two guards no allowed shape reaches, each
-//! exempt with its reason; the fold's limits, which need the board (a
-//! status's 80 on a `set` of `text`: the parse can't tell it from a note's
-//! 1500, so it takes the wider).
+//! **What that doesn't cover:**
+//! - A comparison spelled with none of the words (`if n > limit`), or a bound
+//!   in a helper outside [`PARSER`]. Of comparisons, only ` > max` and
+//!   ` < min` are words: a changed one spelled otherwise is caught only by a
+//!   boundary case, if one runs at it.
+//! - Number ranges (a status's progress, a file's line) and two guards no
+//!   allowed shape reaches, each exempt with its reason.
+//! - The fold's limits, which need the board (a status's 80 on a `set` of
+//!   `text`: the parse can't tell it from a note's 1500, so it takes the
+//!   wider).
+//!
+//! Moving a line, as rustfmt may, fails until it's re-read; it never passes.
 
 use std::path::PathBuf;
 
@@ -510,24 +521,65 @@ fn the_set_texts_are_set_spec_s() {
     }
 }
 
-/// The words a line that measures a length or a count has.
-const MEASURES: [&str; 11] =
-    [".len()", ".count()", "is_empty()", "_MAX", "_MIN", "at least", "at most", "more than", "must not be empty", "over {", "too deep"];
+/// The words a line that measures a length or a count has. ` > max` and
+/// ` < min` are comparisons with a bound by its name: one spelled otherwise
+/// isn't selected (module docs).
+const MEASURES: [&str; 13] = [
+    ".len()",
+    ".count()",
+    "is_empty()",
+    "_MAX",
+    "_MIN",
+    "at least",
+    "at most",
+    "more than",
+    "must not be empty",
+    "over {",
+    "too deep",
+    " > max",
+    " < min",
+];
 
 /// The checks that take a bound.
 const CHECKS: [&str; 9] = ["string(", "list(", "optional(", "one_line(", "id_list(", "diff_lines(", "series(", "note_text(", "whole("];
 
-/// `cards-spec`'s call parser: what `parse_call` runs.
-const PARSER: [&str; 4] = ["block.rs", "block/op.rs", "block/body.rs", "block/patch.rs"];
+/// `cards-spec`'s call parser: what `parse_call` runs, file by file, and of
+/// a file the parser shares, the one function it calls there.
+const PARSER: [(&str, Option<&str>); 5] = [
+    ("block.rs", None),
+    ("block/op.rs", None),
+    ("block/body.rs", None),
+    ("block/patch.rs", None),
+    ("doc.rs", Some("pub(crate) fn string(")),
+];
+
+/// The parser's source: each file's name, its text (of a shared file, the
+/// function's, from its first line through the `}` that ends it) and the
+/// line that text starts on.
+pub(super) fn parser_source() -> Vec<(&'static str, String, usize)> {
+    let src = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../cards-spec/src"));
+    PARSER
+        .iter()
+        .map(|&(f, only)| {
+            let text = std::fs::read_to_string(src.join(f)).unwrap();
+            let (text, line) = match only {
+                None => (text, 1),
+                Some(start) => {
+                    let from = text.find(&format!("\n{start}")).unwrap_or_else(|| panic!("{f}: no `{start}`")) + 1;
+                    let end = from + text[from..].find("\n}\n").unwrap() + 2;
+                    (text[from..end].to_string(), text[..from].matches('\n').count() + 1)
+                }
+            };
+            (f.rsplit('/').next().unwrap(), text, line)
+        })
+        .collect()
+}
 
 /// Every line of the parser that measures: its file and its text, trimmed.
 fn measuring_lines() -> Vec<(String, String)> {
-    let src = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../cards-spec/src"));
     let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     let mut out = Vec::new();
-    for f in PARSER {
-        let text = std::fs::read_to_string(src.join(f)).unwrap();
-        let file = f.rsplit('/').next().unwrap();
+    for (file, text, _) in parser_source() {
         for line in text.lines().map(str::trim) {
             if line.starts_with("//") || line.starts_with("pub const") || line.starts_with('#') {
                 continue;
@@ -965,6 +1017,18 @@ const SITES: &[(&str, &str, Site)] = &[
     ("body.rs", r#"if items.len() > max {"#, Not(r#"list itself: its callers' rows hold each bound"#)),
     (
         "body.rs",
+        r#"if n > max {"#,
+        Rows(&[
+            r#"a plan's body (4096 bytes, normalized)"#,
+            r#"a status's body (512 bytes, normalized)"#,
+            r#"a diff's body (6144 bytes, normalized)"#,
+            r#"a note's body (2048 bytes, normalized)"#,
+            r#"a metric's body (1024 bytes, normalized)"#,
+            r#"a file's body (512 bytes, normalized)"#,
+        ]),
+    ),
+    (
+        "body.rs",
         r#"return Err(Error::new(path, format!("at most {max} {what} (got {}){advice}", items.len())));"#,
         Not(r#"list itself: its callers' rows hold each bound"#),
     ),
@@ -1287,4 +1351,23 @@ const SITES: &[(&str, &str, Site)] = &[
     ("patch.rs", r#"if takes.is_empty() {"#, Not(r#"which kinds take a path: no length"#)),
     ("patch.rs", r#"if next.is_empty() {"#, Not(r#"which kinds take a path: no length"#)),
     ("patch.rs", r#"if let (Raw::Set(p, Value::String(s)), true) = (&e.raw, has.len() > 1)"#, Not(r#"which kinds take a path: no length"#)),
+    // doc.rs's `string`: every text's check. Each call of it is a site of its
+    // own, with the rows its bounds are.
+    (
+        "doc.rs",
+        r#"pub(crate) fn string(v: &Value, path: &str, lines: Lines, min: usize, max: usize, advice: &str) -> Result<String, Error> {"#,
+        Not(r#"string itself: each call's line holds its rows"#),
+    ),
+    ("doc.rs", r#"if n > max {"#, Not(r#"string itself: each call's line holds its rows"#)),
+    (
+        "doc.rs",
+        r#"return Err(Error::new(path, format!("at most {max} characters (got {n}){advice}")));"#,
+        Not(r#"string itself: each call's line holds its rows"#),
+    ),
+    ("doc.rs", r#"if char_len(&clean) < min {"#, Not(r#"string itself: each call's line holds its rows"#)),
+    (
+        "doc.rs",
+        r#"let msg = if s.is_empty() { "must not be empty" } else { "must not be empty (it holds only invisible characters)" };"#,
+        Not(r#"string itself: each call's line holds its rows"#),
+    ),
 ];

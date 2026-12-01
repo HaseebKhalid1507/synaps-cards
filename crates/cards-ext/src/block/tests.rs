@@ -89,7 +89,7 @@ fn the_invalid_corpus_is_refused_line_for_line() {
         assert!(Receipt::parse(&got.message).is_none(), "{what}");
         n += 1;
     }
-    assert_eq!(n, 78 + 89);
+    assert_eq!(n, 102 + 89);
     // §1.6's first refusal, as the design prints it.
     let first = cases("invalid").into_iter().find(|c| c["about"] == "§1.6's first refusal").unwrap();
     assert_eq!(
