@@ -4312,7 +4312,7 @@
           }
         ]
       },
-      "error": "ops[0].body.series: at most 32 numbers (got 33); an append rolls off the oldest"
+      "error": "ops[0].body.series: at most 32 numbers (got 33); keep the last 32"
     },
     {
       "about": "numbers one append adds to a series (32): at the bound",
@@ -4454,7 +4454,7 @@
           }
         ]
       },
-      "error": "ops[0].append.series: at most 32 numbers (got 33); an append rolls off the oldest"
+      "error": "ops[0].append.series: at most 32 numbers (got 33); append the last 32 (the series keeps its last 32)"
     },
     {
       "about": "a metric's body (1024 bytes, normalized): at the bound",

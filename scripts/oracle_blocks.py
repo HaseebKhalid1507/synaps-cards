@@ -593,12 +593,12 @@ def limits():
     pair("a metric's value (16 characters)", call(m(value=chars(16))), call(m(value=chars(17))), "ops[0].body.value: at most 16 characters (got 17); format it shorter")
     pair("a metric's was (16 characters)", call(m(was=chars(16))), call(m(was=chars(17))), "ops[0].body.was: at most 16 characters (got 17)")
     pair("a metric's unit (16 characters)", call(m(unit=chars(16))), call(m(unit=chars(17))), "ops[0].body.unit: at most 16 characters (got 17)")
-    pair("a metric's series (32)", call(m(series=[1] * 32)), call(m(series=[1] * 33)), "ops[0].body.series: at most 32 numbers (got 33); an append rolls off the oldest")
+    pair("a metric's series (32)", call(m(series=[1] * 32)), call(m(series=[1] * 33)), "ops[0].body.series: at most 32 numbers (got 33); keep the last 32")
     pair(
         "numbers one append adds to a series (32)",
         call(patch(append={"series": [0.5] * 32})),
         call(patch(append={"series": [0.5] * 33})),
-        "ops[0].append.series: at most 32 numbers (got 33); an append rolls off the oldest",
+        "ops[0].append.series: at most 32 numbers (got 33); append the last 32 (the series keeps its last 32)",
     )
     metric_of = lambda bs: {  # noqa: E731
         "label": text_of(bs[0], 60),

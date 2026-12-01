@@ -562,7 +562,7 @@ fn metric(o: &Map<String, Value>, path: &str) -> Result<MetricBody, Error> {
     let unit = optional(o, "unit", path, METRIC_VALUE_MAX)?;
     let series = match o.get("series") {
         None => Vec::new(),
-        Some(v) => series(v, &join(path, "series"), 0)?,
+        Some(v) => series(v, &join(path, "series"), SeriesIn::Put)?,
     };
     let state = parse_state(
         o.get("state"),
@@ -575,9 +575,23 @@ fn metric(o: &Map<String, Value>, path: &str) -> Result<MetricBody, Error> {
     Ok(MetricBody { label, value, was, unit, series, state })
 }
 
-/// `min..=32` numbers.
-pub(crate) fn series(v: &Value, path: &str, min: usize) -> Result<Vec<Num>, Error> {
-    let items = list(v, path, min, SERIES_MAX, "numbers", "; an append rolls off the oldest")?;
+/// Where a series is given: a put's (0 to 32 numbers) or an append's (1 to
+/// 32). An append past 32 in all rolls off the oldest, so the series keeps
+/// its last 32; but no call carries more than 32, and each place's advice
+/// says what it can do (#16 round 2: "an append rolls off the oldest" sent a
+/// put's 33 into an append of the same 33, refused the same way).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SeriesIn {
+    Put,
+    Append,
+}
+
+pub(crate) fn series(v: &Value, path: &str, at: SeriesIn) -> Result<Vec<Num>, Error> {
+    let (min, advice) = match at {
+        SeriesIn::Put => (0, format!("; keep the last {SERIES_MAX}")),
+        SeriesIn::Append => (1, format!("; append the last {SERIES_MAX} (the series keeps its last {SERIES_MAX})")),
+    };
+    let items = list(v, path, min, SERIES_MAX, "numbers", &advice)?;
     items.iter().enumerate().map(|(i, x)| num(x, &format!("{path}[{i}]"))).collect()
 }
 
