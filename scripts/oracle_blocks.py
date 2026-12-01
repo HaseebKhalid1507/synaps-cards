@@ -631,7 +631,83 @@ def limits():
         call(put("file", sized(513, "file", file_of, [800, 320]))),
         "ops[0].body: over 512 bytes for a file (got 513, normalized); shorten it or split it over blocks",
     )
+
+    # The minimums (B5's review, round 2): a text or a list that can't be empty, at 1 (or "x") and one past it, at 0 (or "").
+    # An optional text ("" leaves it out), a diff line and a put's series may be empty: block::limits tests those.
+    pair("ops in a call (at least 1)", call(rm), call(), "ops: at least 1 op")
+    for name, extra in (("collapse", {}), ("remove", {}), ("merge", {"into": "g"})):
+        pair(f"ids a {name} names (at least 1)", call({"op": name, **extra, "ids": ids(1)}), call({"op": name, **extra, "ids": []}), "ops[0].ids: at least 1 id")
+    pair(
+        "a block id (at least 1 character)",
+        call(note(id="a")),
+        call(note(id="")),
+        'ops[0].id: "" must match ^[a-z][a-z0-9_-]{0,23}$: a lowercase letter, then up to 23 lowercase letters, digits, _ or -',
+    )
+    pair(
+        "an item id (at least 1 character)",
+        call(plan({"id": "1", "label": "L"})),
+        call(plan({"id": "", "label": "L"})),
+        'ops[0].body.steps[0].id: "" must match ^[a-z0-9][a-z0-9_-]{0,23}$: a lowercase letter or digit, then up to 23 of them, _ or -',
+    )
+    pair("a run's summary (not empty)", call(run("s")), call(run("")), "ops[0].summary: must not be empty")
+    pair("a plan's steps (at least 1)", call(plan(*steps(1))), call(plan()), "ops[0].body.steps: at least 1 steps")
+    pair("a step's label (not empty)", call(plan({"id": "a", "label": "L"})), call(plan({"id": "a", "label": ""})), "ops[0].body.steps[0].label: must not be empty")
+    pair("a status's text (not empty)", call(status(text="T")), call(status(text="")), "ops[0].body.text: must not be empty")
+    pair("a diff's file (not empty)", call(d(file="f")), call(d(file="")), "ops[0].body.file: must not be empty")
+    pair("a diff's hunks, given (at least 1)", call(d(hunks=hunks(1))), call(d(hunks=[])), "ops[0].body.hunks: at least 1 hunks")
+    pair("a hunk's lines (at least 1)", call(d(hunks=hunks(1))), call(d(hunks=[{"id": "h", "lines": []}])), "ops[0].body.hunks[0].lines: at least 1 lines")
+    pair("a note's text (not empty)", call(put("note", {"text": "x"})), call(put("note", {"text": ""})), "ops[0].body.text: must not be empty")
+    pair("a metric's label (not empty)", call(m(label="L")), call(m(label="")), "ops[0].body.label: must not be empty")
+    pair("a metric's value (not empty)", call(m(value="1")), call(m(value="")), "ops[0].body.value: must not be empty")
+    pair("a file's path (not empty)", call(f(path="p")), call(f(path="")), "ops[0].body.path: must not be empty")
+    pair("a patch's parts (at least 1)", call(patch(set={"title": "t"})), call(patch()), "ops[0]: a patch needs set, append, remove, order or state")
+    pair("an order's ids (at least 1)", call(patch(order={"steps": ["a"]})), call(patch(order={"steps": []})), "ops[0].order.steps: must be a list of item ids, in order")
+
+    # Appends: each list's per-append bounds the max pairs above don't hold.
+    pair("steps one append adds (at least 1)", call(patch(append={"steps": steps(1)})), call(patch(append={"steps": []})), "ops[0].append.steps: at least 1 steps")
+    pair("hunks one append adds (6)", call(patch(append={"hunks": hunks(6)})), call(patch(append={"hunks": hunks(7)})), "ops[0].append.hunks: at most 6 hunks (got 7)")
+    pair("hunks one append adds (at least 1)", call(patch(append={"hunks": hunks(1)})), call(patch(append={"hunks": []})), "ops[0].append.hunks: at least 1 hunks")
+    pair(
+        "lines in all one append of hunks adds (120)",
+        call(patch(append={"hunks": hunks(6, 20)})),
+        call(patch(append={"hunks": [*hunks(5, 20), {"id": "h5", "lines": ["+x"] * 21}]})),
+        "ops[0].append.hunks: at most 120 lines in all (got 121)",
+    )
+    pair(
+        "lines one append adds to a hunk (at least 1)",
+        call(patch(append={"hunks.h1.lines": ["+x"]})),
+        call(patch(append={"hunks.h1.lines": []})),
+        'ops[0].append."hunks.h1.lines": at least 1 lines',
+    )
+    pair("numbers one append adds to a series (at least 1)", call(patch(append={"series": [0.5]})), call(patch(append={"series": []})), "ops[0].append.series: at least 1 numbers")
+
+    # A patch's set: each text at its bounds, at the path the kind takes. A status's and a note's `text` share a path: the parse
+    # refuses only what no kind takes (a note's 1500, and ""); a status's 80 is the fold's, which knows the kind.
+    for p, name, most, least in SET_TEXTS:
+        at = f'ops[0].set.{p if "." not in p else chr(34) + p + chr(34)}'
+        advice = "; split it over notes" if p == "text" else ""
+        pair(f"{name}, set by a patch ({most} characters)", call(patch(set={p: chars(most)})), call(patch(set={p: chars(most + 1)})), f"{at}: at most {most} characters (got {most + 1}){advice}")
+        if least:
+            pair(f"{name}, set by a patch (not empty)", call(patch(set={p: "x"})), call(patch(set={p: ""})), f"{at}: must not be empty")
     return cases
+
+
+# The texts a patch's `set` takes (block/patch.rs `set_spec`, the agent's): path, name, at most, at least.
+SET_TEXTS = [
+    ("title", "a title", 80, 0),
+    ("steps.a.label", "a step's label", 100, 1),
+    ("steps.a.note", "a step's note", 80, 0),
+    ("detail", "a status's detail", 120, 0),
+    ("file", "a diff's file", 200, 1),
+    ("hunks.h.at", "a hunk's at", 80, 0),
+    ("text", "a status's or a note's text", 1500, 1),
+    ("label", "a metric's label", 60, 1),
+    ("value", "a metric's value", 16, 1),
+    ("was", "a metric's was", 16, 0),
+    ("unit", "a metric's unit", 16, 0),
+    ("path", "a file's path", 200, 1),
+    ("note", "a file's note", 80, 0),
+]
 
 
 def write_limits():

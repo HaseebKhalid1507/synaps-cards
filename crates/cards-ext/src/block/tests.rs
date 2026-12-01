@@ -63,7 +63,7 @@ fn results_are_the_oracles() {
         assert_eq!(receipt.catalog, CATALOG);
         n += 1;
     }
-    assert_eq!(n, 29 + 43, "every valid case and every accepted bound");
+    assert_eq!(n, 29 + 87, "every valid case and every accepted bound");
     // The longest result: 16 ops, the most a call carries.
     let got = Blocks::default().call(&chat(&ops(OPS_MAX)), Instant::now()).unwrap();
     assert_eq!(got.len(), "ok 16 ops (blocks/1 #0123456789abcdef)".len());
@@ -89,7 +89,7 @@ fn the_invalid_corpus_is_refused_line_for_line() {
         assert!(Receipt::parse(&got.message).is_none(), "{what}");
         n += 1;
     }
-    assert_eq!(n, 78 + 45);
+    assert_eq!(n, 78 + 89);
     // §1.6's first refusal, as the design prints it.
     let first = cases("invalid").into_iter().find(|c| c["about"] == "§1.6's first refusal").unwrap();
     assert_eq!(
