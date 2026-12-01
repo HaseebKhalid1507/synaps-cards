@@ -42,11 +42,24 @@ size, and the ratio and intercept with each call left out in turn.
 **With an endpoint** (`endpoint`), no fit is needed. The arguments are
 counted by the endpoint, as text (`text_probe`), and the pair's
 allowance is calibrated once: the median over the calibration set of
-d(c) − text(compact(c)) − text(RECEIPT) (§2.8's `d − arguments −
+d(c) − text(history(c)) − text(RECEIPT) (§2.8's `d − arguments −
 receipt`: the receipt is the result input's, never the allowance's).
-Every call is then its arguments' count plus one framing, the
-same for every call (count.py), never its own pair's: the method's,
-frozen for the run, and the raw differences it came from are kept.
+**The arguments are counted as the endpoint renders them in history**
+(`history`: `json.dumps`, ", " and ": " between items and non-ASCII
+escaped), the form the pair's `d` holds, not as the model wrote them
+(`compact`). Counted compact, each call's framing kept the difference
+between the two forms, which grows with its separators and its non-ASCII
+characters: on Claude Sonnet 5.5 the calls' framings spanned an
+interquartile of 559 tokens against 4, and no model the round 12 sweep
+could count with qualified; counted as rendered, every call's framing
+is one constant (46 on Sonnet 5.5). That is round 13's disclosed
+amendment to §2.8, made before any comparison data. Every call is then
+its arguments' count plus one framing, the same for every call
+(count.py), never its own pair's: the method's, frozen for the run, and
+the raw differences it came from are kept. **What a call costs on output
+stays compact**: the model writes compact JSON, so the output control
+and the run count a call's arguments as `compact` (the round 12 probe's
+15 samples were each exactly that plus 39 tokens).
 
 **The pair's allowance holds two wrappers**, the call's and its result's:
 a call can't be sent without its result (the pair must be a valid
@@ -137,6 +150,15 @@ def compact(v):
     """The compact JSON of a call's input, as the model sent it (its keys in
     its order)."""
     return json.dumps(v, separators=(",", ":"), ensure_ascii=False)
+
+
+def history(v):
+    """A call's input as the token-count endpoint renders it in history
+    (module docs, "With an endpoint"; round 13): `json.dumps` with its
+    defaults, ", " and ": " between items and non-ASCII escaped, its keys
+    in their order. Only the endpoint calibration's pairs count it; what a
+    model writes, and the run counts as a call's output, is `compact`."""
+    return json.dumps(v)
 
 
 def pair(call_input, tools, system=SYSTEM):
@@ -267,7 +289,8 @@ def calibrate(calls, tools, count, proxy, proxy_name):
 def endpoint(calls, tools, count):
     """The endpoint's framing allowance, calibrated once (module docs):
     `(allowance, raw)`, `raw` holding every call's difference, its
-    arguments' count and its own framing."""
+    arguments' count (as the endpoint renders them in history: `history`)
+    and its own framing."""
     _, without = pair({"ops": []}, tools)
     bases = [count(without)]
     text_base = count(text_probe("", tools)[1])
@@ -281,7 +304,7 @@ def endpoint(calls, tools, count):
         if i == len(calls) // 2:
             bases.append(count(without))
         d = count(pair(c, tools)[0]) - bases[0]
-        args = text(compact(c))
+        args = text(history(c))
         rows.append({"bytes": len(compact(c).encode()), "diff": d, "args": args, "framing": d - args - receipt})
     bases.append(count(without))
     fr = sorted(r["framing"] for r in rows)

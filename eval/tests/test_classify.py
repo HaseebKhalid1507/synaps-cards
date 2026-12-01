@@ -304,6 +304,15 @@ class Authority(unittest.TestCase):
         self.assertNotIn("minus the same message without it, minus the arguments' own count", self.DOC)
         self.assertNotIn("and the pair's allowance below as the intercept", self.DOC)
 
+    def test_2_8_discloses_that_an_endpoints_arguments_are_counted_as_it_renders_them(self):
+        # Round 13, a disclosed amendment: the endpoint renders a call's
+        # input in history as `json.dumps`, and counted compact no model's
+        # calibration could qualify. Block-call output stays compact.
+        self.assertIn("`arguments` the call's arguments as the endpoint renders them in history", self.DOC)
+        self.assertNotIn("`arguments` the call's compact arguments", self.DOC)
+        self.assertIn("**A disclosed amendment (B5a round 13, before any comparison data).**", self.DOC)
+        self.assertIn("- **Block-call output:** the compact JSON of each `cards_block` call's input, as sent.", self.DOC)
+
     def test_2_8_ratifies_the_depth_pilot_and_claims_no_more_for_it(self):
         # Review #14 round 3, R3-3: the pre-freeze, off-only pilot is
         # observations, disclosed and never reused; it doesn't select on an

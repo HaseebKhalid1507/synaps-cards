@@ -1,8 +1,12 @@
+import hashlib
 import json
 import random
+import statistics
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
 
 from b5 import calibrate, providers
 from b5.calibrate import RECEIPT, compact, fit, pair
@@ -151,9 +155,12 @@ class Counting(unittest.TestCase):
 
 def endpoint_count(wobble=lambda args: 0, drift=None, result=4):
     """A token-count endpoint: a token a character of text and of a call's
-    compact arguments, 7 for a call's wrapper (plus `wobble(args)`: the
-    framing a serialization adds) and `result` for a result's. `drift`, a
-    list, makes each count of the bare probe one more than the last."""
+    arguments as it renders them in history, 7 for a call's wrapper (plus
+    `wobble(args)`: the framing a serialization adds) and `result` for a
+    result's. Anthropic's renders a call's input in history as
+    `json.dumps(input)` (", " and ": ", non-ASCII escaped), not as the
+    model wrote it (round 13: `Recorded`). `drift`, a list, makes each
+    count of the bare probe one more than the last."""
     def count(body):
         n = len(body.get("system") or "")
         for m in body["messages"]:
@@ -161,7 +168,7 @@ def endpoint_count(wobble=lambda args: 0, drift=None, result=4):
                 if part["type"] == "text":
                     n += len(part["text"])
                 elif part["type"] == "tool_use":
-                    a = compact(part["input"])
+                    a = json.dumps(part["input"])
                     n += len(a) + 7 + wobble(a)
                 elif part["type"] == "tool_result":
                     n += len(part["content"]) + result
@@ -212,14 +219,15 @@ class EndpointCounting(unittest.TestCase):
     call (calibrate.py's `endpoint`)."""
 
     def test_a_call_is_its_arguments_count_plus_the_one_allowance(self):
-        # A call's own framing is 9, or 10 when its arguments' length is a
-        # multiple of 5 (the wobble): the allowance is the median, 9, and
-        # every call gets it, not its own.
+        # A call's own framing is 9, or 10 when its arguments' length in
+        # history is a multiple of 5 (the wobble): the allowance is the
+        # median, 9, and every call gets it, not its own. A call is counted
+        # as the model wrote it (compact), its pair as the endpoint renders it.
         count = endpoint_count(wobble=lambda a: int(len(a) % 5 == 0))
         framing, raw = calibrate.endpoint(CALLS, TOOLS, count)
         self.assertEqual(framing, 9)
         e = Endpoint(count, TOOLS, framing, raw)
-        odd = next(c for c in CALLS if len(compact(c)) % 5 == 0)  # its own framing is 10
+        odd = next(c for c in CALLS if len(json.dumps(c)) % 5 == 0)  # its own framing is 10
         self.assertEqual(e.call(odd), (len(compact(odd)) + 1) + 9)
         w, wo = pair(odd, TOOLS)
         self.assertNotEqual(e.call(odd), count(w) - count(wo) - (len(RECEIPT) + 1), "not its own pair")
@@ -243,6 +251,109 @@ class EndpointCounting(unittest.TestCase):
         framing, raw = calibrate.endpoint(CALLS, TOOLS, endpoint_count(drift=[]))
         self.assertIn("the baseline moved", Endpoint(None, TOOLS, framing, raw).describe()["why_not"])
         self.assertFalse(Endpoint(None, TOOLS, 9).can_flip_default, "an allowance with no calibration behind it")
+
+    def test_a_calls_framing_doesnt_grow_with_its_items_or_its_non_ascii(self):
+        # Round 13: the endpoint renders a call's input in history as
+        # `json.dumps` does (", " and ": ", é and emoji escaped), and its
+        # arguments are counted in that form, so a call of many items or of
+        # non-ASCII text has the framing any call has.
+        calls = [{"ops": [{"op": "put", "id": f"b{k}", "title": "é" * (k % 7) + "😀" * (k % 3)}] * (1 + k % 9)} for k in range(210)]
+        framing, raw = calibrate.endpoint(calls, TOOLS, endpoint_count())
+        self.assertEqual((framing, raw["framing_range"]), (9, [9, 9]))
+        self.assertEqual(calibrate.endpoint_problems(framing, raw), [])
+
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+SONNET_5_5 = "claude-sonnet-5-5"
+
+
+class Recorded:
+    """Claude Sonnet 5.5 on Anthropic's token-count endpoint, replayed from
+    what it answered in round 12 (fixtures/endpoint_sonnet_5_5.json): the
+    sweep's endpoint calibration at 4d5c4cd, each call's pair (`diff`) and
+    its arguments counted as text twice, compact (`calibrate.compact`, the
+    model's) and as `json.dumps` (the endpoint's rendering in history), and
+    the round 12 probe's output control, each of its 16 paid replies as the
+    model gave it. A count it never made is a KeyError, never a number."""
+
+    def __init__(self):
+        fx = json.loads((FIXTURES / "endpoint_sonnet_5_5.json").read_text())
+        self.calls, _ = calibrate.load()
+        assert fx["calibration_set_sha256"] == hashlib.sha256(calibrate.CALIBRATION.read_bytes()).hexdigest()
+        assert fx["pairs_are"] == ["diff", "compact", "json.dumps"] and len(fx["pairs"]) == len(self.calls)
+        self.fx, self.pair, self.texts = fx, {}, {RECEIPT: fx["receipt"]}
+        for c, (d, as_compact, as_dumps) in zip(self.calls, fx["pairs"]):
+            self.pair[json.dumps(c, sort_keys=True)] = d
+            for s, n in ((compact(c), as_compact), (json.dumps(c), as_dumps)):
+                assert self.texts.setdefault(s, n) == n
+        self.replies = {json.dumps(self.calls[i], sort_keys=True): (output, text) for i, output, text in fx["control"]}
+
+    def count(self, body):
+        m = body["messages"]
+        if len(m) == 1:  # a text probe: the user's "Probe.", with the text on a new line or without
+            t = m[0]["content"][0]["text"]
+            return self.fx["text_base"] + (0 if t == calibrate.USER else self.texts[t[len(calibrate.USER) + 1:]])
+        use = [p["input"] for p in m[1]["content"] if p["type"] == "tool_use"]
+        return self.fx["baseline"] + (self.pair[json.dumps(use[0], sort_keys=True)] if use else 0)
+
+    def force(self, body):
+        """The probe's reply to the output control's request: each called
+        with the input asked, one wrote first (its `text`)."""
+        asked = json.loads(body["messages"][0]["content"][0]["text"][len(calibrate.FORCE):])
+        output, text = self.replies[json.dumps(asked, sort_keys=True)]
+        return {"output": output, "calls": [{"name": "cards_block", "input": asked}], "text": text, "other": [],
+                "stop": "tool_use", "by_call": True}
+
+
+class EndpointRendering(unittest.TestCase):
+    """Round 13, a disclosed amendment to §2.8: the endpoint calibration
+    counts a call's arguments as the endpoint renders them in history, as
+    `json.dumps` (calibrate.py's `history`), not compact. Counted compact,
+    the round 12 sweep's calibration failed on all 12 Anthropic models it
+    could count with, Sonnet 5.5 the run's: its calls' framings spanned an
+    interquartile of 559 tokens against 4, growing with a call's non-ASCII
+    characters and separators. Counted as rendered, every call's framing
+    is one constant on every model. The output side stays compact: the
+    probe's 15 samples are each their compact arguments plus 39, exactly."""
+
+    def setUp(self):
+        self.rec = Recorded()
+
+    def test_counted_as_the_endpoint_renders_them_every_call_has_one_framing_and_it_qualifies(self):
+        framing, raw = calibrate.endpoint(self.rec.calls, TOOLS, self.rec.count)
+        self.assertEqual((framing, raw["framing_quartiles"], raw["framing_range"]), (46, [46.0, 46.0, 46.0], [46, 46]))
+        self.assertEqual((raw["baselines"], raw["receipt"], raw["text_base"], raw["requests"]), ([1868] * 3, 23, 1857, 2 * 288 + 3 + 2))
+        self.assertEqual(calibrate.endpoint_problems(framing, raw, (SONNET_5_5,)), [])
+        self.assertTrue(all(p["framing"] == 46 for p in raw["pairs"]), "not the median of a spread: every call's own")
+
+    def test_counted_compact_the_same_pairs_cant_qualify(self):
+        # 4d5c4cd's form: what the sweep and the round 12 probe recorded.
+        with mock.patch.object(calibrate, "history", calibrate.compact, create=True):
+            framing, raw = calibrate.endpoint(self.rec.calls, TOOLS, self.rec.count)
+        self.assertEqual((framing, raw["framing_quartiles"], raw["framing_range"]), (62, [51.0, 62.0, 610.0], [47, 11637]))
+        self.assertEqual(calibrate.endpoint_problems(framing, raw, (SONNET_5_5,)),
+                         ["the calls' framings span an interquartile 51–610, over 4 tokens"])
+
+    def test_the_output_side_stays_compact_and_the_probes_one_exclusion_is_all_that_remains(self):
+        framing, raw = calibrate.endpoint(self.rec.calls, TOOLS, self.rec.count)
+        e = Endpoint(self.rec.count, TOOLS, framing, raw, models=(SONNET_5_5,))
+        e.output = calibrate.output_control(self.rec.calls, TOOLS, self.rec.force, e.text)
+        out = e.output
+        self.assertEqual((out["requests"], out["samples"], out["excluded"], out["excluded_by"], out["exact"]), (16, 15, 1, {"text": 1}, 15))
+        self.assertEqual((out["framing"], out["framing_range"]), (39, [39, 39]), "each sample its compact arguments plus 39")
+        self.assertEqual((e.call_framing, e.result_framing), (39, 7))
+        self.assertEqual(e.why_not(), ["1 of the output control's 16 requests: not one call and nothing else (text: 1), excluded, never framing"])
+        c = self.rec.calls[0]
+        self.assertEqual(e.call(c), self.rec.texts[compact(c)] + 39, "block-call output: the compact arguments the model writes")
+
+    def test_counted_as_history_the_probes_samples_would_spread(self):
+        # Why only the input side changes: the model writes compact JSON.
+        samples = [(i, output) for i, output, text in self.rec.fx["control"] if not text]
+        as_compact = [output - self.rec.texts[compact(self.rec.calls[i])] for i, output in samples]
+        as_dumps = [output - self.rec.texts[json.dumps(self.rec.calls[i])] for i, output in samples]
+        self.assertEqual(set(as_compact), {39})
+        q = statistics.quantiles(as_dumps, n=4)
+        self.assertGreater(q[2] - q[0], calibrate.QUALIFY["endpoint_framing_iqr"])
 
 
 class OutputControl(unittest.TestCase):
