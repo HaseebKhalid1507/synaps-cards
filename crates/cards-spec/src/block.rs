@@ -540,11 +540,14 @@ pub(crate) fn reference(v: Option<&Value>, path: &str) -> Result<Ref, Error> {
     })
 }
 
-/// `ids`: 1 to [`IDS_MAX`] refs, none twice, each read by `one`.
+/// `ids`: 1 to [`IDS_MAX`] refs, none twice, each read by `one`. `advice`
+/// follows the refusal of too many: it never sends the rest into a limit it
+/// doesn't name (a merge's rest would find its group full).
 pub(crate) fn id_list<T: PartialEq>(
     v: &Value,
     path: &str,
     one: impl Fn(Option<&Value>, &str) -> Result<T, Error>,
+    advice: &str,
 ) -> Result<Vec<T>, Error> {
     let Some(items) = v.as_array() else {
         return Err(Error::new(path, format!("must be a list of 1 to {IDS_MAX} ids")));
@@ -553,7 +556,7 @@ pub(crate) fn id_list<T: PartialEq>(
         return Err(Error::new(path, "at least 1 id"));
     }
     if items.len() > IDS_MAX {
-        return Err(Error::new(path, format!("at most {IDS_MAX} (got {}); use another op for the rest", items.len())));
+        return Err(Error::new(path, format!("at most {IDS_MAX} (got {}){advice}", items.len())));
     }
     let mut out: Vec<T> = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {

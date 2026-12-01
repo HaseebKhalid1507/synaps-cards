@@ -280,7 +280,7 @@ fn one_or_many(o: &Map<String, Value>, path: &str, what: &str) -> Result<(Option
     match (o.get("id"), o.get("ids")) {
         (Some(_), Some(_)) => Err(Error::new(join(path, "ids"), "give id or ids, not both")),
         (Some(id), None) => Ok((Some(reference(Some(id), &join(path, "id"))?), Vec::new())),
-        (None, Some(ids)) => Ok((None, id_list(ids, &join(path, "ids"), reference)?)),
+        (None, Some(ids)) => Ok((None, id_list(ids, &join(path, "ids"), reference, "; use another op for the rest")?)),
         (None, None) => Err(Error::new(join(path, "id"), format!("required: id, or ids{what}"))),
     }
 }
@@ -318,7 +318,7 @@ fn merge(o: &Map<String, Value>, path: &str) -> Result<Merge, Error> {
     let Some(v) = o.get("ids") else {
         return Err(Error::new(p, format!("required: the 1 to {IDS_MAX} blocks to group")));
     };
-    let ids = id_list(v, &p, reference)?;
+    let ids = id_list(v, &p, reference, &format!("; a group holds at most {GROUP_MAX}"))?;
     if let Some(i) = ids.iter().position(|id| id.block() == Some(&into)) {
         return Err(Error::new(format!("{p}[{i}]"), "is into; a group can't be its own member"));
     }

@@ -834,7 +834,7 @@
           }
         ]
       },
-      "error": "ops[0].ids: at most 8 (got 9); use another op for the rest"
+      "error": "ops[0].ids: at most 8 (got 9); a group holds at most 8"
     },
     {
       "about": "a plan's steps (20): at the bound",
@@ -1147,7 +1147,7 @@
           }
         ]
       },
-      "error": "ops[0].body.steps: at most 20 steps (got 21); split the plan or fold done steps into a note"
+      "error": "ops[0].body.steps: at most 20 steps (got 21); split the plan or remove done steps"
     },
     {
       "about": "a step's label (100 characters): at the bound",
@@ -1209,7 +1209,7 @@
           }
         ]
       },
-      "error": "ops[0].body.steps[0].label: at most 100 characters (got 101); put the rest in its note"
+      "error": "ops[0].body.steps[0].label: at most 100 characters (got 101); shorten it (its note holds up to 80)"
     },
     {
       "about": "a step's note (80 characters): at the bound",
@@ -1825,7 +1825,7 @@
           }
         ]
       },
-      "error": "ops[0].body.text: at most 80 characters (got 81); put the rest in detail"
+      "error": "ops[0].body.text: at most 80 characters (got 81); shorten it (detail holds up to 120)"
     },
     {
       "about": "a status's detail (120 characters): at the bound",

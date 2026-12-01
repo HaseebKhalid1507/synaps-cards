@@ -483,16 +483,16 @@ def limits():
     ids = lambda n: [f"b{i}" for i in range(n)]  # noqa: E731
     pair("ids a collapse names (8)", call({"op": "collapse", "ids": ids(8)}), call({"op": "collapse", "ids": ids(9)}), "ops[0].ids: at most 8 (got 9); use another op for the rest")
     pair("ids a remove names (8)", call({"op": "remove", "ids": ids(8)}), call({"op": "remove", "ids": ids(9)}), "ops[0].ids: at most 8 (got 9); use another op for the rest")
-    pair("ids a merge names (8)", call({"op": "merge", "into": "g", "ids": ids(8)}), call({"op": "merge", "into": "g", "ids": ids(9)}), "ops[0].ids: at most 8 (got 9); use another op for the rest")
+    pair("ids a merge names (8)", call({"op": "merge", "into": "g", "ids": ids(8)}), call({"op": "merge", "into": "g", "ids": ids(9)}), "ops[0].ids: at most 8 (got 9); a group holds at most 8")
 
     # plan
     steps = lambda n: [{"id": f"s{i}", "label": "L"} for i in range(n)]  # noqa: E731
-    pair("a plan's steps (20)", call(plan(*steps(20))), call(plan(*steps(21))), "ops[0].body.steps: at most 20 steps (got 21); split the plan or fold done steps into a note")
+    pair("a plan's steps (20)", call(plan(*steps(20))), call(plan(*steps(21))), "ops[0].body.steps: at most 20 steps (got 21); split the plan or remove done steps")
     pair(
         "a step's label (100 characters)",
         call(plan({"id": "a", "label": chars(100, "€")})),
         call(plan({"id": "a", "label": chars(101, "€")})),
-        "ops[0].body.steps[0].label: at most 100 characters (got 101); put the rest in its note",
+        "ops[0].body.steps[0].label: at most 100 characters (got 101); shorten it (its note holds up to 80)",
     )
     pair(
         "a step's note (80 characters)",
@@ -516,7 +516,7 @@ def limits():
 
     # status
     status = lambda **b: put("status", {"text": "T", **b})  # noqa: E731
-    pair("a status's text (80 characters)", call(status(text=chars(80))), call(status(text=chars(81))), "ops[0].body.text: at most 80 characters (got 81); put the rest in detail")
+    pair("a status's text (80 characters)", call(status(text=chars(80))), call(status(text=chars(81))), "ops[0].body.text: at most 80 characters (got 81); shorten it (detail holds up to 120)")
     pair("a status's detail (120 characters)", call(status(detail=chars(120))), call(status(detail=chars(121))), "ops[0].body.detail: at most 120 characters (got 121)")
     pair(
         "a status's progress (of 10^6)",
