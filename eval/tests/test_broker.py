@@ -498,6 +498,9 @@ class Headroom(unittest.TestCase):
             self.assertEqual(why, [f"no usable usage snapshot (HTTP {status})"], (status, body))
 
     def test_the_guard_records_each_reading_nonsecret_and_refuses(self):
+        reuse = unittest.mock.patch.object(broker, "REUSE_MS", 0)  # every check reads (round 14's reuse off: Pacing tests it)
+        reuse.start()
+        self.addCleanup(reuse.stop)
         state = {"pct": 14.0}
         fb = FakeBroker(usage=lambda: (200, snapshot(windows=[window(percent=state["pct"])])))
         self.addCleanup(fb.close)
@@ -605,6 +608,189 @@ class Headroom(unittest.TestCase):
         self.addCleanup(g.close)
         with self.assertRaisesRegex(broker.NoHeadroom, r"no usable usage snapshot \(HTTP 200\)"):
             g.check("before the run")
+
+
+class Pacing(unittest.TestCase):
+    """Round 14 (infrastructure, disclosed; eval/evidence/headroom-pacing.md):
+    the guard reads the usage endpoint well under its rate limit. The full
+    run at dc3154a read it before every run, 21 times in 11 minutes, and
+    stopped on the 21st: the endpoint's 429, which the broker answers with
+    a 502. A reading with headroom is re-used while its `observed_at` is
+    under `REUSE_MS` old (inside `MAX_AGE_MS`, the freshness every reading
+    still meets); the preflight and the calibration read afresh. A reading
+    the endpoint or the broker may lift (`WAITED_ON`) is read again after
+    each of `BACKOFF_S`, for at most `WAIT_S` in all. Nothing else changes:
+    a usable reading with no headroom, any other unusable one, or one still
+    unusable at the bound refuses, recorded. On a fake broker, a fake clock
+    and waits that only move it."""
+
+    T0 = 1_800_000_000.0
+
+    def setUp(self):
+        self.now, self.slept, self.script = self.T0, [], []
+        self.fb = FakeBroker(usage=self.answer)
+        self.addCleanup(self.fb.close)
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, s):
+        self.slept.append(s)
+        self.assertLess(len(self.slept), 40, "the wait never ends")
+        self.now += s
+
+    def answer(self):
+        """The script's next answer: a status alone, or (200, percent, the reading's age in seconds); a healthy fresh
+        reading once it runs out."""
+        said = self.script.pop(0) if self.script else (200,)
+        status, pct, age = said + (14.0, 0)[len(said) - 1:]
+        if status != 200:
+            return status, {"error": "broker transport error: usage: usage endpoint rate limited (HTTP 429, retry after 300s)"}
+        if pct != pct:  # NaN: a 200 the guard can't read
+            return 200, json.dumps(snapshot(windows=[window(percent=pct)], observed_at=int(self.now * 1000))).encode()
+        return 200, snapshot(windows=[window(percent=pct)], observed_at=int((self.now - age) * 1000))
+
+    def guard(self, work=None):
+        g = broker.Guard(broker.Relay(self.fb.url, MACHINE, ACCOUNT), MODEL, work, clock=self.clock, sleep=self.sleep)
+        self.addCleanup(g.close)
+        return g
+
+    def reads(self):
+        return self.fb.routes().count("/usage/snapshot")
+
+    def test_the_reuse_window_is_inside_the_freshness_rule(self):
+        self.assertEqual((broker.REUSE_MS, broker.MAX_AGE_MS), (240_000, 300_000))
+        self.assertEqual((broker.WAIT_S, broker.BACKOFF_S, broker.WAITED_ON), (1800, (60, 120, 240, 300), (429, 502, 503, 504)))
+        self.assertIs(fakes.REAL_SLEEP, time.sleep, "a run's guard waits for real")  # the suite's never does (fakes.py)
+
+    def test_a_reading_with_headroom_is_reused_while_it_is_young(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            g = self.guard(Path(tmp))
+            first = g.check("before the run")
+            self.now += broker.REUSE_MS / 1000 - 1
+            again = g.check("before run 0 of 9")
+            self.assertEqual(self.reads(), 1, "a young reading is re-used, not read again")
+            self.now += 2  # past the window: read again
+            third = g.check("before run 1 of 9")
+            self.assertEqual(self.reads(), 2)
+            fourth = g.check("before run 2 of 9")
+            lines = [json.loads(x) for x in Path(tmp, "headroom.jsonl").read_text().splitlines()]
+        self.assertEqual(again["reused"], "before the run")
+        self.assertEqual({k: v for k, v in again.items() if k not in ("when", "reused")}, {k: v for k, v in first.items() if k != "when"})
+        self.assertNotIn("reused", first)
+        self.assertNotIn("reused", third)
+        self.assertEqual((fourth["reused"], fourth["observed_at"]), ("before run 1 of 9", third["observed_at"]))
+        self.assertEqual([(x["when"], x["headroom"], x.get("reused")) for x in lines],
+                         [("before the run", True, None), ("before run 0 of 9", True, "before the run"),
+                          ("before run 1 of 9", True, None), ("before run 2 of 9", True, "before run 1 of 9")])
+        self.assertEqual(lines, g.reads)
+        self.assertEqual(self.slept, [])
+        for secret in (MACHINE, ACCESS, g.relay.token):
+            self.assertNotIn(secret, json.dumps(lines))
+
+    def test_the_window_runs_from_the_readings_observation(self):
+        self.script = [(200, 14.0, 200)]  # the broker's reading was observed 200 s before it was read
+        g = self.guard()
+        g.check("before the run")
+        self.now += broker.REUSE_MS / 1000 - 200 - 1
+        self.assertEqual(g.check("before run 0 of 9")["reused"], "before the run")
+        self.now += 2
+        self.assertNotIn("reused", g.check("before run 1 of 9"))
+        self.assertEqual(self.reads(), 2)
+
+    def test_the_calibration_reads_afresh(self):
+        g = self.guard()
+        g.check("before the run")
+        self.now += 7
+        self.assertNotIn("reused", g.check("before the calibration", fresh=True))
+        self.assertEqual(self.reads(), 2)
+
+    def test_a_refusal_is_never_reused_nor_what_it_replaced(self):
+        self.script = [(200, 14.0), (200, 95.0)]
+        g = self.guard()
+        g.check("before the run")
+        self.now += 7
+        with self.assertRaisesRegex(broker.NoHeadroom, r"before the calibration: window seven_day: 95% used"):
+            g.check("before the calibration", fresh=True)
+        self.now += 1
+        rec = g.check("before run 0 of 9")  # neither the refusal nor the reading before it: read again
+        self.assertEqual((self.reads(), rec.get("reused"), rec["windows"]), (3, None, [["seven_day", 14.0, "normal"]]))
+        self.script = [(200, 95.0)]
+        g = self.guard()
+        with self.assertRaises(broker.NoHeadroom):
+            g.check("before the run")
+        g.check("before run 0 of 9")
+        self.assertEqual(self.reads(), 5)
+
+    def test_a_transient_failure_is_waited_out_and_the_run_goes_on(self):
+        self.script = [(502,), (429,)]
+        with tempfile.TemporaryDirectory() as tmp:
+            g = self.guard(Path(tmp))
+            rec = g.check("before run 18 of 270")
+            lines = [json.loads(x) for x in Path(tmp, "headroom.jsonl").read_text().splitlines()]
+        self.assertEqual((rec["headroom"], rec["when"], rec["windows"]), (True, "before run 18 of 270", [["seven_day", 14.0, "normal"]]))
+        self.assertEqual(self.slept, [60, 120])
+        self.assertEqual(self.reads(), 3)
+        self.assertEqual([(x["when"], x["status"], x["headroom"], x.get("wait_s")) for x in lines],
+                         [("before run 18 of 270", 502, False, 60), ("before run 18 of 270", 429, False, 120),
+                          ("before run 18 of 270", 200, True, None)])
+        self.assertEqual(lines[0]["why"], ["no usable usage snapshot (HTTP 502)"])
+        self.assertEqual(lines, g.reads)
+
+    def test_only_what_the_endpoint_or_the_broker_may_lift_is_waited(self):
+        for status in (429, 502, 503, 504):
+            self.slept, self.script = [], [(status,)]
+            self.assertTrue(self.guard().check("before run 3 of 9")["headroom"], status)
+            self.assertEqual(self.slept, [60], status)
+        for status in (500, 400, 401, 403, 404):
+            self.slept, self.script, before = [], [(status,)], self.reads()
+            g = self.guard()
+            with self.assertRaisesRegex(broker.NoHeadroom, rf"before run 3 of 9: no usable usage snapshot \(HTTP {status}\)$"):
+                g.check("before run 3 of 9")
+            self.assertEqual((self.slept, self.reads() - before, [x.get("wait_s") for x in g.reads]), ([], 1, [None]), status)
+
+    def test_a_reading_still_unusable_at_the_bound_refuses(self):
+        self.script = [(502,)] * 39
+        with tempfile.TemporaryDirectory() as tmp:
+            g = self.guard(Path(tmp))
+            with self.assertRaisesRegex(broker.NoHeadroom, r"^account inference2 before run 18 of 270: no usable usage snapshot "
+                                                           r"\(HTTP 502\), after 1800 s of waiting \(9 reads\)$"):
+                g.check("before run 18 of 270")
+            lines = [json.loads(x) for x in Path(tmp, "headroom.jsonl").read_text().splitlines()]
+        self.assertEqual(self.slept, [60, 120, 240, 300, 300, 300, 300, 180])
+        self.assertEqual((sum(self.slept), self.reads()), (broker.WAIT_S, 9))
+        self.assertEqual([(x["status"], x["headroom"], x.get("wait_s")) for x in lines],
+                         [(502, False, w) for w in (60, 120, 240, 300, 300, 300, 300, 180, None)])
+        self.assertEqual(lines, g.reads)
+
+    def test_a_usable_or_unreadable_answer_during_the_wait_decides_at_once(self):
+        after = r", after 60 s of waiting \(2 reads\)$"
+        for second, want in (((200, 95.0), r"window seven_day: 95% used, the refusal is at 90%" + after),
+                             ((200, float("nan")), r"no usable usage snapshot \(HTTP 200\)" + after),
+                             ((200, 14.0, broker.MAX_AGE_MS / 1000 + 1), r"the snapshot is stale \(observed 301 s ago\)" + after),
+                             ((500,), r"no usable usage snapshot \(HTTP 500\)" + after)):
+            self.slept, self.script, before = [], [(502,), second], self.reads()
+            g = self.guard()
+            with self.assertRaisesRegex(broker.NoHeadroom, want):
+                g.check("before run 3 of 9")
+            self.assertEqual((self.slept, self.reads() - before), ([60], 2), second)
+            self.assertEqual([x.get("wait_s") for x in g.reads], [60, None], second)
+
+    def test_the_full_runs_schedule_reads_four_times_not_twenty_one(self):
+        # The dc3154a run's checks, in seconds from its preflight (its headroom.jsonl's observed_at): the preflight, the
+        # calibration, then before runs 0 to 18 (the 21st, at run 17's end, met the 502). Each reading observed as it is read.
+        at = [0.0, 7.8, 198.8, 219.9, 241.0, 270.2, 300.2, 327.0, 355.5, 369.5, 389.5, 408.6, 429.4, 463.5, 498.0, 535.4,
+              574.6, 595.3, 618.2, 636.0, 654.2]
+        g = self.guard()
+        read_at = []
+        for i, t in enumerate(at):
+            self.now = self.T0 + t
+            before = self.reads()
+            g.check("before the run" if i == 0 else "before the calibration" if i == 1 else f"before run {i - 2} of 270", fresh=i == 1)
+            if self.reads() > before:
+                read_at.append(t)
+        self.assertEqual(read_at, [0.0, 7.8, 270.2, 535.4])
+        self.assertLessEqual(max(sum(1 for u in read_at if t <= u < t + 300) for t in read_at), 3)
 
 
 def real_argv(tmp):
@@ -1170,7 +1356,10 @@ class FinalCounts(unittest.TestCase):
                 unittest.mock.patch.object(run, "_block_tools", lambda iso: self.TOOLS), \
                 unittest.mock.patch.object(run.calibrate, "endpoint", lambda calls, tools, count: (7.0, {})), \
                 unittest.mock.patch.object(run.calibrate, "output_control", lambda *a: None), \
-                unittest.mock.patch.object(run.count.Endpoint, "why_not", lambda self: ["a test's calibration"]):
+                unittest.mock.patch.object(run.count.Endpoint, "why_not", lambda self: ["a test's calibration"]), \
+                unittest.mock.patch.object(run.broker, "REUSE_MS", 0), unittest.mock.patch.object(run.broker, "WAIT_S", 0):
+            # Every check reads and nothing is waited (round 14's pacing off: Pacing tests it), so the reading a
+            # test scripts for a check is the one that decides it.
             raised = None
             try:
                 run.main(real_argv(tmp))

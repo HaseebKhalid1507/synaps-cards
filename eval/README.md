@@ -46,7 +46,7 @@ ANTHROPIC_API_KEY=… python3 eval/run.py --pilot --provider anthropic --model c
     --budget-usd 8 --approved pilot:claude-…@8 --synaps PATH --work DIR
 # Or on a Synaps auth broker's OAuth (a disclosed deviation, run.py's docs): the
 # machine token is read from its file (0600, yours; never the environment) and
-# stays in the harness's relay, and the account's headroom is read before
+# stays in the harness's relay, and the account's headroom is checked before
 # anything starts and before every run (b5/broker.py).
 SYNAPS_AUTH_ENDPOINT=… python3 eval/run.py --pilot --provider anthropic --auth broker --machine-token-file FILE \
     --broker-account LABEL --model claude-… --budget-usd 8 --approved pilot:claude-…@8 --synaps PATH --work DIR

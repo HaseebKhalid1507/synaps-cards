@@ -11,6 +11,19 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from b5 import broker
+
+# The suite never waits for real (round 14, b5/broker.py's "How often"): a guard not given a `sleep` of the
+# test's fails at its first wait, at once, so a mutation that waits where it shouldn't is caught, never slept.
+REAL_SLEEP = broker.SLEEP
+
+
+def _no_real_wait(s):
+    raise AssertionError(f"the guard would wait {s} s for real: a test gives it a sleep of its own")
+
+
+broker.SLEEP = _no_real_wait
+
 # Sentinels: each names what it stands for, so a leak says what leaked.
 MACHINE = "sentinel-machine-token-0f3c9a"
 ACCESS = "sentinel-access-token-7d21b4"
@@ -33,6 +46,19 @@ def snapshot(account=ACCOUNT, windows=None, observed_at=None, **over):
             "observed_at": int(time.time() * 1000) if observed_at is None else observed_at, "plan": "max", "limit_reached": None,
             "windows": [window()] if windows is None else windows, "model_availability": [], "credits": None, "banked_resets": None,
             "identity_prefix": None, "notes": [], **over}
+
+
+def waits(limit=40):
+    """A guard's `sleep` for a test: each wait recorded (`.slept`), none
+    slept, and a wait that never ends failed."""
+    slept = []
+
+    def sleep(s):
+        slept.append(s)
+        if len(slept) > limit:
+            raise AssertionError("the wait never ends")
+    sleep.slept = slept
+    return sleep
 
 
 def token_file(where, machine=MACHINE):

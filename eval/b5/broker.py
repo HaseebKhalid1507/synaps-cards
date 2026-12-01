@@ -114,6 +114,41 @@ didn't foresee) is a refusal too, recorded with its error's type
 is recorded, nonsecret (`headroom.jsonl`: when, the account,
 `observed_at`, each applying window's id, percent and severity, and the
 verdict). A snapshot holds no credential (`usage.rs` 493: "secret-free").
+
+**How often** (round 14: infrastructure, a disclosed change; nothing of
+the method, and no reading's verdict above). The usage endpoint is rate
+limited, and the broker answers its 429 with a 502 (SynapsCLI
+`0a71ea0d`: `core/auth/usage.rs` 228 makes it a `BrokerError::Transport`,
+which `src/cmd/auth_broker.rs` 1173-1187 answers with a 502, its body
+"broker transport error: usage: usage endpoint rate limited (HTTP 429,
+…)"). Read before every run, about every 25 s, the full run at `dc3154a`
+met it on its 21st read in 11 minutes and stopped; the endpoint still
+refused the account six minutes later, and not 13 minutes later
+(eval/evidence/headroom-pacing.md). So:
+- a reading with headroom is re-used, recorded with `reused` (the check it
+  was read for), by every check until its `observed_at` is `REUSE_MS` (4
+  minutes) old, inside `MAX_AGE_MS`: every run still starts on a reading
+  the rules above call fresh, and the endpoint is read about once in 4
+  minutes. The preflight reads (there is nothing to re-use), and so does
+  the check before a real run's calibration, its first paid step (`fresh`).
+  A refusal is never re-used, nor the reading before it: the next check
+  reads;
+- an unusable reading whose status the endpoint or the broker may lift
+  (`WAITED_ON`: 429, and the broker's 502, 503 or 504) is waited out: read
+  again after 60, 120, 240, then every 300 s (`BACKOFF_S`), for at most
+  `WAIT_S` (30 minutes) in all, the last wait cut to the bound. Each such
+  reading is recorded with its `wait_s`, and nothing runs while it waits.
+  The broker holds a failed read too (`usage_reads.rs` 9-13 and 221-247: a
+  read inside its hold is answered with the same failure and asks the
+  endpoint nothing; the holds back off 2, 4, 8, then 10 minutes, or a
+  longer `retry-after`), so most of these reads cost the endpoint nothing,
+  and the bound leaves it about five;
+- everything else decides as before, at once: a usable reading with no
+  headroom, any other unusable one (an unreadable 200, a 500, a 4xx, no
+  answer from the relay) refuses, and so does a reading still unusable at
+  the bound, its message saying how long it waited and how many reads.
+Fail closed, as before: no run starts without a reading that has headroom
+and is under `REUSE_MS` old, and the plan stops on any other.
 """
 
 import http.client
@@ -157,6 +192,12 @@ def redirect(status):
 REFUSE_AT = 90.0  # a window this used (percent) or more refuses (module docs)
 MAX_AGE_MS = 5 * 60 * 1000
 SKEW_MS = 60 * 1000
+# How often the usage endpoint is read (module docs, "How often"; round 14): infrastructure, never a reading's verdict.
+REUSE_MS = 4 * 60 * 1000  # a reading with headroom is re-used while its observed_at is younger than this: inside MAX_AGE_MS
+WAITED_ON = (429, 502, 503, 504)  # an unusable reading's statuses that the endpoint or the broker may lift: read again
+BACKOFF_S = (60, 120, 240, 300)  # the waits before each read again, the last repeated
+WAIT_S = 30 * 60  # the waits' bound, in all: then a reading still unusable refuses
+SLEEP = time.sleep  # how a guard waits, unless it is given how (the suite's never waits: tests/fakes.py)
 
 
 def read_token(path):
@@ -550,14 +591,17 @@ def _not_json(name):
 
 class Guard:
     """The pinned account's headroom for `model`, read through `relay`
-    (module docs), which it closes. `check(when)` reads the snapshot,
-    records it (`reads`, and `headroom.jsonl` under `work` if given) and
-    raises `NoHeadroom` if there is none."""
+    (module docs), which it closes. `check(when)` reads the snapshot, or
+    re-uses the last reading with headroom while it is young (module docs,
+    "How often"), records it (`reads`, and `headroom.jsonl` under `work` if
+    given) and raises `NoHeadroom` if there is none. `clock` is the time in
+    seconds, `sleep` how a wait is waited (`SLEEP`'s, if not given)."""
 
-    def __init__(self, relay, model, work=None, clock=time.time):
+    def __init__(self, relay, model, work=None, clock=time.time, sleep=None):
         self.relay, self.account, self.model = relay, relay.account, model
         self.path = None if work is None else work / "headroom.jsonl"
-        self.clock, self.reads = clock, []
+        self.clock, self.sleep, self.reads = clock, sleep or SLEEP, []
+        self.last = None  # the last reading's record, while it had headroom: the one a check may re-use
 
     def __repr__(self):
         return f"Guard({self.relay!r})"
@@ -581,17 +625,42 @@ class Guard:
         except (ValueError, UnicodeDecodeError, RecursionError):
             return status, None
 
-    def check(self, when):
-        status, snap = self.read()
-        try:
-            why, seen = headroom(status, snap, self.account, self.model, self.clock() * 1000), summary(status, snap, self.model)
-        except Exception as e:  # a reading this guard can't evaluate refuses, recorded (module docs, "Headroom"; R8-3)
-            why, seen = [f"the snapshot can't be read ({type(e).__name__})"], {"status": status}
-        rec = {"when": when, **seen, "headroom": not why, "why": why}
+    def _keep(self, rec):
         self.reads.append(rec)
         if self.path is not None:
             with open(self.path, "a") as f:
                 f.write(json.dumps(rec) + "\n")
-        if why:
-            raise NoHeadroom(f"account {self.account} {when}: " + "; ".join(why))
         return rec
+
+    def check(self, when, fresh=False):
+        """The account's headroom `when` (module docs): the last reading
+        re-used while it is younger than `REUSE_MS`, unless `fresh`; else
+        read, an unusable reading the endpoint or the broker may lift
+        (`WAITED_ON`) read again after each wait of `BACKOFF_S`, for at most
+        `WAIT_S` in all. Every reading is recorded, a re-used one as
+        `reused` (the check it was read for) and one waited out with its
+        `wait_s`."""
+        last = self.last
+        if not fresh and last is not None and self.clock() * 1000 - last["observed_at"] < REUSE_MS:
+            return self._keep({**last, "when": when, "reused": last["when"]})
+        self.last, waited, n = None, 0, 0
+        while True:
+            status, snap = self.read()
+            n += 1
+            try:
+                why, seen = headroom(status, snap, self.account, self.model, self.clock() * 1000), summary(status, snap, self.model)
+            except Exception as e:  # a reading this guard can't evaluate refuses, recorded (module docs, "Headroom"; R8-3)
+                why, seen = [f"the snapshot can't be read ({type(e).__name__})"], {"status": status}
+            rec = {"when": when, **seen, "headroom": not why, "why": why}
+            if not why:
+                self.last = self._keep(rec)
+                return rec
+            if status in WAITED_ON and waited < WAIT_S:
+                wait = min(BACKOFF_S[min(n, len(BACKOFF_S)) - 1], WAIT_S - waited)
+                self._keep({**rec, "wait_s": wait})
+                self.sleep(wait)
+                waited += wait
+                continue
+            self._keep(rec)
+            waiting = f", after {waited:g} s of waiting ({n} reads)" if waited else ""
+            raise NoHeadroom(f"account {self.account} {when}: " + "; ".join(why) + waiting)

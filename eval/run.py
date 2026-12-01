@@ -130,9 +130,16 @@ plan; one with no headroom stops the run as the budget does, its records
 kept. A reading has headroom only if it is fresh and the account's own,
 and every window that constrains the run is under 90% and not critical;
 anything else, an unreadable reading included, refuses (b5/broker.py's
-module docs). Every reading is in `headroom.jsonl`, and the record names
-the guard (`config.auth.boundary`) and holds its first and last reading
-and the relay's requests by route and status, never a value.
+module docs). The endpoint is rate limited (round 14, infrastructure): a
+reading with headroom is re-used before a run while it is under 4 minutes
+old (the preflight and the calibration read afresh), and a reading the
+endpoint or the broker may lift (a 429, or the broker's 502, 503 or 504)
+is waited out, read again after 60, 120, 240 and then every 300 s, for at
+most 30 minutes, before it refuses (b5/broker.py's "How often"). Every
+reading is in `headroom.jsonl`, a re-used one marked so, and the record
+names the guard (`config.auth.boundary`) and holds its first and last
+reading, how many were read and re-used, the seconds waited, and the
+relay's requests by route and status, never a value.
 
 **Every record says what made it** (`stamp`; review #14 round 3, R3-2):
 `records.jsonl`'s every line, a run the budget stopped included, carries
@@ -322,7 +329,7 @@ def real(a, tasks, frozen):
             iso.install()
             iso.start()
             if guard is not None:
-                guard.check("before the calibration")
+                guard.check("before the calibration", fresh=True)  # its first paid step: read afresh (b5/broker.py)
             tools = _block_tools(iso)
             calls, _ = calibrate.load()
             # The output control (calibrate.py): a call's framing on output; paid
@@ -455,16 +462,19 @@ def stop_reason(e):
 
 def boundary_record(guard):
     """A broker run's nonsecret record of its guard and relay (b5/broker.py):
-    the first and last headroom reading, how many were read, and the relay's
-    requests by route and status."""
+    the first and last headroom reading, how many were recorded, how many
+    of those were read from the endpoint and how many re-used, the seconds
+    waited, and the relay's requests by route and status."""
     if guard is None:
         return {}
     by = {}
     for r in guard.relay.log:
         k = f"{r['method']} {r['route']} {r['status']}"
         by[k] = by.get(k, 0) + 1
-    return {"headroom": {"reads": len(guard.reads), "first": guard.reads[0] if guard.reads else None,
-                         "last": guard.reads[-1] if guard.reads else None},
+    reused = sum(1 for r in guard.reads if "reused" in r)
+    return {"headroom": {"reads": len(guard.reads), "network": len(guard.reads) - reused, "reused": reused,
+                         "waited_s": sum(r.get("wait_s", 0) for r in guard.reads),
+                         "first": guard.reads[0] if guard.reads else None, "last": guard.reads[-1] if guard.reads else None},
             "relay": dict(sorted(by.items()))}
 
 
@@ -594,7 +604,11 @@ BOUNDARY_RECORD = {
     "residual": "inside the sandbox, the daemon's own environment holds the relay's address and the run's token, so a tool can "
                 "fetch an access token of the pinned account, short-lived, while the run lasts; nothing long-lived is in reach",
     "headroom": {"refuse_at_percent": broker.REFUSE_AT, "max_age_s": broker.MAX_AGE_MS // 1000, "skew_s": broker.SKEW_MS // 1000,
-                 "read": "before the run, before a real run's calibration, and before every run of the plan"},
+                 "read": "before the run, before a real run's calibration, and before every run of the plan, where a reading with "
+                         "headroom observed under reuse_s ago is re-used; one unusable with a status of waited_on is read again "
+                         "after each of backoff_s (the last repeated), for at most wait_s in all, then refuses",
+                 "reuse_s": broker.REUSE_MS // 1000, "waited_on": list(broker.WAITED_ON), "backoff_s": list(broker.BACKOFF_S),
+                 "wait_s": broker.WAIT_S},
 }
 
 
@@ -613,8 +627,9 @@ def run_all(a, tasks, iso, model_id, the_desk, work, records, *, stamp, model=No
     `records.jsonl` as it finishes, a run the budget stopped included (it
     raises on, its record kept). Returns each arm's first request, in the
     neutral form, for the definition control (`finish` counts it). With a
-    `guard` (b5/broker.py), the account's headroom is read before every
-    run: none raises `NoHeadroom` before the run starts."""
+    `guard` (b5/broker.py), the account's headroom is checked before every
+    run, a young reading re-used (its "How often"): none raises
+    `NoHeadroom` before the run starts."""
     if order is None:
         order, _ = harness.plan(tasks, a.repeats)
     if tap is not None:

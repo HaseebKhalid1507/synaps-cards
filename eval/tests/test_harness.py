@@ -1928,8 +1928,9 @@ class Pilot(unittest.TestCase):
         run.daemon.Isolated = lambda *a, **k: Iso([1000, 1000])
         harness.QUEUED_GRACE, harness.helper = 0, lambda *a: {"lines": []}
         try:
+            # Every check reads (round 14: no reading re-used), so the reading before run 1 is the one that refuses.
             with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
-                    unittest.mock.patch.dict(run.os.environ, fb.env()):
+                    unittest.mock.patch.dict(run.os.environ, fb.env()), unittest.mock.patch.object(run.broker, "REUSE_MS", 0):
                 a = argparse.Namespace(repeats=3, tasks=None, desk=None, d8_stand_in=False, model="claude-haiku-4-5", budget_usd=1.0,
                                        approved="pilot:claude-haiku-4-5@1", work=tmp, synaps="/x", provider="anthropic", pilot=True,
                                        dry_run=False, base_url=None, auth="broker", broker_account="inference2", machine_token_file=TOKEN_FILE)
@@ -1946,6 +1947,96 @@ class Pilot(unittest.TestCase):
         self.assertEqual(meta["daemon"]["headroom"]["reads"], 3)
         self.assertEqual(fb.routes(), ["/usage/snapshot"] * 3)
         self.assertNotIn(fakes.MACHINE, json.dumps(meta) + json.dumps(lines))
+
+    def _paced(self, usage, **patches):
+        """A two-run pilot on a fake broker answering `usage`, its guard's waits recorded, never slept
+        (round 14, b5/broker.py's "Headroom"), with `patches` of b5/broker.py's: its records, meta, headroom
+        lines, broker and waits."""
+        tasks = [t for t in TASKS if t["category"] == "coding" and len(t["turns"]) == 1 and set(t["turns"][0]) <= {"say", "say_off"}][:2]
+        sleep = fakes.waits()
+
+        class Iso(_Iso):
+            def install(self):
+                pass
+
+            def start(self):
+                pass
+
+            def stop(self):
+                return {"head": "abc1234", "daemon_exit": 0, "runtime_dir_left": False}
+
+        fb = fakes.FakeBroker(usage=usage)
+        self.addCleanup(fb.close)
+        saved = (run.daemon.Isolated, harness.QUEUED_GRACE, harness.helper)
+        run.daemon.Isolated = lambda *a, **k: Iso([1000, 1000])
+        harness.QUEUED_GRACE, harness.helper = 0, lambda *a: {"lines": []}
+        guard = run.broker.Guard
+        try:
+            with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                    unittest.mock.patch.dict(run.os.environ, fb.env()), \
+                    unittest.mock.patch.object(run.broker, "Guard", lambda *a, **k: guard(*a, sleep=sleep, **k)), \
+                    contextlib.ExitStack() as stack:
+                for name, value in patches.items():
+                    stack.enter_context(unittest.mock.patch.object(run.broker, name, value))
+                a = argparse.Namespace(repeats=3, tasks=None, desk=None, d8_stand_in=False, model="claude-haiku-4-5", budget_usd=1.0,
+                                       approved="pilot:claude-haiku-4-5@1", work=tmp, synaps="/x", provider="anthropic", pilot=True,
+                                       dry_run=False, base_url=None, auth="broker", broker_account="inference2", machine_token_file=TOKEN_FILE)
+                run.pilot(a, tasks, "f" * 64)
+                written = [json.loads(x) for x in Path(tmp, "records.jsonl").read_text().splitlines()]
+                meta = json.loads(Path(tmp, "pilot.json").read_text())["meta"]
+                lines = [json.loads(x) for x in Path(tmp, "headroom.jsonl").read_text().splitlines()]
+        finally:
+            run.daemon.Isolated, harness.QUEUED_GRACE, harness.helper = saved
+        return tasks, written, meta, lines, fb, sleep.slept
+
+    def test_a_pilot_reuses_a_young_reading_before_each_run(self):
+        # Round 14: the plan's checks re-use a reading under broker.REUSE_MS old; the preflight's, here.
+        tasks, written, meta, lines, fb, slept = self._paced(lambda: (200, fakes.snapshot()))
+        self.assertEqual([r["task"] for r in written], [t["id"] for t in tasks])
+        self.assertIsNone(meta["stopped"])
+        self.assertEqual([(x["when"], x["headroom"], x.get("reused")) for x in lines],
+                         [("before the run", True, None), ("before run 0 of 2", True, "before the run"),
+                          ("before run 1 of 2", True, "before the run")])
+        self.assertEqual(fb.routes(), ["/usage/snapshot"])
+        self.assertEqual({k: meta["daemon"]["headroom"][k] for k in ("reads", "network", "reused", "waited_s")},
+                         {"reads": 3, "network": 1, "reused": 2, "waited_s": 0})
+        self.assertEqual(slept, [])
+
+    def test_a_pilot_waits_out_the_endpoints_rate_limit_and_goes_on(self):
+        # Round 14, the dc3154a run's stop: a 502 (the endpoint's 429, through the broker) before a run is
+        # waited out, and the plan goes on; every check reads here (no reuse), as that run's did.
+        answers = [(200, None), (200, None), (502, {"error": "broker transport error: usage: usage endpoint rate limited "
+                                                              "(HTTP 429, retry after 300s)"}), (429, {"error": "x"})]
+
+        def usage():
+            status, body = answers.pop(0) if answers else (200, None)
+            return status, body if body is not None else fakes.snapshot()
+
+        tasks, written, meta, lines, fb, slept = self._paced(usage, REUSE_MS=0)
+        self.assertEqual([r["task"] for r in written], [t["id"] for t in tasks])
+        self.assertIsNone(meta["stopped"])
+        self.assertEqual([(x["when"], x["headroom"], x.get("wait_s")) for x in lines],
+                         [("before the run", True, None), ("before run 0 of 2", True, None), ("before run 1 of 2", False, 60),
+                          ("before run 1 of 2", False, 120), ("before run 1 of 2", True, None)])
+        self.assertEqual(slept, [60, 120])
+        self.assertEqual(fb.routes(), ["/usage/snapshot"] * 5)
+        self.assertEqual({k: meta["daemon"]["headroom"][k] for k in ("reads", "network", "reused", "waited_s")},
+                         {"reads": 5, "network": 5, "reused": 0, "waited_s": 180})
+
+    def test_a_pilot_still_stops_on_a_reading_unusable_past_the_wait(self):
+        reads = []
+
+        def usage():
+            reads.append(1)
+            return (200, fakes.snapshot()) if len(reads) <= 2 else (502, {"error": "x"})
+
+        tasks, written, meta, lines, fb, slept = self._paced(usage, REUSE_MS=0)
+        self.assertEqual([r["task"] for r in written], [tasks[0]["id"]])
+        self.assertRegex(meta["stopped"], r"^no headroom: account inference2 before run 1 of 2: no usable usage snapshot \(HTTP 502\), "
+                                          r"after 1800 s of waiting \(9 reads\)$")
+        self.assertEqual(slept, [60, 120, 240, 300, 300, 300, 300, 180])
+        self.assertEqual(fb.routes(), ["/usage/snapshot"] * 11)
+        self.assertEqual(meta["daemon"]["headroom"]["last"]["headroom"], False)
 
     def test_its_estimate_and_budget(self):
         t = estimate.table(TASKS)
