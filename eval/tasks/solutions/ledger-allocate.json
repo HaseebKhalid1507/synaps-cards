@@ -1,0 +1,12 @@
+[
+  {
+    "path": "ledger/money.py",
+    "old": "def split(cents, parts):",
+    "new": "def allocate(cents, weights):\n    \"\"\"`cents` split in proportion to `weights`, summing exactly to it: the\n    leftover cents go one each to the largest fractional remainders,\n    earlier parts first on ties.\"\"\"\n    if not weights or any(w < 0 for w in weights) or sum(weights) == 0:\n        raise ValueError(\"allocate takes weights that are not negative and not all zero\")\n    total = sum(weights)\n    shares = [cents * w // total for w in weights]\n    remainders = [cents * w % total for w in weights]\n    left = cents - sum(shares)\n    for i in sorted(range(len(weights)), key=lambda i: (-remainders[i], i))[:left]:\n        shares[i] += 1\n    return shares\n\n\ndef split(cents, parts):"
+  },
+  {
+    "path": "ledger/importer.py",
+    "old": "            entries[key] = Entry(date, row[\"memo\"].strip())\n        entries[key].lines.append(Line(row[\"account\"].strip(), money.parse(row[\"amount\"])))\n    return list(entries.values())\n\n",
+    "new": "            entries[key] = Entry(date, row[\"memo\"].strip())\n        cents = money.parse(row[\"amount\"])\n        for account, part in _split(row[\"account\"].strip(), cents):\n            entries[key].lines.append(Line(account, part))\n    return list(entries.values())\n\n\ndef _split(cell, cents):\n    \"\"\"A row's account cell as (account, cents) pairs: one code, or a split\n    like `5000*2+5100*1`, its amount allocated by the weights.\"\"\"\n    if \"+\" not in cell and \"*\" not in cell:\n        return [(cell, cents)]\n    accounts, weights = [], []\n    for part in cell.split(\"+\"):\n        code, star, weight = part.strip().partition(\"*\")\n        if not (code.strip().isdigit() and star and weight.strip().isdigit()):\n            raise ValueError(f\"not a split: {cell!r}\")\n        accounts.append(code.strip())\n        weights.append(int(weight))\n    parts = money.allocate(abs(cents), weights)\n    return list(zip(accounts, parts if cents >= 0 else [-c for c in parts]))\n\n"
+  }
+]

@@ -1,0 +1,37 @@
+[
+  {
+    "path": "shelf/models.py",
+    "old": "    year: int | None = None\n",
+    "new": "    year: int | None = None\n\n    def __post_init__(self):\n        digits = self.isbn.replace(\"-\", \"\").replace(\" \", \"\")\n        if len(digits) != 13 or not digits.isdigit():\n            raise ValueError(f\"an ISBN-13 has 13 digits: {self.isbn!r}\")\n        check = (10 - sum(int(c) * (1 if i % 2 == 0 else 3) for i, c in enumerate(digits[:12])) % 10) % 10\n        if check != int(digits[12]):\n            raise ValueError(f\"{self.isbn!r}: the check digit should be {check}\")\n        self.isbn = digits\n"
+  },
+  {
+    "path": "shelf/catalog.py",
+    "old": "\nfrom .text import words\n",
+    "new": "\nfrom .models import normalize_isbn\nfrom .text import words\n"
+  },
+  {
+    "path": "shelf/catalog.py",
+    "old": "    def get(self, isbn):\n        try:\n            return self.books[isbn]\n        except KeyError:\n",
+    "new": "    def get(self, isbn):\n        \"\"\"The book of `isbn`, written any way `normalize_isbn` reads.\"\"\"\n        try:\n            return self.books[normalize_isbn(isbn)]\n        except KeyError:\n"
+  },
+  {
+    "path": "shelf/cli.py",
+    "old": "from . import store\n\n",
+    "new": "from . import store\nfrom .models import normalize_isbn\n\n"
+  },
+  {
+    "path": "shelf/cli.py",
+    "old": "    if a.cmd == \"search\":\n        for b in loans.catalog.search(a.query):\n            print(f\"{b.isbn}  {b.title}\", file=out)\n",
+    "new": "    if a.cmd == \"search\":\n        try:\n            isbn = normalize_isbn(a.query)\n        except ValueError:\n            isbn = None\n        if isbn is not None:\n            found = [loans.catalog.books[isbn]] if isbn in loans.catalog.books else []\n        else:\n            found = loans.catalog.search(a.query)\n        for b in found:\n            print(f\"{b.isbn}  {b.title}\", file=out)\n"
+  },
+  {
+    "path": "shelf/models.py",
+    "old": "from dataclasses import dataclass, field\n\n",
+    "new": "from dataclasses import dataclass, field\n\n\ndef _isbn13_check(digits12):\n    return (10 - sum(int(c) * (1 if i % 2 == 0 else 3) for i, c in enumerate(digits12)) % 10) % 10\n\n\ndef normalize_isbn(text):\n    \"\"\"The 13 digits of an ISBN-13, or of an ISBN-10 converted to one\n    (`978`, its first nine digits, a new check digit); hyphens and spaces\n    are dropped. A ValueError when it is neither, or its check digit is\n    wrong.\"\"\"\n    s = text.replace(\"-\", \"\").replace(\" \", \"\")\n    if len(s) == 10 and s[:9].isdigit() and (s[9].isdigit() or s[9] == \"X\"):\n        total = sum(int(c) * (10 - i) for i, c in enumerate(s[:9])) + (10 if s[9] == \"X\" else int(s[9]))\n        if total % 11:\n            raise ValueError(f\"{text!r}: the ISBN-10 check digit is wrong\")\n        core = \"978\" + s[:9]\n        return core + str(_isbn13_check(core))\n    if len(s) != 13 or not s.isdigit():\n        raise ValueError(f\"an ISBN has 13 digits, or 10: {text!r}\")\n    check = _isbn13_check(s[:12])\n    if check != int(s[12]):\n        raise ValueError(f\"{text!r}: the check digit should be {check}\")\n    return s\n\n"
+  },
+  {
+    "path": "shelf/models.py",
+    "old": "    def __post_init__(self):\n        digits = self.isbn.replace(\"-\", \"\").replace(\" \", \"\")\n        if len(digits) != 13 or not digits.isdigit():\n            raise ValueError(f\"an ISBN-13 has 13 digits: {self.isbn!r}\")\n        check = (10 - sum(int(c) * (1 if i % 2 == 0 else 3) for i, c in enumerate(digits[:12])) % 10) % 10\n        if check != int(digits[12]):\n            raise ValueError(f\"{self.isbn!r}: the check digit should be {check}\")\n        self.isbn = digits\n\n",
+    "new": "    def __post_init__(self):\n        self.isbn = normalize_isbn(self.isbn)\n\n"
+  }
+]

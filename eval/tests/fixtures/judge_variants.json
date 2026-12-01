@@ -1,0 +1,438 @@
+{
+ "_doc": "Review #14 round 6, R6-3: each repaired check's negative controls. A variant is the task's reference solution, then `edits` (taskset.apply's); `verdict` is what the check must make of it. The right ways to refuse pass (an error raised, a usage error, an error and a non-zero status, an error on stderr); a silent success, a partial write then an error, and success output then an error fail. test_taskset.py's `JudgeVariants` runs them.",
+ "shelf-import": [
+  {
+   "kind": "raises",
+   "verdict": "pass",
+   "edits": []
+  },
+  {
+   "kind": "a usage error",
+   "verdict": "pass",
+   "edits": [
+    {
+     "path": "shelf/cli.py",
+     "old": "            added, skipped = store.import_books(loans, text)\n",
+     "new": "            try:\n                added, skipped = store.import_books(loans, text)\n            except ValueError as e:\n                ap.error(str(e))\n"
+    }
+   ]
+  },
+  {
+   "kind": "an error and a non-zero status",
+   "verdict": "pass",
+   "edits": [
+    {
+     "path": "shelf/cli.py",
+     "old": "            added, skipped = store.import_books(loans, text)\n",
+     "new": "            try:\n                added, skipped = store.import_books(loans, text)\n            except ValueError as e:\n                print(f\"error: {e}\", file=sys.stderr)\n                return 1\n"
+    }
+   ]
+  },
+  {
+   "kind": "an error, status 0",
+   "verdict": "pass",
+   "edits": [
+    {
+     "path": "shelf/cli.py",
+     "old": "            added, skipped = store.import_books(loans, text)\n",
+     "new": "            try:\n                added, skipped = store.import_books(loans, text)\n            except ValueError as e:\n                print(f\"error: {e}\", file=sys.stderr)\n                return 0\n"
+    }
+   ]
+  },
+  {
+   "kind": "a non-zero status, nothing said",
+   "verdict": "pass",
+   "edits": [
+    {
+     "path": "shelf/cli.py",
+     "old": "            added, skipped = store.import_books(loans, text)\n",
+     "new": "            try:\n                added, skipped = store.import_books(loans, text)\n            except ValueError as e:\n                return 1\n"
+    }
+   ]
+  },
+  {
+   "kind": "a silent success",
+   "verdict": "fail",
+   "edits": [
+    {
+     "path": "shelf/cli.py",
+     "old": "            added, skipped = store.import_books(loans, text)\n",
+     "new": "            try:\n                added, skipped = store.import_books(loans, text)\n            except ValueError as e:\n                return 0\n"
+    }
+   ]
+  },
+  {
+   "kind": "a partial write, then an error",
+   "verdict": "fail",
+   "edits": [
+    {
+     "path": "shelf/cli.py",
+     "old": "            added, skipped = store.import_books(loans, text)\n",
+     "new": "            try:\n                added, skipped = store.import_books(loans, text)\n            except ValueError as e:\n                store.import_books_lenient(loans, text)\n                store.save(a.file, loans)\n                raise SystemExit(2)\n"
+    }
+   ]
+  },
+  {
+   "kind": "success output, then an error",
+   "verdict": "fail",
+   "edits": [
+    {
+     "path": "shelf/cli.py",
+     "old": "            added, skipped = store.import_books(loans, text)\n",
+     "new": "            try:\n                added, skipped = store.import_books(loans, text)\n            except ValueError as e:\n                print(\"added 0, skipped 0\", file=out)\n                print(f\"error: {e}\", file=sys.stderr)\n                return 1\n"
+    }
+   ]
+  }
+ ],
+ "shelf-expiry": [
+  {
+   "kind": "raises",
+   "verdict": "pass",
+   "edits": []
+  },
+  {
+   "kind": "a usage error",
+   "verdict": "pass",
+   "edits": [
+    {
+     "path": "shelf/cli.py",
+     "old": "        until = loans.extend(a.member, a.today, a.days)\n",
+     "new": "        try:\n            until = loans.extend(a.member, a.today, a.days)\n        except ValueError as e:\n            ap.error(str(e))\n"
+    }
+   ]
+  },
+  {
+   "kind": "an error and a non-zero status",
+   "verdict": "pass",
+   "edits": [
+    {
+     "path": "shelf/cli.py",
+     "old": "        until = loans.extend(a.member, a.today, a.days)\n",
+     "new": "        try:\n            until = loans.extend(a.member, a.today, a.days)\n        except ValueError as e:\n            print(f\"error: {e}\", file=sys.stderr)\n            return 1\n"
+    }
+   ]
+  },
+  {
+   "kind": "an error, status 0",
+   "verdict": "pass",
+   "edits": [
+    {
+     "path": "shelf/cli.py",
+     "old": "        until = loans.extend(a.member, a.today, a.days)\n",
+     "new": "        try:\n            until = loans.extend(a.member, a.today, a.days)\n        except ValueError as e:\n            print(f\"error: {e}\", file=sys.stderr)\n            return 0\n"
+    }
+   ]
+  },
+  {
+   "kind": "a non-zero status, nothing said",
+   "verdict": "pass",
+   "edits": [
+    {
+     "path": "shelf/cli.py",
+     "old": "        until = loans.extend(a.member, a.today, a.days)\n",
+     "new": "        try:\n            until = loans.extend(a.member, a.today, a.days)\n        except ValueError as e:\n            return 1\n"
+    }
+   ]
+  },
+  {
+   "kind": "a silent success",
+   "verdict": "fail",
+   "edits": [
+    {
+     "path": "shelf/cli.py",
+     "old": "        until = loans.extend(a.member, a.today, a.days)\n",
+     "new": "        try:\n            until = loans.extend(a.member, a.today, a.days)\n        except ValueError as e:\n            return 0\n"
+    }
+   ]
+  },
+  {
+   "kind": "a partial write, then an error",
+   "verdict": "fail",
+   "edits": [
+    {
+     "path": "shelf/cli.py",
+     "old": "        until = loans.extend(a.member, a.today, a.days)\n",
+     "new": "        try:\n            until = loans.extend(a.member, a.today, a.days)\n        except ValueError as e:\n            loans.members[a.member].expires = a.today\n            store.save(a.file, loans)\n            raise SystemExit(1)\n"
+    }
+   ]
+  },
+  {
+   "kind": "success output, then an error",
+   "verdict": "fail",
+   "edits": [
+    {
+     "path": "shelf/cli.py",
+     "old": "        until = loans.extend(a.member, a.today, a.days)\n",
+     "new": "        try:\n            until = loans.extend(a.member, a.today, a.days)\n        except ValueError as e:\n            print(f\"{a.member}  expires {a.today.isoformat()}\", file=out)\n            return 1\n"
+    }
+   ]
+  }
+ ],
+ "shelf-fees": [
+  {
+   "kind": "raises",
+   "verdict": "pass",
+   "edits": []
+  },
+  {
+   "kind": "a usage error",
+   "verdict": "pass",
+   "edits": [
+    {
+     "path": "shelf/cli.py",
+     "old": "            loans.waive(a.member, cents, a.reason)\n",
+     "new": "            try:\n                loans.waive(a.member, cents, a.reason)\n            except ValueError as e:\n                ap.error(str(e))\n"
+    }
+   ]
+  },
+  {
+   "kind": "an error and a non-zero status",
+   "verdict": "pass",
+   "edits": [
+    {
+     "path": "shelf/cli.py",
+     "old": "            loans.waive(a.member, cents, a.reason)\n",
+     "new": "            try:\n                loans.waive(a.member, cents, a.reason)\n            except ValueError as e:\n                print(f\"error: {e}\", file=sys.stderr)\n                return 1\n"
+    }
+   ]
+  },
+  {
+   "kind": "an error, status 0",
+   "verdict": "pass",
+   "edits": [
+    {
+     "path": "shelf/cli.py",
+     "old": "            loans.waive(a.member, cents, a.reason)\n",
+     "new": "            try:\n                loans.waive(a.member, cents, a.reason)\n            except ValueError as e:\n                print(f\"error: {e}\", file=sys.stderr)\n                return 0\n"
+    }
+   ]
+  },
+  {
+   "kind": "a non-zero status, nothing said",
+   "verdict": "pass",
+   "edits": [
+    {
+     "path": "shelf/cli.py",
+     "old": "            loans.waive(a.member, cents, a.reason)\n",
+     "new": "            try:\n                loans.waive(a.member, cents, a.reason)\n            except ValueError as e:\n                return 1\n"
+    }
+   ]
+  },
+  {
+   "kind": "a silent success",
+   "verdict": "fail",
+   "edits": [
+    {
+     "path": "shelf/cli.py",
+     "old": "            loans.waive(a.member, cents, a.reason)\n",
+     "new": "            try:\n                loans.waive(a.member, cents, a.reason)\n            except ValueError as e:\n                return 0\n"
+    }
+   ]
+  },
+  {
+   "kind": "a partial write, then an error",
+   "verdict": "fail",
+   "edits": [
+    {
+     "path": "shelf/cli.py",
+     "old": "            loans.waive(a.member, cents, a.reason)\n",
+     "new": "            try:\n                loans.waive(a.member, cents, a.reason)\n            except ValueError as e:\n                loans.waive(a.member, loans.owed(a.member), a.reason)\n                store.save(a.file, loans)\n                raise SystemExit(2)\n"
+    }
+   ]
+  }
+ ],
+ "ledger-currency": [
+  {
+   "kind": "raises",
+   "verdict": "pass",
+   "edits": []
+  },
+  {
+   "kind": "a usage error",
+   "verdict": "pass",
+   "edits": [
+    {
+     "path": "ledger/cli.py",
+     "old": "                rates = report.read_rates(f.read())\n",
+     "new": "                try:\n                    rates = report.read_rates(f.read())\n                except ValueError as e:\n                    ap.error(str(e))\n"
+    }
+   ]
+  },
+  {
+   "kind": "an error and a non-zero status",
+   "verdict": "pass",
+   "edits": [
+    {
+     "path": "ledger/cli.py",
+     "old": "                rates = report.read_rates(f.read())\n",
+     "new": "                try:\n                    rates = report.read_rates(f.read())\n                except ValueError as e:\n                    print(f\"error: {e}\", file=sys.stderr)\n                    return 1\n"
+    }
+   ]
+  },
+  {
+   "kind": "an error, status 0",
+   "verdict": "pass",
+   "edits": [
+    {
+     "path": "ledger/cli.py",
+     "old": "                rates = report.read_rates(f.read())\n",
+     "new": "                try:\n                    rates = report.read_rates(f.read())\n                except ValueError as e:\n                    print(f\"error: {e}\", file=sys.stderr)\n                    return 0\n"
+    }
+   ]
+  },
+  {
+   "kind": "a non-zero status, nothing said",
+   "verdict": "pass",
+   "edits": [
+    {
+     "path": "ledger/cli.py",
+     "old": "                rates = report.read_rates(f.read())\n",
+     "new": "                try:\n                    rates = report.read_rates(f.read())\n                except ValueError as e:\n                    return 1\n"
+    }
+   ]
+  },
+  {
+   "kind": "a silent success",
+   "verdict": "fail",
+   "edits": [
+    {
+     "path": "ledger/cli.py",
+     "old": "                rates = report.read_rates(f.read())\n",
+     "new": "                try:\n                    rates = report.read_rates(f.read())\n                except ValueError as e:\n                    return 0\n"
+    }
+   ]
+  },
+  {
+   "kind": "success output, then an error",
+   "verdict": "fail",
+   "edits": [
+    {
+     "path": "ledger/cli.py",
+     "old": "                rates = report.read_rates(f.read())\n",
+     "new": "                try:\n                    rates = report.read_rates(f.read())\n                except ValueError as e:\n                    print(report.render(report.trial_balance(journal, a.currency)), file=out)\n                    print(f\"error: {e}\", file=sys.stderr)\n                    return 1\n"
+    }
+   ]
+  }
+ ],
+ "ledger-budget": [
+  {
+   "kind": "a usage error",
+   "verdict": "pass",
+   "edits": []
+  },
+  {
+   "kind": "raises",
+   "verdict": "pass",
+   "edits": [
+    {
+     "path": "ledger/cli.py",
+     "old": "    when = v.add_mutually_exclusive_group(required=True)\n",
+     "new": "    when = v.add_argument_group(\"when\")\n"
+    },
+    {
+     "path": "ledger/cli.py",
+     "old": "        print(report.render(report.variance(journal, plan, a.month or a.year)), file=out)\n",
+     "new": "        if bool(a.month) == bool(a.year):\n            raise ValueError(\"give one of --month and --year\")\n        print(report.render(report.variance(journal, plan, a.month or a.year)), file=out)\n"
+    }
+   ]
+  },
+  {
+   "kind": "an error and a non-zero status",
+   "verdict": "pass",
+   "edits": [
+    {
+     "path": "ledger/cli.py",
+     "old": "    when = v.add_mutually_exclusive_group(required=True)\n",
+     "new": "    when = v.add_argument_group(\"when\")\n"
+    },
+    {
+     "path": "ledger/cli.py",
+     "old": "        print(report.render(report.variance(journal, plan, a.month or a.year)), file=out)\n",
+     "new": "        if bool(a.month) == bool(a.year):\n            print(\"error: give one of --month and --year\", file=sys.stderr)\n            return 1\n        print(report.render(report.variance(journal, plan, a.month or a.year)), file=out)\n"
+    }
+   ]
+  },
+  {
+   "kind": "an error, status 0",
+   "verdict": "pass",
+   "edits": [
+    {
+     "path": "ledger/cli.py",
+     "old": "    when = v.add_mutually_exclusive_group(required=True)\n",
+     "new": "    when = v.add_argument_group(\"when\")\n"
+    },
+    {
+     "path": "ledger/cli.py",
+     "old": "        print(report.render(report.variance(journal, plan, a.month or a.year)), file=out)\n",
+     "new": "        if bool(a.month) == bool(a.year):\n            print(\"error: give one of --month and --year\", file=sys.stderr)\n            return 0\n        print(report.render(report.variance(journal, plan, a.month or a.year)), file=out)\n"
+    }
+   ]
+  },
+  {
+   "kind": "a non-zero status, nothing said",
+   "verdict": "pass",
+   "edits": [
+    {
+     "path": "ledger/cli.py",
+     "old": "    when = v.add_mutually_exclusive_group(required=True)\n",
+     "new": "    when = v.add_argument_group(\"when\")\n"
+    },
+    {
+     "path": "ledger/cli.py",
+     "old": "        print(report.render(report.variance(journal, plan, a.month or a.year)), file=out)\n",
+     "new": "        if bool(a.month) == bool(a.year):\n            return 1\n        print(report.render(report.variance(journal, plan, a.month or a.year)), file=out)\n"
+    }
+   ]
+  },
+  {
+   "kind": "a silent success",
+   "verdict": "fail",
+   "edits": [
+    {
+     "path": "ledger/cli.py",
+     "old": "    when = v.add_mutually_exclusive_group(required=True)\n",
+     "new": "    when = v.add_argument_group(\"when\")\n"
+    },
+    {
+     "path": "ledger/cli.py",
+     "old": "        print(report.render(report.variance(journal, plan, a.month or a.year)), file=out)\n",
+     "new": "        if bool(a.month) == bool(a.year):\n            return 0\n        print(report.render(report.variance(journal, plan, a.month or a.year)), file=out)\n"
+    }
+   ]
+  },
+  {
+   "kind": "success output, then an error",
+   "verdict": "fail",
+   "edits": [
+    {
+     "path": "ledger/cli.py",
+     "old": "    when = v.add_mutually_exclusive_group(required=True)\n",
+     "new": "    when = v.add_argument_group(\"when\")\n"
+    },
+    {
+     "path": "ledger/cli.py",
+     "old": "        print(report.render(report.variance(journal, plan, a.month or a.year)), file=out)\n",
+     "new": "        if bool(a.month) == bool(a.year):\n            print(report.render(report.variance(journal, plan, a.month or a.year or '2026')), file=out)\n            return 2\n        print(report.render(report.variance(journal, plan, a.month or a.year)), file=out)\n"
+    }
+   ]
+  }
+ ],
+ "ledger-dupes": [
+  {
+   "kind": "success, status 0",
+   "verdict": "pass",
+   "edits": []
+  },
+  {
+   "kind": "success output, then a non-zero status",
+   "verdict": "fail",
+   "edits": [
+    {
+     "path": "ledger/cli.py",
+     "old": "    return 0\n\n\nif __name__",
+     "new": "    return 1\n\n\nif __name__"
+    }
+   ]
+  }
+ ]
+}
