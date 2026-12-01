@@ -280,21 +280,35 @@ fn one_or_many(o: &Map<String, Value>, path: &str, what: &str) -> Result<(Option
     match (o.get("id"), o.get("ids")) {
         (Some(_), Some(_)) => Err(Error::new(join(path, "ids"), "give id or ids, not both")),
         (Some(id), None) => Ok((Some(reference(Some(id), &join(path, "id"))?), Vec::new())),
-        (None, Some(ids)) => Ok((None, id_list(ids, &join(path, "ids"), reference)?)),
+        (None, Some(ids)) => Ok((None, id_list(ids, &join(path, "ids"), reference, "; use another op for the rest")?)),
         (None, None) => Err(Error::new(join(path, "id"), format!("required: id, or ids{what}"))),
     }
 }
 
+/// A collapse folds blocks (`id` or `ids`, and `open`) or this call's tool
+/// run (`run:true` and its `summary`), not both. A refusal for mixing them
+/// names every key to leave out for either (#16's review, round 3), so the
+/// advice, followed, is taken.
 fn collapse(o: &Map<String, Value>, path: &str) -> Result<Collapse, Error> {
     known(o, &["op", "id", "ids", "open", "run", "summary"], path, "a collapse takes id, ids, open, run and summary")?;
     let run = flag(o, "run", path)?;
     let open = flag(o, "open", path)?;
+    let blocks = o.contains_key("id") || o.contains_key("ids");
+    let titled = o.contains_key("summary");
+    // A block's keys this collapse has: "id", "ids or open", ….
+    let named = ["id", "ids"].into_iter().filter(|k| o.contains_key(*k)).chain(open.then_some("open")).collect::<Vec<_>>().join(" or ");
     if run {
-        if o.contains_key("id") || o.contains_key("ids") {
-            return Err(Error::new(join(path, "run"), "folds this call's tool run; give it without id or ids"));
+        if blocks {
+            let advice = if titled {
+                format!("; give it without {named}, or leave run and summary out")
+            } else {
+                format!("; give it a summary and no {named}, or leave run out")
+            };
+            return Err(Error::new(join(path, "run"), format!("folds this call's tool run{advice}")));
         }
         if open {
-            return Err(Error::new(join(path, "open"), "opens blocks, not a run"));
+            let advice = if titled { "; leave it out" } else { "; leave it out and give the run a summary" };
+            return Err(Error::new(join(path, "open"), format!("opens blocks, not a run{advice}")));
         }
         let p = join(path, "summary");
         let Some(summary) = o.get("summary") else {
@@ -303,8 +317,13 @@ fn collapse(o: &Map<String, Value>, path: &str) -> Result<Collapse, Error> {
         let summary = string(summary, &p, Lines::Single, 1, SUMMARY_MAX, "")?;
         return Ok(Collapse { id: None, ids: Vec::new(), open: None, run, summary: Some(summary) });
     }
-    if o.contains_key("summary") {
-        return Err(Error::new(join(path, "summary"), "titles a run; give it with run:true"));
+    if titled {
+        let advice = match (blocks, open) {
+            (true, _) => format!("; leave it out, or give it with run:true and without {named}"),
+            (false, true) => "; give it with run:true and without open".to_string(),
+            (false, false) => "; give it with run:true".to_string(),
+        };
+        return Err(Error::new(join(path, "summary"), format!("titles a run{advice}")));
     }
     let (id, ids) = one_or_many(o, path, ", or run:true with a summary")?;
     Ok(Collapse { id, ids, open: Some(open), run, summary: None })
@@ -318,7 +337,7 @@ fn merge(o: &Map<String, Value>, path: &str) -> Result<Merge, Error> {
     let Some(v) = o.get("ids") else {
         return Err(Error::new(p, format!("required: the 1 to {IDS_MAX} blocks to group")));
     };
-    let ids = id_list(v, &p, reference)?;
+    let ids = id_list(v, &p, reference, &format!("; a group holds at most {GROUP_MAX}"))?;
     if let Some(i) = ids.iter().position(|id| id.block() == Some(&into)) {
         return Err(Error::new(format!("{p}[{i}]"), "is into; a group can't be its own member"));
     }

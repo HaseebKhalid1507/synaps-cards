@@ -401,12 +401,25 @@ fn collapse_merge_move_remove_replace() {
         json!({"op":"collapse","run":true,"summary":"Explored relay"})
     );
     assert_eq!(refused(json!([{"op":"collapse","run":true}])), "ops[0].summary: required with run: the run's title");
+    // A run's keys with a block's: the advice names every key to leave out,
+    // either way (#16's review, round 3; cards-ext's block::advice follows it).
     assert_eq!(
         refused(json!([{"op":"collapse","run":true,"id":"x","summary":"s"}])),
-        "ops[0].run: folds this call's tool run; give it without id or ids"
+        "ops[0].run: folds this call's tool run; give it without id, or leave run and summary out"
     );
-    assert_eq!(refused(json!([{"op":"collapse","run":true,"open":true,"summary":"s"}])), "ops[0].open: opens blocks, not a run");
-    assert_eq!(refused(json!([{"op":"collapse","id":"x","summary":"s"}])), "ops[0].summary: titles a run; give it with run:true");
+    assert_eq!(
+        refused(json!([{"op":"collapse","run":true,"ids":["x"],"open":true}])),
+        "ops[0].run: folds this call's tool run; give it a summary and no ids or open, or leave run out"
+    );
+    assert_eq!(
+        refused(json!([{"op":"collapse","run":true,"open":true,"summary":"s"}])),
+        "ops[0].open: opens blocks, not a run; leave it out"
+    );
+    assert_eq!(
+        refused(json!([{"op":"collapse","id":"x","summary":"s"}])),
+        "ops[0].summary: titles a run; leave it out, or give it with run:true and without id"
+    );
+    assert_eq!(refused(json!([{"op":"collapse","summary":"s"}])), "ops[0].summary: titles a run; give it with run:true");
     assert_eq!(refused(json!([{"op":"collapse"}])), "ops[0].id: required: id, or ids, or run:true with a summary");
     assert_eq!(refused(json!([{"op":"collapse","id":"a","ids":["b"]}])), "ops[0].ids: give id or ids, not both");
     assert_eq!(refused(json!([{"op":"remove","ids":["a","b","a"]}])), "ops[0].ids[2]: \"a\" is listed twice");

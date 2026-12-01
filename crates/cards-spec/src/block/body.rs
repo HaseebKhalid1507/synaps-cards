@@ -394,7 +394,7 @@ fn plan(o: &Map<String, Value>, path: &str) -> Result<PlanBody, Error> {
     let Some(v) = o.get("steps") else {
         return Err(Error::new(p, format!("required: {PLAN_STEPS_MIN} to {PLAN_STEPS_MAX} steps")));
     };
-    let items = list(v, &p, PLAN_STEPS_MIN, PLAN_STEPS_MAX, "steps", "; split the plan or fold done steps into a note")?;
+    let items = list(v, &p, PLAN_STEPS_MIN, PLAN_STEPS_MAX, "steps", "; split the plan or remove done steps")?;
     let steps = items.iter().enumerate().map(|(i, s)| step(s, &format!("{p}[{i}]"), Author::Agent)).collect::<Result<Vec<_>, _>>()?;
     unique(steps.iter().map(|s| &s.id), &p)?;
     Ok(PlanBody { steps })
@@ -415,7 +415,10 @@ pub(crate) fn step(v: &Value, path: &str, author: Author) -> Result<Step, Error>
     let Some(label) = o.get("label") else {
         return Err(Error::new(join(path, "label"), "required"));
     };
-    let label = string(label, &join(path, "label"), Lines::Single, 1, STEP_LABEL_MAX, "; put the rest in its note")?;
+    // An advice names the limit of any field it sends the rest to: "put the
+    // rest in its note" sent B5a's long labels into the note's 80 (#14).
+    let advice = format!("; shorten it (its note holds up to {STEP_NOTE_MAX})");
+    let label = string(label, &join(path, "label"), Lines::Single, 1, STEP_LABEL_MAX, &advice)?;
     let state =
         parse_state(o.get("state"), &join(path, "state"), StepState::ALL, StepState::WHAT, StepState::parse, Some(StepState::Todo))?;
     if author == Author::User && state != StepState::Todo {
@@ -430,7 +433,8 @@ fn status(o: &Map<String, Value>, path: &str) -> Result<StatusBody, Error> {
     let Some(text) = o.get("text") else {
         return Err(Error::new(join(path, "text"), "required"));
     };
-    let text = string(text, &join(path, "text"), Lines::Single, 1, STATUS_TEXT_MAX, "; put the rest in detail")?;
+    let advice = format!("; shorten it (detail holds up to {STATUS_DETAIL_MAX})");
+    let text = string(text, &join(path, "text"), Lines::Single, 1, STATUS_TEXT_MAX, &advice)?;
     let detail = optional(o, "detail", path, STATUS_DETAIL_MAX)?;
     let progress = o.get("progress").map(|v| progress(v, &join(path, "progress"))).transpose()?;
     let state = parse_state(
@@ -558,7 +562,7 @@ fn metric(o: &Map<String, Value>, path: &str) -> Result<MetricBody, Error> {
     let unit = optional(o, "unit", path, METRIC_VALUE_MAX)?;
     let series = match o.get("series") {
         None => Vec::new(),
-        Some(v) => series(v, &join(path, "series"), 0)?,
+        Some(v) => series(v, &join(path, "series"), SeriesIn::Put)?,
     };
     let state = parse_state(
         o.get("state"),
@@ -571,9 +575,23 @@ fn metric(o: &Map<String, Value>, path: &str) -> Result<MetricBody, Error> {
     Ok(MetricBody { label, value, was, unit, series, state })
 }
 
-/// `min..=32` numbers.
-pub(crate) fn series(v: &Value, path: &str, min: usize) -> Result<Vec<Num>, Error> {
-    let items = list(v, path, min, SERIES_MAX, "numbers", "; an append rolls off the oldest")?;
+/// Where a series is given: a put's (0 to 32 numbers) or an append's (1 to
+/// 32). An append past 32 in all rolls off the oldest, so the series keeps
+/// its last 32; but no call carries more than 32, and each place's advice
+/// says what it can do (#16 round 2: "an append rolls off the oldest" sent a
+/// put's 33 into an append of the same 33, refused the same way).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SeriesIn {
+    Put,
+    Append,
+}
+
+pub(crate) fn series(v: &Value, path: &str, at: SeriesIn) -> Result<Vec<Num>, Error> {
+    let (min, advice) = match at {
+        SeriesIn::Put => (0, format!("; keep the last {SERIES_MAX}")),
+        SeriesIn::Append => (1, format!("; append the last {SERIES_MAX} (the series keeps its last {SERIES_MAX})")),
+    };
+    let items = list(v, path, min, SERIES_MAX, "numbers", &advice)?;
     items.iter().enumerate().map(|(i, x)| num(x, &format!("{path}[{i}]"))).collect()
 }
 

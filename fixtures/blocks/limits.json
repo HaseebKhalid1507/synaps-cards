@@ -834,7 +834,7 @@
           }
         ]
       },
-      "error": "ops[0].ids: at most 8 (got 9); use another op for the rest"
+      "error": "ops[0].ids: at most 8 (got 9); a group holds at most 8"
     },
     {
       "about": "a plan's steps (20): at the bound",
@@ -1147,7 +1147,7 @@
           }
         ]
       },
-      "error": "ops[0].body.steps: at most 20 steps (got 21); split the plan or fold done steps into a note"
+      "error": "ops[0].body.steps: at most 20 steps (got 21); split the plan or remove done steps"
     },
     {
       "about": "a step's label (100 characters): at the bound",
@@ -1209,7 +1209,7 @@
           }
         ]
       },
-      "error": "ops[0].body.steps[0].label: at most 100 characters (got 101); put the rest in its note"
+      "error": "ops[0].body.steps[0].label: at most 100 characters (got 101); shorten it (its note holds up to 80)"
     },
     {
       "about": "a step's note (80 characters): at the bound",
@@ -1825,7 +1825,7 @@
           }
         ]
       },
-      "error": "ops[0].body.text: at most 80 characters (got 81); put the rest in detail"
+      "error": "ops[0].body.text: at most 80 characters (got 81); shorten it (detail holds up to 120)"
     },
     {
       "about": "a status's detail (120 characters): at the bound",
@@ -4312,7 +4312,7 @@
           }
         ]
       },
-      "error": "ops[0].body.series: at most 32 numbers (got 33); an append rolls off the oldest"
+      "error": "ops[0].body.series: at most 32 numbers (got 33); keep the last 32"
     },
     {
       "about": "numbers one append adds to a series (32): at the bound",
@@ -4454,7 +4454,7 @@
           }
         ]
       },
-      "error": "ops[0].append.series: at most 32 numbers (got 33); an append rolls off the oldest"
+      "error": "ops[0].append.series: at most 32 numbers (got 33); append the last 32 (the series keeps its last 32)"
     },
     {
       "about": "a metric's body (1024 bytes, normalized): at the bound",
@@ -4767,6 +4767,2583 @@
         ]
       },
       "error": "ops[0].body: over 512 bytes for a file (got 513, normalized); shorten it or split it over blocks"
+    },
+    {
+      "about": "ops in a call (at least 1): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "remove",
+            "id": "x"
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "remove",
+            "id": "x"
+          }
+        ]
+      },
+      "digest": "4875c15af069c84d",
+      "result": "ok 1 ops (blocks/1 #4875c15af069c84d)"
+    },
+    {
+      "about": "ops in a call (at least 1): one past it",
+      "input": {
+        "ops": []
+      },
+      "error": "ops: at least 1 op"
+    },
+    {
+      "about": "ids a collapse names (at least 1): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "collapse",
+            "ids": [
+              "b0"
+            ]
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "collapse",
+            "ids": [
+              "b0"
+            ],
+            "open": false
+          }
+        ]
+      },
+      "digest": "1fa0bc5e4003aad4",
+      "result": "ok 1 ops (blocks/1 #1fa0bc5e4003aad4)"
+    },
+    {
+      "about": "ids a collapse names (at least 1): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "collapse",
+            "ids": []
+          }
+        ]
+      },
+      "error": "ops[0].ids: at least 1 id"
+    },
+    {
+      "about": "ids a remove names (at least 1): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "remove",
+            "ids": [
+              "b0"
+            ]
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "remove",
+            "ids": [
+              "b0"
+            ]
+          }
+        ]
+      },
+      "digest": "6e993a2cdf6985cf",
+      "result": "ok 1 ops (blocks/1 #6e993a2cdf6985cf)"
+    },
+    {
+      "about": "ids a remove names (at least 1): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "remove",
+            "ids": []
+          }
+        ]
+      },
+      "error": "ops[0].ids: at least 1 id"
+    },
+    {
+      "about": "ids a merge names (at least 1): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "merge",
+            "into": "g",
+            "ids": [
+              "b0"
+            ]
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "merge",
+            "into": "g",
+            "ids": [
+              "b0"
+            ]
+          }
+        ]
+      },
+      "digest": "0428d74c0b41df5d",
+      "result": "ok 1 ops (blocks/1 #0428d74c0b41df5d)"
+    },
+    {
+      "about": "ids a merge names (at least 1): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "merge",
+            "into": "g",
+            "ids": []
+          }
+        ]
+      },
+      "error": "ops[0].ids: at least 1 id"
+    },
+    {
+      "about": "a block id (at least 1 character): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "a",
+            "kind": "note",
+            "body": {
+              "text": "x"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "a",
+            "kind": "note",
+            "target": "transcript",
+            "body": {
+              "text": "x"
+            }
+          }
+        ]
+      },
+      "digest": "ac016ac965845d81",
+      "result": "ok 1 ops (blocks/1 #ac016ac965845d81)"
+    },
+    {
+      "about": "a block id (at least 1 character): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "",
+            "kind": "note",
+            "body": {
+              "text": "x"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].id: \"\" must match ^[a-z][a-z0-9_-]{0,23}$: a lowercase letter, then up to 23 lowercase letters, digits, _ or -"
+    },
+    {
+      "about": "an item id (at least 1 character): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "plan",
+            "body": {
+              "steps": [
+                {
+                  "id": "1",
+                  "label": "L"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "plan",
+            "target": "transcript",
+            "body": {
+              "steps": [
+                {
+                  "id": "1",
+                  "label": "L",
+                  "state": "todo"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "digest": "da59f448bc821005",
+      "result": "ok 1 ops (blocks/1 #da59f448bc821005)"
+    },
+    {
+      "about": "an item id (at least 1 character): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "plan",
+            "body": {
+              "steps": [
+                {
+                  "id": "",
+                  "label": "L"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "ops[0].body.steps[0].id: \"\" must match ^[a-z0-9][a-z0-9_-]{0,23}$: a lowercase letter or digit, then up to 23 of them, _ or -"
+    },
+    {
+      "about": "a run's summary (not empty): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "collapse",
+            "run": true,
+            "summary": "s"
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "collapse",
+            "run": true,
+            "summary": "s"
+          }
+        ]
+      },
+      "digest": "7babd391c5d332f1",
+      "result": "ok 1 ops (blocks/1 #7babd391c5d332f1)"
+    },
+    {
+      "about": "a run's summary (not empty): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "collapse",
+            "run": true,
+            "summary": ""
+          }
+        ]
+      },
+      "error": "ops[0].summary: must not be empty"
+    },
+    {
+      "about": "a plan's steps (at least 1): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "plan",
+            "body": {
+              "steps": [
+                {
+                  "id": "s0",
+                  "label": "L"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "plan",
+            "target": "transcript",
+            "body": {
+              "steps": [
+                {
+                  "id": "s0",
+                  "label": "L",
+                  "state": "todo"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "digest": "d138aa6d2b8e62ab",
+      "result": "ok 1 ops (blocks/1 #d138aa6d2b8e62ab)"
+    },
+    {
+      "about": "a plan's steps (at least 1): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "plan",
+            "body": {
+              "steps": []
+            }
+          }
+        ]
+      },
+      "error": "ops[0].body.steps: at least 1 steps"
+    },
+    {
+      "about": "a step's label (not empty): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "plan",
+            "body": {
+              "steps": [
+                {
+                  "id": "a",
+                  "label": "L"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "plan",
+            "target": "transcript",
+            "body": {
+              "steps": [
+                {
+                  "id": "a",
+                  "label": "L",
+                  "state": "todo"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "digest": "3d7230f07304322d",
+      "result": "ok 1 ops (blocks/1 #3d7230f07304322d)"
+    },
+    {
+      "about": "a step's label (not empty): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "plan",
+            "body": {
+              "steps": [
+                {
+                  "id": "a",
+                  "label": ""
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "ops[0].body.steps[0].label: must not be empty"
+    },
+    {
+      "about": "a status's text (not empty): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "status",
+            "body": {
+              "text": "T"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "status",
+            "target": "transcript",
+            "body": {
+              "text": "T",
+              "state": "working"
+            }
+          }
+        ]
+      },
+      "digest": "59c10498314c5c81",
+      "result": "ok 1 ops (blocks/1 #59c10498314c5c81)"
+    },
+    {
+      "about": "a status's text (not empty): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "status",
+            "body": {
+              "text": ""
+            }
+          }
+        ]
+      },
+      "error": "ops[0].body.text: must not be empty"
+    },
+    {
+      "about": "a diff's file (not empty): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "diff",
+            "body": {
+              "file": "f",
+              "state": "proposed"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "diff",
+            "target": "transcript",
+            "body": {
+              "file": "f",
+              "state": "proposed"
+            }
+          }
+        ]
+      },
+      "digest": "86b2449e1353df44",
+      "result": "ok 1 ops (blocks/1 #86b2449e1353df44)"
+    },
+    {
+      "about": "a diff's file (not empty): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "diff",
+            "body": {
+              "file": "",
+              "state": "proposed"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].body.file: must not be empty"
+    },
+    {
+      "about": "a diff's hunks, given (at least 1): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "diff",
+            "body": {
+              "file": "f",
+              "state": "proposed",
+              "hunks": [
+                {
+                  "id": "h0",
+                  "lines": [
+                    "+x"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "diff",
+            "target": "transcript",
+            "body": {
+              "file": "f",
+              "state": "proposed",
+              "hunks": [
+                {
+                  "id": "h0",
+                  "lines": [
+                    "+x"
+                  ],
+                  "state": "open"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "digest": "884674632e44d362",
+      "result": "ok 1 ops (blocks/1 #884674632e44d362)"
+    },
+    {
+      "about": "a diff's hunks, given (at least 1): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "diff",
+            "body": {
+              "file": "f",
+              "state": "proposed",
+              "hunks": []
+            }
+          }
+        ]
+      },
+      "error": "ops[0].body.hunks: at least 1 hunks"
+    },
+    {
+      "about": "a hunk's lines (at least 1): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "diff",
+            "body": {
+              "file": "f",
+              "state": "proposed",
+              "hunks": [
+                {
+                  "id": "h0",
+                  "lines": [
+                    "+x"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "diff",
+            "target": "transcript",
+            "body": {
+              "file": "f",
+              "state": "proposed",
+              "hunks": [
+                {
+                  "id": "h0",
+                  "lines": [
+                    "+x"
+                  ],
+                  "state": "open"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "digest": "884674632e44d362",
+      "result": "ok 1 ops (blocks/1 #884674632e44d362)"
+    },
+    {
+      "about": "a hunk's lines (at least 1): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "diff",
+            "body": {
+              "file": "f",
+              "state": "proposed",
+              "hunks": [
+                {
+                  "id": "h",
+                  "lines": []
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "ops[0].body.hunks[0].lines: at least 1 lines"
+    },
+    {
+      "about": "a note's text (not empty): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "note",
+            "body": {
+              "text": "x"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "note",
+            "target": "transcript",
+            "body": {
+              "text": "x"
+            }
+          }
+        ]
+      },
+      "digest": "18abc01f10905972",
+      "result": "ok 1 ops (blocks/1 #18abc01f10905972)"
+    },
+    {
+      "about": "a note's text (not empty): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "note",
+            "body": {
+              "text": ""
+            }
+          }
+        ]
+      },
+      "error": "ops[0].body.text: must not be empty"
+    },
+    {
+      "about": "a metric's label (not empty): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "metric",
+            "body": {
+              "label": "L",
+              "value": "1"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "metric",
+            "target": "transcript",
+            "body": {
+              "label": "L",
+              "value": "1",
+              "state": "neutral"
+            }
+          }
+        ]
+      },
+      "digest": "0ad529d04c156549",
+      "result": "ok 1 ops (blocks/1 #0ad529d04c156549)"
+    },
+    {
+      "about": "a metric's label (not empty): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "metric",
+            "body": {
+              "label": "",
+              "value": "1"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].body.label: must not be empty"
+    },
+    {
+      "about": "a metric's value (not empty): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "metric",
+            "body": {
+              "label": "L",
+              "value": "1"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "metric",
+            "target": "transcript",
+            "body": {
+              "label": "L",
+              "value": "1",
+              "state": "neutral"
+            }
+          }
+        ]
+      },
+      "digest": "0ad529d04c156549",
+      "result": "ok 1 ops (blocks/1 #0ad529d04c156549)"
+    },
+    {
+      "about": "a metric's value (not empty): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "metric",
+            "body": {
+              "label": "L",
+              "value": ""
+            }
+          }
+        ]
+      },
+      "error": "ops[0].body.value: must not be empty"
+    },
+    {
+      "about": "a file's path (not empty): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "file",
+            "body": {
+              "path": "p",
+              "state": "reading"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "file",
+            "target": "transcript",
+            "body": {
+              "path": "p",
+              "state": "reading"
+            }
+          }
+        ]
+      },
+      "digest": "94afff9072103312",
+      "result": "ok 1 ops (blocks/1 #94afff9072103312)"
+    },
+    {
+      "about": "a file's path (not empty): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "b",
+            "kind": "file",
+            "body": {
+              "path": "",
+              "state": "reading"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].body.path: must not be empty"
+    },
+    {
+      "about": "a patch's parts (at least 1): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "title": "t"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "title": "t"
+            }
+          }
+        ]
+      },
+      "digest": "4a89e58be81d157f",
+      "result": "ok 1 ops (blocks/1 #4a89e58be81d157f)"
+    },
+    {
+      "about": "a patch's parts (at least 1): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b"
+          }
+        ]
+      },
+      "error": "ops[0]: a patch needs set, append, remove, order or state"
+    },
+    {
+      "about": "an order's ids (at least 1): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "order": {
+              "steps": [
+                "a"
+              ]
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "order": {
+              "steps": [
+                "a"
+              ]
+            }
+          }
+        ]
+      },
+      "digest": "2226ec21ba4626f8",
+      "result": "ok 1 ops (blocks/1 #2226ec21ba4626f8)"
+    },
+    {
+      "about": "an order's ids (at least 1): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "order": {
+              "steps": []
+            }
+          }
+        ]
+      },
+      "error": "ops[0].order.steps: must be a list of item ids, in order"
+    },
+    {
+      "about": "steps one append adds (at least 1): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "append": {
+              "steps": [
+                {
+                  "id": "s0",
+                  "label": "L"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "append": {
+              "steps": [
+                {
+                  "id": "s0",
+                  "label": "L",
+                  "state": "todo"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "digest": "299acf9d0cdeb4a8",
+      "result": "ok 1 ops (blocks/1 #299acf9d0cdeb4a8)"
+    },
+    {
+      "about": "steps one append adds (at least 1): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "append": {
+              "steps": []
+            }
+          }
+        ]
+      },
+      "error": "ops[0].append.steps: at least 1 steps"
+    },
+    {
+      "about": "hunks one append adds (6): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "append": {
+              "hunks": [
+                {
+                  "id": "h0",
+                  "lines": [
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h1",
+                  "lines": [
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h2",
+                  "lines": [
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h3",
+                  "lines": [
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h4",
+                  "lines": [
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h5",
+                  "lines": [
+                    "+x"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "append": {
+              "hunks": [
+                {
+                  "id": "h0",
+                  "lines": [
+                    "+x"
+                  ],
+                  "state": "open"
+                },
+                {
+                  "id": "h1",
+                  "lines": [
+                    "+x"
+                  ],
+                  "state": "open"
+                },
+                {
+                  "id": "h2",
+                  "lines": [
+                    "+x"
+                  ],
+                  "state": "open"
+                },
+                {
+                  "id": "h3",
+                  "lines": [
+                    "+x"
+                  ],
+                  "state": "open"
+                },
+                {
+                  "id": "h4",
+                  "lines": [
+                    "+x"
+                  ],
+                  "state": "open"
+                },
+                {
+                  "id": "h5",
+                  "lines": [
+                    "+x"
+                  ],
+                  "state": "open"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "digest": "5d3b381a2862b20d",
+      "result": "ok 1 ops (blocks/1 #5d3b381a2862b20d)"
+    },
+    {
+      "about": "hunks one append adds (6): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "append": {
+              "hunks": [
+                {
+                  "id": "h0",
+                  "lines": [
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h1",
+                  "lines": [
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h2",
+                  "lines": [
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h3",
+                  "lines": [
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h4",
+                  "lines": [
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h5",
+                  "lines": [
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h6",
+                  "lines": [
+                    "+x"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "ops[0].append.hunks: at most 6 hunks (got 7)"
+    },
+    {
+      "about": "hunks one append adds (at least 1): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "append": {
+              "hunks": [
+                {
+                  "id": "h0",
+                  "lines": [
+                    "+x"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "append": {
+              "hunks": [
+                {
+                  "id": "h0",
+                  "lines": [
+                    "+x"
+                  ],
+                  "state": "open"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "digest": "6151e19307dae8e7",
+      "result": "ok 1 ops (blocks/1 #6151e19307dae8e7)"
+    },
+    {
+      "about": "hunks one append adds (at least 1): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "append": {
+              "hunks": []
+            }
+          }
+        ]
+      },
+      "error": "ops[0].append.hunks: at least 1 hunks"
+    },
+    {
+      "about": "lines in all one append of hunks adds (120): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "append": {
+              "hunks": [
+                {
+                  "id": "h0",
+                  "lines": [
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h1",
+                  "lines": [
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h2",
+                  "lines": [
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h3",
+                  "lines": [
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h4",
+                  "lines": [
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h5",
+                  "lines": [
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "append": {
+              "hunks": [
+                {
+                  "id": "h0",
+                  "lines": [
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x"
+                  ],
+                  "state": "open"
+                },
+                {
+                  "id": "h1",
+                  "lines": [
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x"
+                  ],
+                  "state": "open"
+                },
+                {
+                  "id": "h2",
+                  "lines": [
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x"
+                  ],
+                  "state": "open"
+                },
+                {
+                  "id": "h3",
+                  "lines": [
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x"
+                  ],
+                  "state": "open"
+                },
+                {
+                  "id": "h4",
+                  "lines": [
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x"
+                  ],
+                  "state": "open"
+                },
+                {
+                  "id": "h5",
+                  "lines": [
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x"
+                  ],
+                  "state": "open"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "digest": "c278f785588fe6df",
+      "result": "ok 1 ops (blocks/1 #c278f785588fe6df)"
+    },
+    {
+      "about": "lines in all one append of hunks adds (120): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "append": {
+              "hunks": [
+                {
+                  "id": "h0",
+                  "lines": [
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h1",
+                  "lines": [
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h2",
+                  "lines": [
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h3",
+                  "lines": [
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h4",
+                  "lines": [
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x"
+                  ]
+                },
+                {
+                  "id": "h5",
+                  "lines": [
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x",
+                    "+x"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "ops[0].append.hunks: at most 120 lines in all (got 121)"
+    },
+    {
+      "about": "lines one append adds to a hunk (at least 1): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "append": {
+              "hunks.h1.lines": [
+                "+x"
+              ]
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "append": {
+              "hunks.h1.lines": [
+                "+x"
+              ]
+            }
+          }
+        ]
+      },
+      "digest": "39463a60cc18788c",
+      "result": "ok 1 ops (blocks/1 #39463a60cc18788c)"
+    },
+    {
+      "about": "lines one append adds to a hunk (at least 1): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "append": {
+              "hunks.h1.lines": []
+            }
+          }
+        ]
+      },
+      "error": "ops[0].append.\"hunks.h1.lines\": at least 1 lines"
+    },
+    {
+      "about": "numbers one append adds to a series (at least 1): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "append": {
+              "series": [
+                0.5
+              ]
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "append": {
+              "series": [
+                0.5
+              ]
+            }
+          }
+        ]
+      },
+      "digest": "abe7e01d02909ff5",
+      "result": "ok 1 ops (blocks/1 #abe7e01d02909ff5)"
+    },
+    {
+      "about": "numbers one append adds to a series (at least 1): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "append": {
+              "series": []
+            }
+          }
+        ]
+      },
+      "error": "ops[0].append.series: at least 1 numbers"
+    },
+    {
+      "about": "a title, set by a patch (80 characters): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "digest": "68639b1d98d1e3d0",
+      "result": "ok 1 ops (blocks/1 #68639b1d98d1e3d0)"
+    },
+    {
+      "about": "a title, set by a patch (80 characters): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].set.title: at most 80 characters (got 81)"
+    },
+    {
+      "about": "a step's label, set by a patch (100 characters): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "steps.a.label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "steps.a.label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "digest": "68a695b45083065d",
+      "result": "ok 1 ops (blocks/1 #68a695b45083065d)"
+    },
+    {
+      "about": "a step's label, set by a patch (100 characters): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "steps.a.label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].set.\"steps.a.label\": at most 100 characters (got 101)"
+    },
+    {
+      "about": "a step's label, set by a patch (not empty): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "steps.a.label": "x"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "steps.a.label": "x"
+            }
+          }
+        ]
+      },
+      "digest": "71dae6dbe852aefc",
+      "result": "ok 1 ops (blocks/1 #71dae6dbe852aefc)"
+    },
+    {
+      "about": "a step's label, set by a patch (not empty): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "steps.a.label": ""
+            }
+          }
+        ]
+      },
+      "error": "ops[0].set.\"steps.a.label\": must not be empty"
+    },
+    {
+      "about": "a step's note, set by a patch (80 characters): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "steps.a.note": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "steps.a.note": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "digest": "c2ff9ffa4b3fc776",
+      "result": "ok 1 ops (blocks/1 #c2ff9ffa4b3fc776)"
+    },
+    {
+      "about": "a step's note, set by a patch (80 characters): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "steps.a.note": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].set.\"steps.a.note\": at most 80 characters (got 81)"
+    },
+    {
+      "about": "a status's detail, set by a patch (120 characters): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "detail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "detail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "digest": "4a3b113f483f21cb",
+      "result": "ok 1 ops (blocks/1 #4a3b113f483f21cb)"
+    },
+    {
+      "about": "a status's detail, set by a patch (120 characters): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "detail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].set.detail: at most 120 characters (got 121)"
+    },
+    {
+      "about": "a diff's file, set by a patch (200 characters): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "file": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "file": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "digest": "293a752dbbe90874",
+      "result": "ok 1 ops (blocks/1 #293a752dbbe90874)"
+    },
+    {
+      "about": "a diff's file, set by a patch (200 characters): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "file": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].set.file: at most 200 characters (got 201)"
+    },
+    {
+      "about": "a diff's file, set by a patch (not empty): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "file": "x"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "file": "x"
+            }
+          }
+        ]
+      },
+      "digest": "58bf15afb6caa0b6",
+      "result": "ok 1 ops (blocks/1 #58bf15afb6caa0b6)"
+    },
+    {
+      "about": "a diff's file, set by a patch (not empty): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "file": ""
+            }
+          }
+        ]
+      },
+      "error": "ops[0].set.file: must not be empty"
+    },
+    {
+      "about": "a hunk's at, set by a patch (80 characters): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "hunks.h.at": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "hunks.h.at": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "digest": "09cb29a169309f28",
+      "result": "ok 1 ops (blocks/1 #09cb29a169309f28)"
+    },
+    {
+      "about": "a hunk's at, set by a patch (80 characters): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "hunks.h.at": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].set.\"hunks.h.at\": at most 80 characters (got 81)"
+    },
+    {
+      "about": "a status's or a note's text, set by a patch (1500 characters): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "digest": "9a5670aaad33a838",
+      "result": "ok 1 ops (blocks/1 #9a5670aaad33a838)"
+    },
+    {
+      "about": "a status's or a note's text, set by a patch (1500 characters): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].set.text: at most 1500 characters (got 1501); split it over notes"
+    },
+    {
+      "about": "a status's or a note's text, set by a patch (not empty): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "text": "x"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "text": "x"
+            }
+          }
+        ]
+      },
+      "digest": "5411deb3c7a6cbba",
+      "result": "ok 1 ops (blocks/1 #5411deb3c7a6cbba)"
+    },
+    {
+      "about": "a status's or a note's text, set by a patch (not empty): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "text": ""
+            }
+          }
+        ]
+      },
+      "error": "ops[0].set.text: must not be empty"
+    },
+    {
+      "about": "a metric's label, set by a patch (60 characters): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "digest": "0478d2a7ffd1c2be",
+      "result": "ok 1 ops (blocks/1 #0478d2a7ffd1c2be)"
+    },
+    {
+      "about": "a metric's label, set by a patch (60 characters): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].set.label: at most 60 characters (got 61)"
+    },
+    {
+      "about": "a metric's label, set by a patch (not empty): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "label": "x"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "label": "x"
+            }
+          }
+        ]
+      },
+      "digest": "57eca7b42e1c0553",
+      "result": "ok 1 ops (blocks/1 #57eca7b42e1c0553)"
+    },
+    {
+      "about": "a metric's label, set by a patch (not empty): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "label": ""
+            }
+          }
+        ]
+      },
+      "error": "ops[0].set.label: must not be empty"
+    },
+    {
+      "about": "a metric's value, set by a patch (16 characters): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "value": "xxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "value": "xxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "digest": "8415c0d4477051e9",
+      "result": "ok 1 ops (blocks/1 #8415c0d4477051e9)"
+    },
+    {
+      "about": "a metric's value, set by a patch (16 characters): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "value": "xxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].set.value: at most 16 characters (got 17)"
+    },
+    {
+      "about": "a metric's value, set by a patch (not empty): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "value": "x"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "value": "x"
+            }
+          }
+        ]
+      },
+      "digest": "0c016474286215c8",
+      "result": "ok 1 ops (blocks/1 #0c016474286215c8)"
+    },
+    {
+      "about": "a metric's value, set by a patch (not empty): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "value": ""
+            }
+          }
+        ]
+      },
+      "error": "ops[0].set.value: must not be empty"
+    },
+    {
+      "about": "a metric's was, set by a patch (16 characters): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "was": "xxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "was": "xxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "digest": "a63dfeb60dbfb5a0",
+      "result": "ok 1 ops (blocks/1 #a63dfeb60dbfb5a0)"
+    },
+    {
+      "about": "a metric's was, set by a patch (16 characters): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "was": "xxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].set.was: at most 16 characters (got 17)"
+    },
+    {
+      "about": "a metric's unit, set by a patch (16 characters): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "unit": "xxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "unit": "xxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "digest": "bb74c804fc5ae7e4",
+      "result": "ok 1 ops (blocks/1 #bb74c804fc5ae7e4)"
+    },
+    {
+      "about": "a metric's unit, set by a patch (16 characters): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "unit": "xxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].set.unit: at most 16 characters (got 17)"
+    },
+    {
+      "about": "a file's path, set by a patch (200 characters): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "path": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "path": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "digest": "5272a043d688e378",
+      "result": "ok 1 ops (blocks/1 #5272a043d688e378)"
+    },
+    {
+      "about": "a file's path, set by a patch (200 characters): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "path": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].set.path: at most 200 characters (got 201)"
+    },
+    {
+      "about": "a file's path, set by a patch (not empty): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "path": "x"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "path": "x"
+            }
+          }
+        ]
+      },
+      "digest": "9ce334ba89cdd7e7",
+      "result": "ok 1 ops (blocks/1 #9ce334ba89cdd7e7)"
+    },
+    {
+      "about": "a file's path, set by a patch (not empty): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "path": ""
+            }
+          }
+        ]
+      },
+      "error": "ops[0].set.path: must not be empty"
+    },
+    {
+      "about": "a file's note, set by a patch (80 characters): at the bound",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "note": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "normalized": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "note": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "digest": "a3eb69f435b1d4ce",
+      "result": "ok 1 ops (blocks/1 #a3eb69f435b1d4ce)"
+    },
+    {
+      "about": "a file's note, set by a patch (80 characters): one past it",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "b",
+            "set": {
+              "note": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].set.note: at most 80 characters (got 81)"
     }
   ]
 }

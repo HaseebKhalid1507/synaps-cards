@@ -306,7 +306,7 @@ impl ListSpec {
                 Appended::Hunks(hunks)
             }
             ListSpec::Lines => Appended::Lines(diff_lines(v, path, 1)?),
-            ListSpec::Series => Appended::Series(series(v, path, 1)?),
+            ListSpec::Series => Appended::Series(series(v, path, SeriesIn::Append)?),
         })
     }
 }

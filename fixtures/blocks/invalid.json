@@ -738,7 +738,7 @@
           }
         ]
       },
-      "error": "ops[0].run: folds this call's tool run; give it without id or ids"
+      "error": "ops[0].run: folds this call's tool run; give it without id, or leave run and summary out"
     },
     {
       "about": "collapse: nothing named",
@@ -766,6 +766,116 @@
         ]
       },
       "error": "ops[0].ids: give id or ids, not both"
+    },
+    {
+      "about": "collapse: a summary on a block's collapse",
+      "input": {
+        "ops": [
+          {
+            "op": "collapse",
+            "id": "b",
+            "summary": "Done"
+          }
+        ]
+      },
+      "error": "ops[0].summary: titles a run; leave it out, or give it with run:true and without id"
+    },
+    {
+      "about": "collapse: a summary on a block opened",
+      "input": {
+        "ops": [
+          {
+            "op": "collapse",
+            "id": "b",
+            "open": true,
+            "summary": "Done"
+          }
+        ]
+      },
+      "error": "ops[0].summary: titles a run; leave it out, or give it with run:true and without id or open"
+    },
+    {
+      "about": "collapse: a run with a block opened",
+      "input": {
+        "ops": [
+          {
+            "op": "collapse",
+            "id": "b",
+            "open": true,
+            "summary": "Done",
+            "run": true
+          }
+        ]
+      },
+      "error": "ops[0].run: folds this call's tool run; give it without id or open, or leave run and summary out"
+    },
+    {
+      "about": "collapse: a run opened",
+      "input": {
+        "ops": [
+          {
+            "op": "collapse",
+            "open": true,
+            "summary": "Done",
+            "run": true
+          }
+        ]
+      },
+      "error": "ops[0].open: opens blocks, not a run; leave it out"
+    },
+    {
+      "about": "collapse: a run opened, with no summary",
+      "input": {
+        "ops": [
+          {
+            "op": "collapse",
+            "run": true,
+            "open": true
+          }
+        ]
+      },
+      "error": "ops[0].open: opens blocks, not a run; leave it out and give the run a summary"
+    },
+    {
+      "about": "collapse: a run with blocks, with no summary",
+      "input": {
+        "ops": [
+          {
+            "op": "collapse",
+            "run": true,
+            "ids": [
+              "a",
+              "b"
+            ]
+          }
+        ]
+      },
+      "error": "ops[0].run: folds this call's tool run; give it a summary and no ids, or leave run out"
+    },
+    {
+      "about": "collapse: a summary with open alone",
+      "input": {
+        "ops": [
+          {
+            "op": "collapse",
+            "open": true,
+            "summary": "Done"
+          }
+        ]
+      },
+      "error": "ops[0].summary: titles a run; give it with run:true and without open"
+    },
+    {
+      "about": "collapse: a summary, run not given",
+      "input": {
+        "ops": [
+          {
+            "op": "collapse",
+            "summary": "Done"
+          }
+        ]
+      },
+      "error": "ops[0].summary: titles a run; give it with run:true"
     },
     {
       "about": "merge: a card as into (into names a block; a card among the ids is the fold's to skip)",
@@ -862,7 +972,12 @@
             "id": "p",
             "kind": "plan",
             "body": {
-              "items": []
+              "items": [
+                {
+                  "id": "a",
+                  "label": "A"
+                }
+              ]
             }
           }
         ]
@@ -1350,6 +1465,292 @@
         ]
       },
       "error": "ops[0].body.line: must be a whole number of at least 1 that fits 64 bits (got 0)"
+    },
+    {
+      "about": "plan: a step's unknown key",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "plan",
+            "kind": "plan",
+            "body": {
+              "steps": [
+                {
+                  "id": "a",
+                  "label": "A",
+                  "done": true
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "ops[0].body.steps[0].done: unknown key; a step takes id, label, state and note"
+    },
+    {
+      "about": "status: an unknown key",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "status",
+            "kind": "status",
+            "body": {
+              "text": "Building",
+              "eta": "2m"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].body.eta: unknown key; a status takes text, detail, progress and state"
+    },
+    {
+      "about": "status: progress's unknown key",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "status",
+            "kind": "status",
+            "body": {
+              "text": "Building",
+              "progress": {
+                "n": 1,
+                "of": 3,
+                "unit": "files"
+              }
+            }
+          }
+        ]
+      },
+      "error": "ops[0].body.progress.unit: unknown key; progress takes n and of"
+    },
+    {
+      "about": "diff: an unknown key",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "diff",
+            "kind": "diff",
+            "body": {
+              "file": "src/a.rs",
+              "state": "editing",
+              "from": "edits",
+              "lang": "rust"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].body.lang: unknown key; a diff takes file, state, from and hunks"
+    },
+    {
+      "about": "diff: a hunk's unknown key",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "diff",
+            "kind": "diff",
+            "body": {
+              "file": "src/a.rs",
+              "state": "proposed",
+              "hunks": [
+                {
+                  "id": "h1",
+                  "at": "rotate()",
+                  "lines": [
+                    "+ let _g = slot.lock().await;"
+                  ],
+                  "why": "a race"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "ops[0].body.hunks[0].why: unknown key; a hunk takes id, at, lines and state"
+    },
+    {
+      "about": "metric: an unknown key",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "metric",
+            "kind": "metric",
+            "body": {
+              "label": "Tests",
+              "value": "12",
+              "state": "ok",
+              "trend": "up"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].body.trend: unknown key; a metric takes label, value, was, unit, series and state"
+    },
+    {
+      "about": "file: an unknown key",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "file",
+            "kind": "file",
+            "body": {
+              "path": "src/a.rs",
+              "state": "editing",
+              "lang": "rust"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].body.lang: unknown key; a file takes path, line, note and state"
+    },
+    {
+      "about": "patch: an unknown key",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "plan",
+            "set": {
+              "title": "Ship it"
+            },
+            "why": "renamed"
+          }
+        ]
+      },
+      "error": "ops[0].why: unknown key; a patch takes id, set, append, remove, order and state"
+    },
+    {
+      "about": "collapse: an unknown key",
+      "input": {
+        "ops": [
+          {
+            "op": "collapse",
+            "id": "b",
+            "why": "done"
+          }
+        ]
+      },
+      "error": "ops[0].why: unknown key; a collapse takes id, ids, open, run and summary"
+    },
+    {
+      "about": "merge: an unknown key",
+      "input": {
+        "ops": [
+          {
+            "op": "merge",
+            "into": "research",
+            "ids": [
+              "a",
+              "b"
+            ],
+            "open": true
+          }
+        ]
+      },
+      "error": "ops[0].open: unknown key; a merge takes into, title and ids"
+    },
+    {
+      "about": "move: an unknown key",
+      "input": {
+        "ops": [
+          {
+            "op": "move",
+            "id": "plan",
+            "target": "rail",
+            "why": "pinned"
+          }
+        ]
+      },
+      "error": "ops[0].why: unknown key; a move takes id, target, slot and at"
+    },
+    {
+      "about": "remove: an unknown key",
+      "input": {
+        "ops": [
+          {
+            "op": "remove",
+            "id": "tests",
+            "open": false
+          }
+        ]
+      },
+      "error": "ops[0].open: unknown key; a remove takes id, ids and why"
+    },
+    {
+      "about": "put: not a kind",
+      "input": {
+        "ops": [
+          {
+            "op": "put",
+            "id": "s",
+            "kind": "chart",
+            "body": {
+              "text": "Tests pass"
+            }
+          }
+        ]
+      },
+      "error": "ops[0].kind: \"chart\" is not a kind; use plan, status, diff, note, metric or file"
+    },
+    {
+      "about": "patch: an append to a step",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "plan",
+            "append": {
+              "steps.fix": [
+                {
+                  "id": "verify",
+                  "label": "Verify in staging"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "ops[0].append.\"steps.fix\": names an item; append to its list (steps) or to its lines (hunks.h1.lines)"
+    },
+    {
+      "about": "patch: an append to a hunk",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "proposal",
+            "append": {
+              "hunks.h1": [
+                "+ drop(_g);"
+              ]
+            }
+          }
+        ]
+      },
+      "error": "ops[0].append.\"hunks.h1\": names an item; append to its list (steps) or to its lines (hunks.h1.lines)"
+    },
+    {
+      "about": "patch: a set of a step",
+      "input": {
+        "ops": [
+          {
+            "op": "patch",
+            "id": "plan",
+            "set": {
+              "steps.fix": {
+                "label": "Serialize rotate()"
+              }
+            }
+          }
+        ]
+      },
+      "error": "ops[0].set.\"steps.fix\": names an item; set one of its fields, like steps.fix.label"
     }
   ]
 }

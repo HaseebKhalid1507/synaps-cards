@@ -159,4 +159,8 @@ impl Rate {
 }
 
 #[cfg(test)]
+mod advice;
+#[cfg(test)]
+mod limits;
+#[cfg(test)]
 mod tests;

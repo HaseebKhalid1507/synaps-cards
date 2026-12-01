@@ -233,7 +233,7 @@ fn a_host_session_with_blocks() {
     let mut ext = Ext::start();
     let init = initialize_with(&mut ext, json!({ "blocks": "true" }), &["ui", "block"]);
     let block = &init["result"]["capabilities"]["tools"][1];
-    assert!(block["description"].as_str().unwrap().starts_with("Keep a few living blocks in the user's desktop app"));
+    assert!(block["description"].as_str().unwrap().starts_with("Living blocks in the user's desktop app"));
     assert_eq!(block["input_schema"], serde_json::from_str::<Value>(cards_spec::block::SCHEMA).unwrap());
     let chat = Some(json!({ "actor": ACTOR, "group": GROUP }));
     let session = json!("20261126-161500-b3b3");
