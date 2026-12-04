@@ -254,6 +254,7 @@ const CASES: &[(&str, fn())] = &[
     ("users_copy_through_a_link", users_copy_through_a_link),
     ("no_record_at_all", no_record_at_all),
     ("two_cards_processes_one_store", two_cards_processes_one_store),
+    ("two_cards_processes_discover_together", two_cards_processes_discover_together),
     ("reused_pid_alone", reused_pid_alone),
     ("reused_pid_beside_the_parents", reused_pid_beside_the_parents),
     ("parents_record_late_8s", parents_record_late_8s),
@@ -446,13 +447,21 @@ fn no_record_at_all() {
 }
 
 /// Two cards processes on one store: the second writes nothing and says
-/// who owns it, and takes over within 5 s of the first stopping. The
-/// first owns the store before the second starts (its call made it), so
-/// which owns it isn't a race of two discoveries (CI at 352271b: the
-/// second's won).
+/// who owns it. Once the first is killed, the second's keeper takes the
+/// lock with no call to prompt it, and its next call makes the page at
+/// r1. The first owns the store before the second starts (its call made
+/// it), so which owns it isn't a race of two discoveries (CI at 352271b:
+/// the second's won). That race's interleavings are forced by the store's
+/// first-open tests; `two_cards_processes_discover_together` only checks,
+/// end to end, that two discoveries close together leave one owner.
+///
+/// The timing, as it is (Shady, Round 3): the lock is read 5.6 s after the
+/// kill, a keeper round (5 s) and 0.6 s. That bounds the takeover by
+/// 5.6 s, not by exactly 5 s.
 fn two_cards_processes_one_store() {
     let home = Home::new("two");
     let cwd = home.cwd();
+    let lock = home.base().join("pages/.lock");
     let ev = run(&plan(
         &home,
         vec![record(&home.run(), "daemon", None, "welcome")],
@@ -464,17 +473,72 @@ fn two_cards_processes_one_store() {
             json!({ "call": 1, "input": make("two"), "cwd": cwd }),
             json!({ "kill": 0 }),
             json!({ "sleep": 5600 }),
+            json!({ "read": lock }),
             json!({ "call": 1, "input": make("two"), "cwd": cwd }),
         ],
     ));
     let c = calls(&ev);
-    let first_pid = ev.iter().find(|e| e["ev"] == "pid" && e["child"] == 0).unwrap()["pid"].as_u64().unwrap();
+    let pid = |k: u64| ev.iter().find(|e| e["ev"] == "pid" && e["child"] == k).unwrap()["pid"].as_u64().unwrap();
+    let first_pid = pid(0);
     assert!(ok(c[0]), "{}", c[0]);
     assert_eq!(text(c[1]), format!("cards_page: another cards process owns this profile's pages (pid {first_pid})"));
+    // The keeper's takeover, before any call of the second's after the kill.
+    let read = ev.iter().find(|e| e["ev"] == "read").unwrap()["text"].as_str().unwrap().trim().to_string();
+    assert_eq!(read, pid(1).to_string(), "the second didn't take the lock within 5.6 s of the kill");
     // Nothing was written then: the takeover's call makes it, at r1.
     assert!(ok(c[2]), "{}", c[2]);
     assert!(text(c[2]).starts_with("ok two r1 base="), "{}", text(c[2]));
     assert!(!text(c[2]).contains("already applied"), "{}", text(c[2]));
+}
+
+/// Two cards processes on a profile with no store, both running before
+/// either is initialized. They're initialized one after the other, with
+/// no barrier: the first's `initialize` is answered, and its discovery
+/// begun in the background, before the second's is sent. So the two first
+/// opens may overlap, but nothing makes them, and the first has a head
+/// start. This isn't deterministic concurrent-start coverage (Shady, on
+/// #20): the store's first-open tests force each interleaving
+/// (`a_competing_creation_after_each_absence_...`). What this checks, end
+/// to end, is that whichever wins, exactly one owns the store: one call
+/// makes its page, the other's is refused naming the winner's pid, the
+/// lock names it, and there is one store with that one page.
+fn two_cards_processes_discover_together() {
+    let home = Home::new("together");
+    let cwd = home.cwd();
+    let pages = home.base().join("pages");
+    let ev = run(&plan(
+        &home,
+        vec![record(&home.run(), "daemon", None, "welcome")],
+        vec![
+            json!({ "spawn": 1 }),
+            json!({ "init": 0 }),
+            json!({ "init": 1 }),
+            call(make("one"), &cwd),
+            json!({ "call": 1, "input": make("two"), "cwd": cwd }),
+            json!({ "read": pages.join(".lock") }),
+        ],
+    ));
+    let c = calls(&ev);
+    let pid = |k: u64| ev.iter().find(|e| e["ev"] == "pid" && e["child"] == k).unwrap()["pid"].as_u64().unwrap();
+    let busy = |p: u64| format!("cards_page: another cards process owns this profile's pages (pid {p})");
+    let (owner, made) = match (ok(c[0]), ok(c[1])) {
+        (true, false) => {
+            assert_eq!(text(c[1]), busy(pid(0)));
+            (pid(0), "one")
+        }
+        (false, true) => {
+            assert_eq!(text(c[0]), busy(pid(1)));
+            (pid(1), "two")
+        }
+        _ => panic!("not exactly one owner: {} / {}", c[0], c[1]),
+    };
+    println!("two_cards_processes_discover_together: the {} child owns the store", if made == "one" { "first" } else { "second" });
+    let read = ev.iter().find(|e| e["ev"] == "read").unwrap()["text"].as_str().unwrap().trim().to_string();
+    assert_eq!(read, owner.to_string());
+    let mut names: Vec<String> = fs::read_dir(&pages).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert!(names.contains(&"store.json".to_string()) && names.contains(&made.to_string()), "{names:?}");
+    assert!(!names.iter().any(|n| n == if made == "one" { "two" } else { "one" } || n.contains(".tmp.")), "{names:?}");
 }
 
 /// Proof case 1, alone: a dead daemon's record of another profile names

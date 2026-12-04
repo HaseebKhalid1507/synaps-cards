@@ -1828,3 +1828,5 @@ fn an_unreadable_store_record_is_refused_and_left() {
     assert!(matches!(&r, Err(OpenError::Io(m)) if m.starts_with("Permission denied")), "{:?}", r.err());
     assert_eq!(names(), before);
 }
+
+mod first_open;
