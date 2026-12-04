@@ -658,7 +658,7 @@ fn a_version_names_every_revision_a_page_reaches() {
     assert_eq!(e.to_string(), "base: p is at r999999999, the last a version can name: make a new page");
     assert!(!change(&p, json!({"title":"P"}), CONV, 2).unwrap().changed, "no change is still no change");
     v["rev"] = json!(ids::REV_MAX + 1);
-    assert_eq!(Page::parse(&v).unwrap_err().to_string(), "rev: at most 999999999");
+    assert_eq!(Page::parse(&v).unwrap_err().to_string(), "rev: must be a whole number from 1 to 999999999 (got 1000000000)");
 }
 
 #[test]
@@ -1415,4 +1415,166 @@ fn the_decoder_at_each_cap() {
     assert!(Tree::Num(9_999_999_999_999_998.0).to_value().is_i64());
     assert!(Tree::Num(1e16).to_value().is_f64());
     assert!(Tree::Num(-3.0).to_value().is_i64() && Tree::Num(2.5).to_value().is_f64());
+}
+
+// ── Round 2 (Shady's review of R1a) ───────────────────────────────────────
+
+/// A page record with `n` file sources, each with its `by`.
+fn with_sources(v: &Value, n: usize) -> Value {
+    let mut w = v.clone();
+    w["sources"] = Value::Object(
+        (0..n).map(|i| (format!("a{i}"), json!({"from": "file", "path": "a.json", "read": "json", "every": 5, "by": CONV}))).collect(),
+    );
+    w
+}
+
+#[test]
+fn a_record_holds_at_most_eight_sources() {
+    // R1a-P2-4: the record path checked no count.
+    let v = create(json!({"page":"p","title":"P"})).to_value();
+    assert!(Page::parse(&with_sources(&v, SOURCES_MAX)).is_ok());
+    let nine = with_sources(&v, SOURCES_MAX + 1);
+    assert_eq!(Page::parse(&nine).unwrap_err().to_string(), "sources: at most 8 a page (got 9); remove one");
+    // Followed: the ninth removed, it reads.
+    let mut fixed = nine.clone();
+    fixed["sources"].as_object_mut().unwrap().remove("a8");
+    assert!(Page::parse(&fixed).is_ok());
+    // The shared check says it too, whoever built the page.
+    let mut p = Page::parse(&with_sources(&v, SOURCES_MAX)).unwrap();
+    let extra = p.sources["a0"].clone();
+    p.sources.insert("z".into(), extra);
+    assert_eq!(p.check().unwrap_err().to_string(), "sources: at most 8 a page (got 9); remove one");
+}
+
+#[test]
+fn revisions_stay_inside_what_a_version_names() {
+    // R1a-P2-5: a block's rev and a receipt's took any u32.
+    let p = create(json!({"page":"p","title":"P","ops":[{"op":"put","id":"m","kind":"markdown","body":{"text":"x"}}]}));
+    let v = p.to_value();
+    let parse = |f: &dyn Fn(&mut Value)| {
+        let mut w = v.clone();
+        f(&mut w);
+        Page::parse(&w).map_err(|e| e.to_string())
+    };
+    // Shady's reproduction: a block at u32::MAX on an r1 page is refused,
+    // past its page's or past what a version names; a block at its page's
+    // revision reads.
+    assert_eq!(
+        parse(&|w| w["blocks"][0]["rev"] = json!(u32::MAX)).unwrap_err(),
+        "blocks[0].rev: must be a whole number from 1 to 999999999 (got 4294967295)"
+    );
+    assert_eq!(
+        parse(&|w| w["blocks"][0]["rev"] = json!(2)).unwrap_err(),
+        "blocks.m.rev: r2 is past the page's r1; a block's revision is at most its page's"
+    );
+    let top = parse(&|w| {
+        w["rev"] = json!(ids::REV_MAX);
+        w["blocks"][0]["rev"] = json!(ids::REV_MAX);
+    })
+    .unwrap();
+    assert_eq!(top.blocks[0].rev, ids::REV_MAX);
+    // A page whose block is past it, however it was built, takes an
+    // ordinary change as a refusal: never a trap, never a wrap.
+    let mut bad = p.clone();
+    bad.blocks[0].rev = u32::MAX;
+    let past = |b: u32, r: u32| format!("blocks.m.rev: r{b} is past the page's r{r}; a block's revision is at most its page's");
+    assert_eq!(bad.check().unwrap_err().to_string(), past(u32::MAX, 1));
+    let e = change(&bad, json!({"ops":[{"op":"patch","id":"m","set":{"text":"y"}}]}), CONV, 2).unwrap_err();
+    assert_eq!(e.to_string(), past(u32::MAX, 2));
+    bad.blocks[0].rev = 0;
+    assert_eq!(bad.check().unwrap_err().to_string(), "blocks.m.rev: must be 1 to the page's r1");
+    bad.blocks[0].rev = 1;
+    bad.rev = 0;
+    assert_eq!(bad.check().unwrap_err().to_string(), "rev: must be a whole number from 1 to 999999999 (got 0)");
+    bad.rev = ids::REV_MAX + 1;
+    assert_eq!(bad.check().unwrap_err().to_string(), "rev: must be a whole number from 1 to 999999999 (got 1000000000)");
+    // One below the last, a change moves both to the last, and no further.
+    let mut near = p.clone();
+    near.rev = ids::REV_MAX - 1;
+    near.blocks[0].rev = ids::REV_MAX - 1;
+    let last = change(&near, json!({"ops":[{"op":"patch","id":"m","set":{"text":"y"}}]}), CONV, 2).unwrap().page;
+    assert_eq!((last.rev, last.blocks[0].rev), (ids::REV_MAX, ids::REV_MAX));
+    assert!(change(&last, json!({"ops":[{"op":"patch","id":"m","set":{"text":"z"}}]}), CONV, 3).is_err());
+    // A receipt's base and rev, in a page and in a deletion record.
+    let mut q = change(&p, json!({"title":"Q"}), CONV, 2).unwrap().page.to_value();
+    for (k, last) in [("base", ids::REV_MAX - 1), ("rev", ids::REV_MAX)] {
+        q["receipts"][0][k] = json!(last);
+        assert!(Page::parse(&q).is_ok(), "{k}");
+    }
+    for k in ["base", "rev"] {
+        let mut r = q.clone();
+        r["receipts"][0][k] = json!(ids::REV_MAX + 1);
+        let want = format!("receipts[0].{k}: must be a whole number from 1 to 999999999 (got 1000000000)");
+        assert_eq!(Page::parse(&r).unwrap_err().to_string(), want);
+    }
+    let gone = Gone {
+        id: p.id.clone(),
+        inc: p.inc,
+        by: By::Agent,
+        state: GoneState::Gone,
+        at_ms: 1,
+        cwd: CWD.into(),
+        created: Created::Lost,
+        receipts: vec![super::model::Receipt { did: super::model::Did::Delete, ..receipt(ids::REV_MAX) }],
+        content: Some(GoneContent { hold: false, until_ms: 2, rev: ids::REV_MAX, title: "P".into() }),
+    };
+    let g = serde_json::to_value(&gone).unwrap();
+    assert_eq!(Gone::parse(&g).unwrap(), gone);
+    for at in ["/rev", "/receipts/0/rev", "/receipts/0/base"] {
+        let mut b = g.clone();
+        *b.pointer_mut(at).unwrap() = json!(ids::REV_MAX + 1);
+        let want = format!("{}: must be a whole number from 1 to 999999999 (got 1000000000)", at[1..].replace("/0/", "[0]."));
+        assert_eq!(Gone::parse(&b).unwrap_err().to_string(), want);
+    }
+}
+
+#[test]
+fn a_marker_is_inside_its_bound_whatever_its_ids_and_folder() {
+    // R1a-P2-6: a conversation id of quotes or backslashes doubled in JSON.
+    for c in ["\"", "\\", "a\"b", "a\\b"] {
+        assert_eq!(Conv::parse(c), None, "{c}");
+    }
+    // Every id that reads is written as it is: JSON escapes nothing in it.
+    for b in 0u8..=127 {
+        let s = (b as char).to_string().repeat(ids::CONV_MAX);
+        if let Some(c) = Conv::parse(&s) {
+            assert_eq!(serde_json::to_string(&c).unwrap(), format!("\"{s}\""), "{b}");
+        }
+    }
+    // The widest marker: every id and number at its longest, with any byte
+    // a conversation may hold; its folder escaped as widely as JSON does.
+    let wide_cwd = format!("/{}", "\u{1}\"\\".repeat(1365));
+    assert!(wide_cwd.len() <= record::CWD_MAX);
+    for b in 0u8..=127 {
+        let Some(long) = Conv::parse(&(b as char).to_string().repeat(ids::CONV_MAX)) else { continue };
+        for cwd in [CWD.to_string(), wide_cwd.clone()] {
+            let worst = Gone {
+                id: PageId::parse(&"p".repeat(PAGE_ID_MAX)).unwrap(),
+                inc: inc(),
+                by: By::Agent,
+                state: GoneState::Purged,
+                at_ms: u64::MAX,
+                cwd: cwd.clone(),
+                created: Created::Kept {
+                    digest: crate::digest::Digest::parse("0123456789abcdef").unwrap(),
+                    conv: long.clone(),
+                    at_ms: u64::MAX,
+                },
+                receipts: (0..record::GONE_RECEIPTS_MAX)
+                    .map(|_| super::model::Receipt {
+                        conv: long.clone(),
+                        base: ids::REV_MAX - 1,
+                        rev: ids::REV_MAX,
+                        at_ms: u64::MAX,
+                        ..receipt(ids::REV_MAX)
+                    })
+                    .collect(),
+                content: None,
+            };
+            let v = serde_json::to_value(&worst).unwrap();
+            assert_eq!(Gone::parse(&v).unwrap(), worst, "a legal marker");
+            let n = serde_json::to_vec(&worst).unwrap().len() - serde_json::to_string(&cwd).unwrap().len();
+            assert!(n <= record::MARKER_MAX_BESIDE_CWD, "byte {b}: {n}");
+        }
+    }
 }
