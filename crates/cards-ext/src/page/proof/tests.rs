@@ -101,3 +101,46 @@ fn the_refusals_say_what_the_last_attempt_found() {
         assert_eq!(f.to_string(), format!("{head}{want}. Nothing was made"));
     }
 }
+
+/// The record read again after the welcome (§1.3; Shady, Round 2's
+/// mutation pass): one that now names another pid, or another profile, is
+/// not the record the welcome answered for, whichever of the two moved. One
+/// unchanged holds.
+#[test]
+fn the_record_read_again_after_the_welcome() {
+    use std::io::{BufRead, BufReader, Write as _};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    let me = std::process::id();
+    for (n, (pid, profile)) in [(me, None), (me + 1, None), (me, Some("work"))].into_iter().enumerate() {
+        let dir = std::env::temp_dir().join(format!("cards-proof-reread-{me}-{n}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let rec = |pid: u32, profile: Option<&str>| {
+            serde_json::json!({ "pid": pid, "protocol_version": PROTOCOL, "profile": profile }).to_string()
+        };
+        let path = dir.join("daemon.json");
+        std::fs::write(&path, rec(me, None)).unwrap();
+        let mut w: Value = serde_json::from_str(&fixture("welcome.json")).unwrap();
+        w["pid"] = serde_json::json!(me);
+        let listener = UnixListener::bind(dir.join("daemon.sock")).unwrap();
+        let answer = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&s).read_line(&mut line).unwrap();
+            // Between the welcome's asking and its answer, the record moves.
+            std::fs::write(&path, rec(pid, profile)).unwrap();
+            (&s).write_all(format!("{w}\n").as_bytes()).unwrap();
+        });
+        let r = record(&dir.join("daemon.json")).unwrap();
+        let got = try_one(&dir, "daemon.json", &r, me, &|| me, "test");
+        answer.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        if n == 0 {
+            assert!(matches!(&got, Ok(p) if p.pid == me && p.profile.is_none()), "{got:?}");
+        } else {
+            assert!(matches!(&got, Err(Found::Moved { .. })), "the record named pid {pid}, profile {profile:?}: {got:?}");
+        }
+    }
+}
