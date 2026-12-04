@@ -1561,7 +1561,7 @@ fn any_pages_fitted_values_are_inside_their_budget() {
 
 #[test]
 fn the_budget_cuts_no_more_than_it_must() {
-    // At the boundary: a text and 16,382 numbers, sized so the page is
+    // At the boundary: a text and 16,386 numbers, sized so the page is
     // exactly full when each keeps 16,381 parts of 16 bytes. Synthetic
     // fits: no page's numbers are this long, so this is where an end path's
     // numbers are cut at all.
@@ -1569,11 +1569,11 @@ fn the_budget_cuts_no_more_than_it_must() {
     let m = (FITTED_MAX - 2 * NODE_CHARGE) / 32;
     assert_eq!(m * 32, FITTED_MAX - 2 * NODE_CHARGE);
     let text = (Fitted::Text("t".repeat(16 * m + 1)), None);
-    let nums = (Fitted::Numbers { xs: (0..m + 1).map(|i| Some(i as f64)).collect(), earlier: 7 }, Some(Omitted { n: 1, m: 2 }));
+    let nums = (Fitted::Numbers { xs: (0..m + 5).map(|i| Some(i as f64)).collect(), earlier: 7 }, Some(Omitted { n: 1, m: 2 }));
     let mut goods = vec![text.clone(), nums.clone()];
     assert_eq!(budgeted(&mut goods), FITTED_MAX, "full, and no further cut");
     let Fitted::Numbers { xs, earlier } = &goods[1].0 else { panic!() };
-    assert_eq!((xs.len(), *earlier, xs[0]), (m, 8, Some(1.0)), "the newest kept, the earlier counted");
+    assert_eq!((xs.len(), *earlier, xs[0]), (m, 12, Some(5.0)), "the newest kept, the earlier counted");
     let Fitted::Text(t) = &goods[0].0 else { panic!() };
     assert_eq!(t.len(), 16 * m);
     trimmed_from(&goods[0], &text);
