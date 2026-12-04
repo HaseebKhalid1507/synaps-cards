@@ -3,6 +3,8 @@
 //! applied or none of it.
 //!
 //! **What a page always holds** ([`Page::check`]), whoever wrote it:
+//! - its `rev` from 1 to [`REV_MAX`](super::ids::REV_MAX), each block's from
+//!   1 to the page's (a block moves only with its page);
 //! - at most [`BLOCKS_MAX`] blocks, ids unique, at most one `chat`, and the
 //!   chat binding exactly when there is one;
 //! - at most [`SOURCES_MAX`] sources; every bound selector names one of them
@@ -493,7 +495,9 @@ impl Page {
                     b.by = o.by.clone();
                 }
                 Some(o) => {
-                    b.rev = o.rev + 1;
+                    // Saturating: a block past its page (a page built
+                    // wrong) is refused by the check after, never wrapped.
+                    b.rev = o.rev.saturating_add(1);
                     b.by = actor.conv.clone();
                 }
                 None => {
@@ -547,6 +551,23 @@ impl Page {
 
     /// What a page always holds (see the module's docs).
     pub fn check(&self) -> Result<(), Error> {
+        let rev = |r: u32| r == 0 || r > super::ids::REV_MAX;
+        if rev(self.rev) {
+            let max = super::ids::REV_MAX;
+            return Err(Error::new("rev", format!("must be a whole number from 1 to {max} (got {})", self.rev)));
+        }
+        for b in &self.blocks {
+            let p = join(&format!("blocks.{}", b.id), "rev");
+            if b.rev == 0 {
+                return Err(Error::new(p, format!("must be 1 to the page's r{}", self.rev)));
+            }
+            if b.rev > self.rev {
+                return Err(Error::new(
+                    p,
+                    format!("r{} is past the page's r{}; a block's revision is at most its page's", b.rev, self.rev),
+                ));
+            }
+        }
         self.check_with(&BTreeMap::new(), None)
     }
 
@@ -560,6 +581,9 @@ impl Page {
         };
         if self.blocks.len() > BLOCKS_MAX {
             return Err(Error::new("blocks", format!("at most {BLOCKS_MAX} (got {})", self.blocks.len())));
+        }
+        if self.sources.len() > SOURCES_MAX {
+            return Err(Error::new("sources", format!("at most {SOURCES_MAX} a page (got {}); remove one", self.sources.len())));
         }
         let mut seen = std::collections::BTreeSet::new();
         for b in &self.blocks {

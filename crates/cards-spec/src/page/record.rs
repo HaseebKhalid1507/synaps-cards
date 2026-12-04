@@ -83,6 +83,14 @@ fn u32_of(o: &Map<String, Value>, key: &str, path: &str, min: u32) -> Result<u32
     }
 }
 
+/// A revision: 1 to the last a version can name ([`REV_MAX`]).
+fn rev_of(o: &Map<String, Value>, key: &str, path: &str) -> Result<u32, Error> {
+    match o.get(key) {
+        Some(v) => small(v, &join(path, key), 1, REV_MAX),
+        None => Err(Error::new(join(path, key), "required")),
+    }
+}
+
 fn token<T>(o: &Map<String, Value>, key: &str, path: &str, parse: fn(&str) -> Option<T>, what: &str) -> Result<T, Error> {
     match o.get(key).and_then(Value::as_str).and_then(parse) {
         Some(t) => Ok(t),
@@ -127,8 +135,8 @@ fn receipt(v: &Value, path: &str) -> Result<Receipt, Error> {
     Ok(Receipt {
         digest: digest(o, "digest", path)?,
         conv: conv(o, "conv", path)?,
-        base: u32_of(o, "base", path, 1)?,
-        rev: u32_of(o, "rev", path, 1)?,
+        base: rev_of(o, "base", path)?,
+        rev: rev_of(o, "rev", path)?,
         did,
         at_ms: u64_of(o, "at_ms", path)?,
     })
@@ -221,10 +229,7 @@ pub fn page(v: &Value) -> Result<Page, Error> {
         inc,
         title,
         sub,
-        rev: match u32_of(o, "rev", "", 1)? {
-            r if r > REV_MAX => return Err(Error::new("rev", format!("at most {REV_MAX}"))),
-            r => r,
-        },
+        rev: rev_of(o, "rev", "")?,
         updated_ms: u64_of(o, "updated_ms", "")?,
         owner: owner(o.get("owner"), "owner")?,
         writer,
@@ -294,7 +299,7 @@ fn block(v: &Value, path: &str) -> Result<Block, Error> {
         return Err(Error::new(join(path, "body"), "required"));
     };
     let body = super::kind::Body::parse(kind, bv, &join(path, "body"), Bound { map: &bind, at: path })?;
-    Ok(Block { id, kind, title, span, rev: u32_of(o, "rev", path, 1)?, by: conv(o, "by", path)?, body, bind })
+    Ok(Block { id, kind, title, span, rev: rev_of(o, "rev", path)?, by: conv(o, "by", path)?, body, bind })
 }
 
 // ── ident.json ────────────────────────────────────────────────────────────
@@ -614,7 +619,7 @@ impl Gone {
                 Some(t) => string(t, "title", Lines::Single, 1, TITLE_MAX, "")?,
                 None => return Err(Error::new("title", "required")),
             };
-            Some(GoneContent { hold, until_ms: u64_of(o, "until_ms", "")?, rev: u32_of(o, "rev", "", 1)?, title })
+            Some(GoneContent { hold, until_ms: u64_of(o, "until_ms", "")?, rev: rev_of(o, "rev", "")?, title })
         };
         Ok(Gone {
             id: super::page_id(o.get("id"), "id")?,
