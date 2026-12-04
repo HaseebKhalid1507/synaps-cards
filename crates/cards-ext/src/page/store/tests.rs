@@ -626,6 +626,8 @@ fn recovery_finishes_each_state() {
         if r.is_ok() {
             break;
         }
+        // Only a crash ends it short (a refusal would never end the loop).
+        assert!(matches!(r, Err(StoreError::Crashed)), "a restore at {k}: {r:?}");
         let mut s = open(&t2, &h);
         let gone = s.gone_of(&i.inc).cloned();
         match gone {
@@ -1732,4 +1734,97 @@ fn a_delete_that_cant_read_its_page_deletes_nothing() {
         assert_eq!(g.content.as_ref().map(|c| (c.rev, c.title.as_str())), Some((2, "A2")), "{how} cap {cap}");
         assert_eq!(g.receipts, receipts, "{how} cap {cap}: the page's receipts");
     }
+}
+
+// ── Round 3's mutation recheck: each test names what it pins ──────────────
+
+/// `Store::restore` is refused while a folder has the id, whether or not a
+/// check has seen it yet (made since the last check): nothing moves, and
+/// the record stays `gone`.
+#[test]
+fn a_restore_is_refused_by_a_folder_no_check_has_seen() {
+    let t = Tmp::new("restore-unseen");
+    let h = hand();
+    let root = t.0.join("pages");
+    let (inc, _) = deleted_a(&t, &h);
+    let mut s = open(&t, &h);
+    sys::mkdir(&root.join("a")).unwrap();
+    let before = files(&root);
+    let r = s.restore(&inc);
+    assert!(matches!(&r, Err(StoreError::Refused(m)) if m.contains("in use by a newer page")), "{r:?}");
+    assert_eq!(files(&root), before);
+    assert_eq!(s.gone_of(&inc).map(|g| g.state), Some(GoneState::Gone));
+}
+
+/// `Store::open`'s first making: a `pages/` holding only the lock and a
+/// `store.json` temporary (a first open that died before its rename) is
+/// empty, and is made a store.
+#[test]
+fn a_first_open_that_died_is_made_again() {
+    let t = Tmp::new("first-died");
+    let h = hand();
+    let root = t.0.join("pages");
+    sys::mkdir(&root).unwrap();
+    std::fs::write(root.join(LOCK), b"3999999\n").unwrap();
+    std::fs::write(root.join(format!("{STORE}.tmp.3999999.0")), b"{").unwrap();
+    let s = Store::open(&t.0, None, Arc::new(h.clone()), None);
+    assert!(s.is_ok(), "{:?}", s.err());
+    assert!(root.join(STORE).is_file());
+}
+
+/// `Store::open`'s folders: the default profile's folder is never made,
+/// only a named profile's (privately). One that can't be made, and a
+/// `pages/` that can't be, are refused with their error, and nothing is
+/// made or tried again.
+#[test]
+fn open_makes_only_a_named_profiles_folder() {
+    let t = Tmp::new("open-folders");
+    let h = hand();
+    let clock = || -> Arc<dyn Clock> { Arc::new(h.clone()) };
+    let base = t.0.join("base");
+    let r = Store::open(&base, None, clock(), None);
+    assert!(matches!(&r, Err(OpenError::Io(m)) if m.starts_with("No such file or directory")), "{:?}", r.err());
+    assert!(!base.exists(), "the default profile's folder was made");
+    sys::mkdir(&base).unwrap();
+    let work = base.join("work");
+    Store::open(&work, Some("work"), clock(), None).unwrap();
+    assert_eq!(std::fs::metadata(&work).unwrap().mode() & 0o777, 0o700);
+    if modes_bind() {
+        chmod(&base, 0o500);
+        let r = Store::open(&base.join("home"), Some("home"), clock(), None);
+        chmod(&base, 0o700);
+        assert!(matches!(&r, Err(OpenError::Io(m)) if m.starts_with("Permission denied")), "{:?}", r.err());
+        assert!(!base.join("home").exists());
+        let ro = t.0.join("ro");
+        sys::mkdir(&ro).unwrap();
+        chmod(&ro, 0o500);
+        let r = Store::open(&ro, None, clock(), None);
+        chmod(&ro, 0o700);
+        assert!(matches!(&r, Err(OpenError::Io(m)) if m.starts_with("Permission denied")), "{:?}", r.err());
+        assert!(!ro.join("pages").exists());
+    }
+}
+
+/// `Store::open` reads `store.json`: one that can't be read (its mode) is
+/// refused with that error, and nothing is written beside it.
+#[test]
+fn an_unreadable_store_record_is_refused_and_left() {
+    if !modes_bind() {
+        return;
+    }
+    let t = Tmp::new("store-unread");
+    let h = hand();
+    drop(open(&t, &h));
+    let root = t.0.join("pages");
+    let names = || -> Vec<std::ffi::OsString> {
+        let mut v: Vec<_> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name()).collect();
+        v.sort();
+        v
+    };
+    let before = names();
+    chmod(&root.join(STORE), 0o000);
+    let r = Store::open(&t.0, None, Arc::new(h.clone()), None);
+    chmod(&root.join(STORE), 0o600);
+    assert!(matches!(&r, Err(OpenError::Io(m)) if m.starts_with("Permission denied")), "{:?}", r.err());
+    assert_eq!(names(), before);
 }

@@ -1046,3 +1046,23 @@ fn a_call_between_a_proof_and_its_store_is_left_as_it_left_it() {
         }
     }
 }
+
+/// R2-P2-1's read of the kept values: the outline says them (`saved:
+/// <form>.<field>=<value>`), from `saved.json` read as the page record is.
+#[test]
+fn the_outline_says_the_kept_values() {
+    use cards_spec::page::record::{Kept, Saved};
+    let mut t = t();
+    t.ok(make("a", "A"));
+    let inc = t.inc("a");
+    let kept = Kept {
+        schema: cards_spec::digest::Digest::parse("0123456789abcdef").unwrap(),
+        n: 1,
+        values: [("limit".to_string(), json!("7"))].into(),
+        at_ms: WALL0,
+    };
+    let saved = Saved { inc, sgen: 1, forms: [("f".to_string(), kept)].into() };
+    t.store(|s| s.save(&PageId::parse("a").unwrap(), &saved).unwrap());
+    let r = t.ok(json!({ "page": "a", "read": true }));
+    assert!(r.lines().any(|l| l == "saved: f.limit=\"7\""), "{r}");
+}
