@@ -827,15 +827,18 @@ fn fitting_draws_each_shape() {
     assert!(matches!(ok(&prefix, &start(9)), Ok(Fitted::Rows { ref rows, more: More::Unknown }) if rows.len() == 3));
 
     let end = |elem| Shape::End { cap: 3, elem };
-    assert_eq!(ok(&whole(json!([9, 1, "x", null, 4.5])), &end(Elem::Number)), Ok(Fitted::Numbers(vec![None, None, Some(4.5)])));
-    assert_eq!(ok(&whole(json!([2])), &end(Elem::Number)), Ok(Fitted::Numbers(vec![Some(2.0)])));
+    assert_eq!(
+        ok(&whole(json!([9, 1, "x", null, 4.5])), &end(Elem::Number)),
+        Ok(Fitted::Numbers { xs: vec![None, None, Some(4.5)], earlier: 2 })
+    );
+    assert_eq!(ok(&whole(json!([2])), &end(Elem::Number)), Ok(Fitted::Numbers { xs: vec![Some(2.0)], earlier: 0 }));
     assert_eq!(
         ok(&whole(json!(["abc", 5, null])), &end(Elem::Label { max: 2 })),
-        Ok(Fitted::Texts(vec!["a…".into(), "5".into(), String::new()]))
+        Ok(Fitted::Texts { xs: vec!["a…".into(), "5".into(), String::new()], earlier: 0 })
     );
     assert_eq!(
         ok(&whole(json!(["line", {"a": [1, true]}, 2])), &end(Elem::Line { max: 10 })),
-        Ok(Fitted::Texts(vec!["line".into(), "{\"a\":[1,t…".into(), "2".into()]))
+        Ok(Fitted::Texts { xs: vec!["line".into(), "{\"a\":[1,t…".into(), "2".into()], earlier: 0 })
     );
     assert_eq!(ok(&whole(json!({})), &end(Elem::Number)), wrong("not a list"));
     assert_eq!(ok(&cut(10), &end(Elem::Number)), Err(NoFit::Miss(Miss::Exceeds { len: 10, read: 3 })));
@@ -857,8 +860,8 @@ fn a_fitted_value_is_charged_its_strings_and_elements() {
     assert_eq!(Fitted::Word("ok").charge(), NODE_CHARGE);
     assert_eq!(Fitted::Cell(Cell::Text("ab".into())).charge(), NODE_CHARGE + 2);
     assert_eq!(Fitted::Cell(Cell::Num(2.0)).charge(), NODE_CHARGE);
-    assert_eq!(Fitted::Numbers(vec![None, Some(1.0), Some(2.0)]).charge(), NODE_CHARGE + 3 * FIT_ELEMENT_CHARGE);
-    assert_eq!(Fitted::Texts(vec!["ab".into(), "c".into()]).charge(), NODE_CHARGE + 3 + 2 * FIT_ELEMENT_CHARGE);
+    assert_eq!(Fitted::Numbers { xs: vec![None, Some(1.0), Some(2.0)], earlier: 9 }.charge(), NODE_CHARGE + 3 * FIT_ELEMENT_CHARGE);
+    assert_eq!(Fitted::Texts { xs: vec!["ab".into(), "c".into()], earlier: 9 }.charge(), NODE_CHARGE + 3 + 2 * FIT_ELEMENT_CHARGE);
     let row: std::collections::BTreeMap<String, Cell> =
         [("label".to_string(), Cell::Text("xy".into())), ("n".to_string(), Cell::Num(1.0))].into();
     let rows = Fitted::Rows { rows: vec![row.clone(), row], more: More::None };

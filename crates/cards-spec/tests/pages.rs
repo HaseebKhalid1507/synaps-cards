@@ -1062,13 +1062,27 @@ fn a_pages_fitted_values_stay_inside_512_kib() {
         assert_eq!(rev, goods, "order doesn't matter");
     }
 
+    // Inside the budget, nothing changes.
+    let small: Vec<_> = slots.iter().map(|(b, p, sel)| fit(&answer("[{\"v\":\"a\",\"n\":1}]", sel), &shape_of(&page, b, p))).collect();
+    let mut small: Vec<_> = small.into_iter().map(Result::unwrap).collect();
+    let was = small.clone();
+    assert_eq!(budgeted(&mut small), charges(&was).1);
+    assert_eq!(small, was);
+
     // Every slot a page can bind at its largest: 24 bound markdowns of
     // 64 KiB and 8 more paths, 32 in all.
     let big = fit(&answer(&serde_json::to_string(&"😀".repeat(20_000)).unwrap(), "s"), &shape_of(&page, "md", "text")).unwrap();
     let mut goods: Vec<_> = (0..24).map(|_| big.clone()).chain(whole.iter().cloned()).collect();
     assert_eq!(goods.len(), 32);
-    assert!(budgeted(&mut goods) <= FITTED_MAX);
+    let total = budgeted(&mut goods);
+    assert!(total <= FITTED_MAX);
     for (i, g) in goods.iter().enumerate() {
         trimmed_from(g, if i < 24 { &big } else { &whole[i - 24] });
     }
+    let Fitted::Text(t) = &goods[0].0 else { panic!() };
+    println!(
+        "a_pages_fitted_values_stay_inside_512_kib: 32 slots, {} bytes charged before, {total} after; each markdown {} bytes",
+        charges(&(0..24).map(|_| big.clone()).chain(whole.iter().cloned()).collect::<Vec<_>>()).1,
+        t.len()
+    );
 }

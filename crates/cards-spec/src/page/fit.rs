@@ -7,8 +7,11 @@
 //!   the true `N` where the length is known and `+ more` where it isn't. A
 //!   cut array fits here: its start is whole. So does a prefix, as `+ more`.
 //! - **A path that shows the end** (a chart's `x` and points, a log's
-//!   lines, a tile's sparkline) keeps the newest up to its cap. A cut array
-//!   or a prefix doesn't fit here: no value, `input exceeds limit`.
+//!   lines, a tile's sparkline) keeps the newest up to its cap, and counts
+//!   the earlier ones it leaves. A cut array or a prefix doesn't fit here:
+//!   no value, `input exceeds limit`.
+//! - **A page's fitted values are at most [`FITTED_MAX`]** ([`budget`]):
+//!   past it, the largest are cut further and say so.
 //! - A state goes through the kind's `states` map, and an unknown word is
 //!   the kind's neutral one.
 //! - An answer's `n of m` travels with what it fits.
@@ -22,9 +25,9 @@
 use std::collections::BTreeMap;
 
 use super::eval::{Answer, Extent, Miss, Omitted};
-use super::kind::{Elem, RowShape, Shape};
+use super::kind::{Elem, RowShape, Shape, TILE_VALUE_MAX};
 use super::tree::Tree;
-use super::{FIT_ELEMENT_CHARGE, NODE_CHARGE};
+use super::{BINDS_PAGE_MAX, FIT_ELEMENT_CHARGE, FITTED_MAX, NODE_CHARGE};
 use crate::block::Num;
 use crate::sanitize::{Lines, cut_bytes, cut_chars, ui_sanitize};
 
@@ -59,34 +62,155 @@ pub enum Fitted {
         rows: Vec<BTreeMap<String, Cell>>,
         more: More,
     },
-    /// An end path's numbers, a gap as `None`.
-    Numbers(Vec<Option<f64>>),
-    /// An end path's labels or lines.
-    Texts(Vec<String>),
+    /// An end path's numbers, a gap as `None`, and how many earlier ones
+    /// aren't shown (`+N more`).
+    Numbers {
+        xs: Vec<Option<f64>>,
+        earlier: usize,
+    },
+    /// An end path's labels or lines, and how many earlier ones aren't
+    /// shown.
+    Texts {
+        xs: Vec<String>,
+        earlier: usize,
+    },
+}
+
+fn cell_charge(c: &Cell) -> usize {
+    match c {
+        Cell::Text(s) => s.len(),
+        Cell::Num(_) => 0,
+    }
+}
+
+fn row_charge(r: &BTreeMap<String, Cell>) -> usize {
+    FIT_ELEMENT_CHARGE + r.iter().map(|(k, c)| k.len() + cell_charge(c) + FIT_ELEMENT_CHARGE).sum::<usize>()
+}
+
+fn text_charge(s: &String) -> usize {
+    s.len() + FIT_ELEMENT_CHARGE
+}
+
+/// How many of `parts`, from the first, fit in `room` together, and their
+/// sum.
+fn fill(parts: impl Iterator<Item = usize>, room: usize) -> (usize, usize) {
+    let (mut n, mut sum) = (0, 0);
+    for p in parts {
+        if sum + p > room {
+            break;
+        }
+        sum += p;
+        n += 1;
+    }
+    (n, sum)
 }
 
 impl Fitted {
     /// Its charge (§8.4): the bytes of the strings the fitter made, and
     /// [`FIT_ELEMENT_CHARGE`] an element.
     pub fn charge(&self) -> usize {
-        let cell = |c: &Cell| match c {
-            Cell::Text(s) => s.len(),
-            Cell::Num(_) => 0,
-        };
         NODE_CHARGE
             + match self {
                 Fitted::Text(s) => s.len(),
-                Fitted::Cell(c) => cell(c),
+                Fitted::Cell(c) => cell_charge(c),
                 Fitted::Num(_) | Fitted::Word(_) => 0,
-                Fitted::Rows { rows, .. } => rows
-                    .iter()
-                    .map(|r| FIT_ELEMENT_CHARGE + r.iter().map(|(k, c)| k.len() + cell(c) + FIT_ELEMENT_CHARGE).sum::<usize>())
-                    .sum(),
-                Fitted::Numbers(xs) => xs.len() * FIT_ELEMENT_CHARGE,
-                Fitted::Texts(xs) => xs.iter().map(|s| s.len() + FIT_ELEMENT_CHARGE).sum(),
+                Fitted::Rows { rows, .. } => rows.iter().map(row_charge).sum(),
+                Fitted::Numbers { xs, .. } => xs.len() * FIT_ELEMENT_CHARGE,
+                Fitted::Texts { xs, .. } => xs.iter().map(text_charge).sum(),
             }
     }
+
+    /// Its charge once cut to `size` ([`Fitted::cut_to`]), at most: exact
+    /// for a list, and for a text the room its cut has.
+    fn charge_at(&self, size: usize) -> usize {
+        let room = size.saturating_sub(NODE_CHARGE);
+        NODE_CHARGE
+            + match self {
+                Fitted::Rows { rows, .. } => fill(rows.iter().map(row_charge), room).1,
+                Fitted::Numbers { xs, .. } => fill(xs.iter().map(|_| FIT_ELEMENT_CHARGE), room).1,
+                Fitted::Texts { xs, .. } => fill(xs.iter().rev().map(text_charge), room).1,
+                Fitted::Text(s) => s.len().min(room),
+                _ => return self.charge(),
+            }
+    }
+
+    /// Cut to `size` charged, or as near as it goes: a start path keeps its
+    /// first rows and an end path its newest, each saying what went; a text
+    /// is cut on a character's boundary, ending in `…`. A scalar stays.
+    fn cut_to(&mut self, size: usize) {
+        let room = size.saturating_sub(NODE_CHARGE);
+        match self {
+            Fitted::Rows { rows, more } => {
+                let gone = rows.len() - fill(rows.iter().map(row_charge), room).0;
+                if gone > 0 {
+                    rows.truncate(rows.len() - gone);
+                    *more = match *more {
+                        More::None => More::Known(gone),
+                        More::Known(n) => More::Known(n + gone),
+                        More::Unknown => More::Unknown,
+                    };
+                }
+            }
+            Fitted::Numbers { xs, earlier } => {
+                let gone = xs.len() - fill(xs.iter().map(|_| FIT_ELEMENT_CHARGE), room).0;
+                xs.drain(..gone);
+                *earlier += gone;
+            }
+            Fitted::Texts { xs, earlier } => {
+                let gone = xs.len() - fill(xs.iter().rev().map(text_charge), room).0;
+                xs.drain(..gone);
+                *earlier += gone;
+            }
+            Fitted::Text(s) if s.len() > room => *s = cut_bytes(s, room),
+            _ => {}
+        }
+    }
 }
+
+/// A page's fitted values held inside [`FITTED_MAX`] (§8.4), in place;
+/// what they are charged after.
+///
+/// Inside it, nothing changes. Past it, **the largest are cut further**, to
+/// one size: the largest that keeps the page inside. A slot under that size
+/// is untouched; one over it is cut ([`Fitted::cut_to`]), a list from its
+/// far end, saying `+N more` (a start path's `more`, an end path's
+/// `earlier`; an unknown `more` stays unknown), a text at a character's
+/// boundary with `…`. An `n of m` is the fit's, beside it, and stays. The
+/// result is the same whatever order the slots come in, and a second pass
+/// changes nothing.
+///
+/// **Reading:** §8.4 says the longest lists; a bound markdown is 64 KiB of
+/// text, and 24 of them are past 512 KiB with no list at all, so a text is
+/// cut too, by the same rule.
+///
+/// A page has at most [`BINDS_PAGE_MAX`] slots, and a slot that can't be cut
+/// (a number, a state, a tile's value) is at most [`NODE_CHARGE`] and 4
+/// bytes a character of [`TILE_VALUE_MAX`]: so a page's slots always fit.
+pub fn budget(fits: &mut [&mut Fitted]) -> usize {
+    let sum = |fits: &[&mut Fitted], size: usize| fits.iter().map(|f| f.charge_at(size)).sum::<usize>();
+    let now: usize = fits.iter().map(|f| f.charge()).sum();
+    if now <= FITTED_MAX {
+        return now;
+    }
+    // The largest size the page is inside at: none is past `hi`, where
+    // nothing is cut and the page is over.
+    let (mut lo, mut hi) = (0, fits.iter().map(|f| f.charge()).max().unwrap_or(0));
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if sum(fits, mid) <= FITTED_MAX {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    for f in fits.iter_mut() {
+        f.cut_to(lo);
+    }
+    fits.iter().map(|f| f.charge()).sum()
+}
+
+// A page's slots fit at the smallest size (see `budget`).
+const _: () = assert!(BINDS_PAGE_MAX * (NODE_CHARGE + 4 * TILE_VALUE_MAX) <= FITTED_MAX);
 
 /// Why a read value doesn't fit its path: the slot draws `—` and says so.
 #[derive(Clone, Debug, PartialEq)]
@@ -172,18 +296,25 @@ pub fn fit(answer: &Answer, shape: &Shape) -> Fit {
                 Extent::Cut { len } => return Err(NoFit::Miss(Miss::Exceeds { len, read: a.items.len() })),
                 Extent::Prefix { len, read } => return Err(NoFit::Miss(Miss::Exceeds { len, read })),
             }
-            let tail = &a.items[a.items.len().saturating_sub(*cap)..];
+            let earlier = a.items.len().saturating_sub(*cap);
+            let tail = &a.items[earlier..];
             match elem {
-                Elem::Number => Fitted::Numbers(tail.iter().map(|t| if let Tree::Num(x) = t { Some(*x) } else { None }).collect()),
-                Elem::Label { max } => Fitted::Texts(tail.iter().map(|t| text(t, Lines::Single, *max).unwrap_or_default()).collect()),
-                Elem::Line { max } => Fitted::Texts(
-                    tail.iter()
+                Elem::Number => {
+                    Fitted::Numbers { xs: tail.iter().map(|t| if let Tree::Num(x) = t { Some(*x) } else { None }).collect(), earlier }
+                }
+                Elem::Label { max } => {
+                    Fitted::Texts { xs: tail.iter().map(|t| text(t, Lines::Single, *max).unwrap_or_default()).collect(), earlier }
+                }
+                Elem::Line { max } => Fitted::Texts {
+                    xs: tail
+                        .iter()
                         .map(|t| match t {
                             Tree::Str(_) => text(t, Lines::Single, *max).unwrap_or_default(),
                             other => cut_chars(&ui_sanitize(&compact(other), Lines::Single), *max),
                         })
                         .collect(),
-                ),
+                    earlier,
+                },
             }
         }
     };
