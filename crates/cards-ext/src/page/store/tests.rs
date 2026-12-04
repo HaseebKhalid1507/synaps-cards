@@ -718,7 +718,7 @@ fn the_places_are_counted_before_anything_is_removed() {
         s.delete(&p.id, By::User, None).unwrap();
         incs.push(i.inc);
         if n < MARKERS_MAX - 1 {
-            assert_eq!(s.purge(&i.inc).unwrap(), Purged::Removed { marker: true });
+            assert_eq!(s.purge(&i.inc).unwrap(), Purged::Removed { marker: true, warning: None });
         }
     }
     assert_eq!(s.places(), MARKERS_MAX - 1);
@@ -743,7 +743,7 @@ fn the_places_are_counted_before_anything_is_removed() {
     h.pass(REPLAY_HORIZON_MS);
     s.check().unwrap();
     assert_eq!(s.places(), 0);
-    assert_eq!(s.purge(&incs[MARKERS_MAX]).unwrap(), Purged::Removed { marker: false });
+    assert_eq!(s.purge(&incs[MARKERS_MAX]).unwrap(), Purged::Removed { marker: false, warning: None });
 }
 
 /// The largest marker: the longest folder a create accepts, at its widest
@@ -777,7 +777,7 @@ fn the_largest_marker_is_inside_its_bound() {
     s.delete(&pid("a"), By::Agent, Some(receipt(Did::Delete))).unwrap();
     let path = t.0.join("pages").join(GONE).join(format!("{}.json", i.inc));
     let record = std::fs::read(&path).unwrap();
-    assert_eq!(s.purge(&i.inc).unwrap(), Purged::Removed { marker: true });
+    assert_eq!(s.purge(&i.inc).unwrap(), Purged::Removed { marker: true, warning: None });
     let marker = std::fs::read(&path).unwrap();
     let cwd_json = serde_json::to_string(&cwd).unwrap().len();
     let beside = marker.len() - cwd_json;
@@ -1200,4 +1200,58 @@ fn the_horizons_kept_are_only_the_running_ones() {
     s.create(&i, &Page { inc: i.inc, ..p }).unwrap();
     s.check().unwrap();
     assert_eq!(s.deadlines.len(), 1, "a running horizon is kept");
+}
+
+/// P2-4: a failed observation at any step of the check (a folder listed, a
+/// stat, a record read) changes nothing: no record moves, and every page
+/// and deletion record the owner knew is still there, in its state.
+#[test]
+fn a_failed_observation_at_any_step_of_the_check_keeps_every_fence() {
+    let h = hand();
+    let mut seen = BTreeMap::new();
+    let mut k = 1;
+    loop {
+        let t = Tmp::new("observe");
+        let b = setup(&t, &h);
+        let root = t.0.join("pages");
+        let mut s = open(&t, &h);
+        // Records rewritten as they were: new stats, so the check reads
+        // each of them again.
+        for p in [root.join("a").join(PAGE), root.join("a").join(SAVED), root.join(GONE).join(format!("{b}.json"))] {
+            let bytes = std::fs::read(&p).unwrap();
+            std::fs::remove_file(&p).unwrap();
+            std::fs::write(&p, bytes).unwrap();
+        }
+        let before = files(&root);
+        let pages: Vec<(PageId, Inc, State)> = s.entries().map(|e| (e.id.clone(), e.inc, e.state.clone())).collect();
+        let gone: Vec<(Inc, GoneState)> = s.gone().map(|g| (g.inc, g.state)).collect();
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        s.set_hook(at_step(k, Fault::Errno(5), steps.clone()));
+        let r = s.check();
+        let Some((step, path)) = steps.lock().unwrap().get(k - 1).cloned() else {
+            r.unwrap();
+            break;
+        };
+        *seen.entry(format!("{step:?}")).or_insert(0) += 1;
+        // An observation that fails is the check's failure. (The index's
+        // write is the one write here: its failure is left to the next
+        // check, §1.4.)
+        if matches!(step, Step::List | Step::Stat | Step::Read) {
+            assert!(
+                matches!(r, Err(StoreError::Before { .. })),
+                "a failed {step:?} of {path:?} (step {k}) wasn't the check's failure: {r:?}"
+            );
+        }
+        assert_eq!(files(&root), before, "a failed {step:?} of {path:?} moved a record");
+        for (id, inc, state) in &pages {
+            let e = s.entry(id).unwrap_or_else(|| panic!("a failed {step:?} of {path:?} dropped page {id}"));
+            assert_eq!((&e.inc, &e.state), (inc, state), "{step:?} {path:?}");
+        }
+        for (inc, state) in &gone {
+            assert_eq!(s.gone_of(inc).map(|g| g.state), Some(*state), "a failed {step:?} of {path:?} dropped a deletion record");
+        }
+        k += 1;
+    }
+    println!("a failed observation at each step of the check: {seen:?}");
+    assert!(["List", "Stat", "Read"].iter().all(|s| seen.contains_key(*s)), "{seen:?}");
 }

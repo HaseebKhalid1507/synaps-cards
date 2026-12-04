@@ -33,33 +33,42 @@ pub fn main() {
     }
     let filters: Vec<&String> = args.iter().skip(1).filter(|a| !a.starts_with('-')).collect();
     let wanted = |n: &&str| filters.is_empty() || filters.iter().any(|f| n.contains(f.as_str()));
-    let cases: Vec<(&str, fn())> = CASES.iter().copied().filter(|(n, _)| wanted(n)).collect();
+    let mut cases: Vec<(&str, fn())> = CASES.iter().copied().filter(|(n, _)| wanted(n)).collect();
     let heavy: Vec<(&str, fn())> = HEAVY.iter().copied().filter(|(n, _)| wanted(n)).collect();
-    if std::env::var_os("CARDS_PINNED_DAEMON").is_none() {
-        println!("pages_daemon: pinned_daemon skipped (CARDS_PINNED_DAEMON names no binary)");
+    // A case that can't run here is said to be skipped, and isn't counted
+    // as run (Shady, Round 2, P2-9).
+    let mut skipped = Vec::new();
+    if std::env::var_os("CARDS_PINNED_DAEMON").is_none() && cases.iter().any(|(n, _)| *n == "pinned_daemon") {
+        cases.retain(|(n, _)| *n != "pinned_daemon");
+        skipped.push(("pinned_daemon", "CARDS_PINNED_DAEMON names no binary"));
     }
-    println!("running {} cases together, then {} alone", cases.len(), heavy.len());
-    let handles: Vec<_> = cases
-        .into_iter()
-        .map(|(name, f)| {
+    println!("running {} cases together, then {} alone; {} skipped", cases.len(), heavy.len(), skipped.len());
+    for (name, why) in &skipped {
+        println!("case {name} ... skipped ({why})");
+    }
+    // Each case's time is its own, measured in its thread.
+    let timed = |f: fn()| {
+        move || {
             let t = Instant::now();
-            (name, t, std::thread::Builder::new().name(name.into()).spawn(f).unwrap())
-        })
-        .collect();
+            let ok = std::panic::catch_unwind(f).is_ok();
+            (ok, t.elapsed())
+        }
+    };
+    let handles: Vec<_> =
+        cases.into_iter().map(|(name, f)| (name, std::thread::Builder::new().name(name.into()).spawn(timed(f)).unwrap())).collect();
     let mut failed = Vec::new();
-    let mut done = |name: &'static str, t: Instant, ok: bool| {
-        println!("case {name} ... {} ({:.1} s)", if ok { "ok" } else { "FAILED" }, t.elapsed().as_secs_f64());
+    let mut done = |name: &'static str, (ok, took): (bool, Duration)| {
+        println!("case {name} ... {} ({:.1} s)", if ok { "ok" } else { "FAILED" }, took.as_secs_f64());
         if !ok {
             failed.push(name);
         }
     };
-    for (name, t, h) in handles {
-        done(name, t, h.join().is_ok());
+    for (name, h) in handles {
+        done(name, h.join().unwrap_or((false, Duration::ZERO)));
     }
     // The ones that read many megabytes in the attempt's 2 s, alone.
     for (name, f) in heavy {
-        let t = Instant::now();
-        done(name, t, std::thread::spawn(f).join().is_ok());
+        done(name, std::thread::spawn(timed(f)).join().unwrap_or((false, Duration::ZERO)));
     }
     if !failed.is_empty() {
         println!("failed: {failed:?}");
@@ -810,13 +819,49 @@ fn pinned_daemon() {
         std::thread::sleep(Duration::from_millis(100));
     }
     let made = store.exists();
+    let took = start.elapsed();
     let lock_held = File::open(home.base().join("pages/.lock")).map(|f| f.try_lock().is_err()).unwrap_or(false);
+    // The pin's own welcome to the `hello` cards sends (the fixture's, its
+    // uuid and version as written there): its fields and their order are
+    // the fixture's, and `daemon_build` says which build answered.
+    let welcome = {
+        let mut s = std::os::unix::net::UnixStream::connect(home.run().join("daemon.sock")).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(fixture("daemon/hello.json").as_bytes()).unwrap();
+        let mut line = String::new();
+        BufReader::new(&s).read_line(&mut line).unwrap();
+        line
+    };
     let _ = Command::new(&bin).args(["daemon", "stop"]).env("HOME", &home.dir).status();
     let _ = daemon.wait();
     let log = fs::read_to_string(home.dir.join("daemon.log")).unwrap_or_default();
     assert!(made, "the proof under the pinned daemon made no store; its log:\n{log}");
     assert!(lock_held, "the owner didn't hold the store's lock");
-    println!("pinned_daemon: proven under {}, store made in {:.1} s", Path::new(&bin).display(), start.elapsed().as_secs_f64());
+    if let Some(out) = std::env::var_os("CARDS_PINNED_WELCOME_OUT") {
+        fs::write(out, &welcome).unwrap();
+    }
+    let got: Value = serde_json::from_str(&welcome).unwrap();
+    let want: Value = serde_json::from_str(&fixture("daemon/welcome.json")).unwrap();
+    let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&got), keys(&want), "the pin's welcome isn't the fixture's shape:\n{welcome}");
+    let mut same = got.clone();
+    for k in ["pid", "boot_id"] {
+        same[k] = want[k].clone();
+    }
+    assert_eq!(same, want, "the pin's welcome isn't the fixture's, pid and boot_id aside:\n{welcome}");
+    let run = |cmd: &str, args: &[&str]| {
+        Command::new(cmd).args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+    };
+    let bin_s = Path::new(&bin).display().to_string();
+    let sha = run("sha256sum", &[&bin_s]);
+    let version = run(&bin_s, &["--version"]);
+    let cards = run("git", &["-C", env!("CARGO_MANIFEST_DIR"), "rev-parse", "HEAD"]);
+    println!(
+        "pinned_daemon: proven under {bin_s} ({version}, daemon_build {}, sha256 {}), cards {cards}; store made in {:.1} s",
+        got["daemon_build"],
+        sha.split_whitespace().next().unwrap_or("?"),
+        took.as_secs_f64()
+    );
 }
 
 // ── The extension, as the host starts it ──────────────────────────────────

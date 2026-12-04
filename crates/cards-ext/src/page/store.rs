@@ -48,7 +48,19 @@
 //!   goes back to `gone`;
 //! - a deletion record's 30 days are wall days: past them it is removed for
 //!   good (§1.10), and its replay, if its horizon hasn't ended, is still
-//!   answered by its marker.
+//!   answered by its marker;
+//! - a newer `format` in any of a folder's records, `saved.json` too, makes
+//!   the page unsupported with the `inc` its records name, and nothing in
+//!   that folder is moved, set aside or rewritten (Shady, Round 2, P2-2);
+//! - an observation that fails (a folder that can't be listed, a stat or a
+//!   read that errs other than `NotFound`) fails the check: nothing is
+//!   decided on it, and every page and deletion record the owner knew stays
+//!   (P2-4). A link, a folder or an oversized file where a record should be
+//!   is unreadable for good, and damaged;
+//! - a delete and its recovery are held to the incarnation the folder's
+//!   records name, never to an index entry (P2-3);
+//! - a restore at the last revision a version can name is refused before
+//!   its commit (P2-1).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
@@ -57,7 +69,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cards_spec::page::ids::{Conv, Inc, StoreId};
+use cards_spec::page::ids::{Conv, Inc, REV_MAX, StoreId};
 use cards_spec::page::model::{Did, Owner, Page, Receipt, Who, Writer};
 use cards_spec::page::record::{self, By, Created, Gone, GoneContent, GoneState, Ident, Saved, StoreRecord};
 use cards_spec::page::{FORMAT, GONE_MAX, GONE_MS, MARKERS_MAX, PAGES_MAX, PageId, RECEIPTS_MAX, REPLAY_HORIZON_MS};
@@ -87,7 +99,9 @@ pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 // ── Faults, for the tests of every commit's boundaries ────────────────────
 
-/// A step a write takes, where a test can make it fail or the process die.
+/// A step a write or the check takes, where a test can make it fail or the
+/// process die: the writes, and the reads the check decides by (a folder
+/// listed, a file's stat, a record read: Shady P2-4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     Mkdir,
@@ -96,6 +110,9 @@ pub enum Step {
     Rename,
     SyncDir,
     Remove,
+    List,
+    Stat,
+    Read,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,13 +224,15 @@ pub struct Committed {
 /// A removal for good (§1.10).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Purged {
-    /// Removed; `marker` when a replay marker stands for it.
-    Removed { marker: bool },
+    /// Removed; `marker` when a replay marker stands for it, and what a
+    /// folder's sync after the commit didn't confirm (§1.4).
+    Removed { marker: bool, warning: Option<String> },
     /// Every place is held: it waits this long on the horizon's clock.
     Wait { in_ms: u64 },
 }
 
-/// A delete done (§1.10): and what was removed for good to make room.
+/// A delete done (§1.10): and what was removed for good to make room (its
+/// warning is in `committed`'s).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Deleted {
     pub committed: Committed,
@@ -240,9 +259,26 @@ pub struct Store {
     n: u64,
 }
 
-fn stat(p: &Path) -> Option<(u64, i64, i64, u64)> {
-    let m = std::fs::symlink_metadata(p).ok()?;
+/// What is at `p`, not followed. `NotFound` is the one absence: any other
+/// error is an observation that failed, and is the caller's error, never an
+/// absence (Shady P2-4).
+fn there(p: &Path) -> io::Result<Option<std::fs::Metadata>> {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) => Ok(Some(m)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn file_stat(m: &std::fs::Metadata) -> Option<(u64, i64, i64, u64)> {
     m.is_file().then(|| (m.size(), m.ctime(), m.ctime_nsec(), m.ino()))
+}
+
+/// Whether a read's error says what the record is (a link, a folder, too
+/// large: unreadable for good, so damaged) rather than that this read
+/// failed (a mode, an I/O error: the check fails, and nothing is decided).
+fn says_what_it_is(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::InvalidData || matches!(e.raw_os_error(), Some(libc::ELOOP | libc::EISDIR | libc::ENXIO | libc::EMLINK))
 }
 
 fn mint<const N: usize>() -> [u8; N] {
@@ -268,7 +304,7 @@ impl Store {
         let io = |e: io::Error| OpenError::Io(format!("{e} on {shown}"));
         // A named profile's folder is made by its first session; pages may
         // come first. Only that one folder is made, privately.
-        if profile.is_some() && std::fs::symlink_metadata(dir).is_err() {
+        if profile.is_some() && there(dir).map_err(io)?.is_none() {
             match sys::mkdir(dir) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -295,7 +331,7 @@ impl Store {
             },
             Err(e) => return Err(io(e)),
         }
-        let has_store = std::fs::symlink_metadata(root.join(STORE)).is_ok();
+        let has_store = there(&root.join(STORE)).map_err(io)?.is_some();
         if !has_store {
             let others = std::fs::read_dir(&root)
                 .map_err(io)?
@@ -479,13 +515,88 @@ impl Store {
         }
     }
 
+    /// Remove a folder and all in it, not followed. Done only when it is
+    /// known gone: a stat that fails is the caller's error (Shady P2-4).
     fn remove_dir(&mut self, p: &Path) -> Result<(), StoreError> {
         self.at(Step::Remove, p)?;
-        match std::fs::symlink_metadata(p) {
-            Ok(m) if m.is_dir() => std::fs::remove_dir_all(p).map_err(|e| StoreError::io(e, p)),
-            Ok(_) => Ok(()),
-            Err(_) => Ok(()),
+        let dir = p.parent().unwrap_or(p);
+        match there(p).map_err(|e| StoreError::io(e, dir))? {
+            Some(m) if m.is_dir() => std::fs::remove_dir_all(p).map_err(|e| StoreError::io(e, p)),
+            Some(_) => std::fs::remove_file(p).map_err(|e| StoreError::io(e, dir)),
+            None => Ok(()),
         }
+    }
+
+    // ── Reads the check decides by, each where a test can fail it ─────────
+
+    /// What is at `p` (a stat, not followed).
+    fn look(&mut self, p: &Path) -> Result<Option<std::fs::Metadata>, StoreError> {
+        self.at(Step::Stat, p)?;
+        there(p).map_err(|e| StoreError::io(e, p.parent().unwrap_or(p)))
+    }
+
+    /// A record's file's stat, `None` when there is no file there.
+    fn file_at(&mut self, p: &Path) -> Result<Option<(u64, i64, i64, u64)>, StoreError> {
+        Ok(self.look(p)?.as_ref().and_then(file_stat))
+    }
+
+    /// A folder's names. A folder that isn't there has none; one that can't
+    /// be listed is an error, never an empty folder (Shady P2-4).
+    fn list(&mut self, dir: &Path) -> Result<Vec<(std::ffi::OsString, std::fs::FileType)>, StoreError> {
+        self.at(Step::List, dir)?;
+        let err = |e| StoreError::io(e, dir);
+        let rd = match std::fs::read_dir(dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(err(e)),
+        };
+        let mut out = Vec::new();
+        for e in rd {
+            let e = e.map_err(err)?;
+            out.push((e.file_name(), e.file_type().map_err(err)?));
+        }
+        Ok(out)
+    }
+
+    /// A record read: missing, unreadable for good, newer, or its JSON. A
+    /// read that failed is an error (Shady P2-4).
+    fn read_record(&mut self, p: &Path) -> Result<Read, StoreError> {
+        self.at(Step::Read, p)?;
+        match sys::read_max(p, READ_MAX) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Read::Missing),
+            Err(e) if says_what_it_is(&e) => Ok(Read::Bad),
+            Err(e) => Err(StoreError::io(e, p.parent().unwrap_or(p))),
+            Ok(b) => Ok(match serde_json::from_slice::<Value>(&b) {
+                Ok(v) => match record::newer(&v) {
+                    Some(n) => Read::Newer(n),
+                    None => Read::Value(v),
+                },
+                Err(_) => Read::Bad,
+            }),
+        }
+    }
+
+    /// Which incarnation `<id>/` is, from its records on disk, never from
+    /// an index entry (Shady P2-3): its identity record's `inc`, of format 1
+    /// or the header of a newer one (§1.4: `id` and `inc` keep their meaning
+    /// in every format); failing that, its page record's. `None` when no
+    /// record names one.
+    fn folder_inc(&mut self, id: &PageId) -> Result<Option<Inc>, StoreError> {
+        let dir = self.folder(id);
+        match self.read_record(&dir.join(IDENT))? {
+            Read::Value(v) => {
+                if let Ok(i) = Ident::parse(&v) {
+                    return Ok(Some(i.inc));
+                }
+            }
+            Read::Newer(n) if n.inc.is_some() => return Ok(n.inc),
+            _ => {}
+        }
+        Ok(match self.read_record(&dir.join(PAGE))? {
+            Read::Value(v) => record::page(&v).ok().map(|p| p.inc),
+            Read::Newer(n) => n.inc,
+            Read::Missing | Read::Bad => None,
+        })
     }
 
     // ── Paths ─────────────────────────────────────────────────────────────
@@ -541,11 +652,6 @@ impl Store {
         matches!(created, Created::Kept { .. }) && self.clock.mono_ms() < self.deadline(inc)
     }
 
-    pub fn read_ident(&self, id: &PageId) -> Option<Ident> {
-        let v: Value = serde_json::from_slice(&sys::read_max(&self.folder(id).join(IDENT), READ_MAX).ok()?).ok()?;
-        Ident::parse(&v).ok()
-    }
-
     pub fn read_page(&self, id: &PageId) -> Option<Page> {
         let v: Value = serde_json::from_slice(&sys::read_max(&self.folder(id).join(PAGE), READ_MAX).ok()?).ok()?;
         record::page(&v).ok()
@@ -598,13 +704,17 @@ impl Store {
     /// record's move, hold each folder against the index, sync what wasn't,
     /// and rewrite the index if anything differed. Whether anything did.
     pub fn check(&mut self) -> Result<bool, StoreError> {
+        // A horizon that has ended is dropped: the start's, its floor,
+        // ended before it, so it answers nothing (Shady P3-1).
+        let mono = self.clock.mono_ms();
+        self.deadlines.retain(|_, d| *d > mono);
         let mut changed = self.sweep()?;
         changed |= self.scan_gone()?;
         changed |= self.finish_moves()?;
         changed |= self.scan_pages()?;
         let dirs: Vec<PathBuf> = self.unsynced.iter().cloned().collect();
         for d in dirs {
-            if sys::sync_dir(&d).is_ok() || !d.exists() {
+            if sys::sync_dir(&d).is_ok() || matches!(there(&d), Ok(None)) {
                 self.unsynced.remove(&d);
             }
         }
@@ -620,20 +730,19 @@ impl Store {
     /// followed.
     fn sweep(&mut self) -> Result<bool, StoreError> {
         let mut dirs = vec![self.root.clone(), self.root.join(GONE)];
-        for id in self.list_folders() {
+        for id in self.list_folders()? {
             dirs.push(self.folder(&id));
         }
         let mut swept = false;
         for d in dirs {
-            let Ok(rd) = std::fs::read_dir(&d) else { continue };
-            let names: Vec<String> = rd.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
+            let names: Vec<String> = self.list(&d)?.into_iter().filter_map(|(n, _)| n.into_string().ok()).collect();
             for name in names {
                 let Some((_, pid)) = temp_of(&name) else { continue };
                 if pid != self.pid && sys::alive(pid) {
                     continue;
                 }
                 let p = d.join(&name);
-                let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
+                let Some(m) = self.look(&p)? else { continue };
                 if m.is_file() {
                     self.remove_file(&p)?;
                 } else if m.is_dir() && name.contains(".new.") {
@@ -647,42 +756,40 @@ impl Store {
         Ok(swept)
     }
 
-    fn list_folders(&self) -> Vec<PageId> {
-        let Ok(rd) = std::fs::read_dir(&self.root) else { return Vec::new() };
-        let mut out: Vec<PageId> = rd
-            .filter_map(|e| {
-                let e = e.ok()?;
-                let id = PageId::parse(e.file_name().to_str()?)?;
-                e.file_type().ok()?.is_dir().then_some(id)
-            })
-            .collect();
+    fn list_folders(&mut self) -> Result<Vec<PageId>, StoreError> {
+        let root = self.root.clone();
+        let mut out: Vec<PageId> =
+            self.list(&root)?.into_iter().filter_map(|(n, t)| t.is_dir().then(|| PageId::parse(n.to_str()?)).flatten()).collect();
         out.sort();
-        out
+        Ok(out)
     }
 
     /// Read the deletion records whose files changed.
+    /// Read the deletion records whose files changed. A record is dropped
+    /// only when its file is known gone: a folder that can't be listed, or
+    /// a file that can't be looked at or read, fails the check and keeps
+    /// every record the owner knew (Shady P2-4).
     fn scan_gone(&mut self) -> Result<bool, StoreError> {
         let dir = self.root.join(GONE);
         let mut seen = BTreeSet::new();
         let mut changed = false;
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for e in rd.filter_map(|e| e.ok()) {
-                let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
-                let Some(inc) = name.strip_suffix(".json").and_then(Inc::parse) else { continue };
-                let p = dir.join(&name);
-                let Some(st) = stat(&p) else { continue };
+        for (name, _) in self.list(&dir)? {
+            let Some(name) = name.to_str().map(str::to_string) else { continue };
+            let Some(inc) = name.strip_suffix(".json").and_then(Inc::parse) else { continue };
+            let p = dir.join(&name);
+            let Some(st) = self.file_at(&p)? else { continue };
+            if self.gone.get(&inc).is_some_and(|k| k.stat == st) {
                 seen.insert(inc);
-                if self.gone.get(&inc).is_some_and(|k| k.stat == st) {
-                    continue;
-                }
-                let gone = sys::read_max(&p, READ_MAX)
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                    .and_then(|v| if record::newer(&v).is_some() { None } else { Gone::parse(&v).ok() })
-                    .filter(|g| g.inc == inc);
-                self.gone.insert(inc, Kept { gone, stat: st });
-                changed = true;
+                continue;
             }
+            let gone = match self.read_record(&p)? {
+                Read::Missing => continue,
+                Read::Value(v) => Gone::parse(&v).ok().filter(|g| g.inc == inc),
+                Read::Bad | Read::Newer(_) => None,
+            };
+            seen.insert(inc);
+            self.gone.insert(inc, Kept { gone, stat: st });
+            changed = true;
         }
         let before = self.gone.len();
         self.gone.retain(|inc, _| seen.contains(inc));
@@ -692,17 +799,20 @@ impl Store {
     /// Write a deletion record (synced: a commit), and keep it.
     fn write_gone(&mut self, g: &Gone) -> Result<Option<String>, StoreError> {
         let dir = self.root.join(GONE);
-        if std::fs::symlink_metadata(&dir).is_err() {
+        let mut made = None;
+        if self.look(&dir)?.is_none() {
             self.mkdir(&dir)?;
             let root = self.root.clone();
-            self.sync_after(&root)?;
+            made = self.sync_after(&root)?;
         }
         let bytes = serde_json::to_vec(g).expect("a deletion record serializes");
         self.put(&dir, &format!("{}.json", g.inc), &bytes)?;
         let warning = self.sync_after(&dir)?;
-        let st = stat(&self.gone_path(&g.inc)).unwrap_or_default();
+        // Its stat, for the next scan; one that can't be read only makes
+        // that scan read the record again.
+        let st = there(&self.gone_path(&g.inc)).ok().flatten().as_ref().and_then(file_stat).unwrap_or_default();
         self.gone.insert(g.inc, Kept { gone: Some(g.clone()), stat: st });
-        Ok(warning)
+        Ok(made.or(warning))
     }
 
     fn drop_gone(&mut self, inc: &Inc) -> Result<Option<String>, StoreError> {
@@ -724,9 +834,12 @@ impl Store {
         for g in records {
             match g.state {
                 GoneState::Deleting => {
-                    self.move_to_trash(&g)?;
-                    self.write_gone(&Gone { state: GoneState::Gone, ..g })?;
-                    changed = true;
+                    // A folder no record names stays `deleting` until one
+                    // does: its move isn't claimed (Shady P2-3).
+                    if !matches!(self.move_to_trash(&g)?, Move::Unknown) {
+                        self.write_gone(&Gone { state: GoneState::Gone, ..g })?;
+                        changed = true;
+                    }
                 }
                 GoneState::Restoring => {
                     self.finish_restore(&g)?;
@@ -756,19 +869,21 @@ impl Store {
         Ok(changed)
     }
 
-    /// A delete's step 2: `<id>/` to `.trash/<inc>/`, if it is still that
-    /// incarnation's.
-    fn move_to_trash(&mut self, g: &Gone) -> Result<Option<String>, StoreError> {
+    /// A delete's step 2: `<id>/` to `.trash/<inc>/`, if its records say it
+    /// is still that incarnation (Shady P2-3: read from the records, never
+    /// from an index entry, which the delete has already dropped).
+    fn move_to_trash(&mut self, g: &Gone) -> Result<Move, StoreError> {
         let folder = self.folder(&g.id);
-        let holds = self.read_ident(&g.id).map(|i| i.inc == g.inc).unwrap_or_else(|| {
-            // A damaged identity: the entry says which incarnation it is.
-            self.entries.get(&g.id).is_some_and(|e| e.inc == g.inc)
-        });
-        if !holds || std::fs::symlink_metadata(&folder).is_err() {
-            return Ok(None);
+        if self.look(&folder)?.is_none() {
+            return Ok(Move::Elsewhere);
+        }
+        match self.folder_inc(&g.id)? {
+            Some(inc) if inc == g.inc => {}
+            Some(_) => return Ok(Move::Elsewhere),
+            None => return Ok(Move::Unknown),
         }
         let trash = self.root.join(TRASH);
-        if std::fs::symlink_metadata(&trash).is_err() {
+        if self.look(&trash)?.is_none() {
             self.mkdir(&trash)?;
         }
         let to = self.trash_path(&g.inc);
@@ -777,28 +892,44 @@ impl Store {
         let root = self.root.clone();
         let w1 = self.sync_after(&root)?;
         let w2 = self.sync_after(&trash)?;
-        Ok(w1.or(w2))
+        Ok(Move::Moved(w1.or(w2)))
     }
 
     fn finish_restore(&mut self, g: &Gone) -> Result<Option<String>, StoreError> {
         let folder = self.folder(&g.id);
         let trash = self.trash_path(&g.inc);
-        let here = std::fs::symlink_metadata(&folder).is_ok();
-        if !here && std::fs::symlink_metadata(&trash).is_ok() {
-            self.rename(&trash, &folder, false)?;
-            let root = self.root.clone();
-            self.sync_after(&root)?;
-            let t = self.root.join(TRASH);
-            self.sync_after(&t)?;
-        } else if here && self.read_ident(&g.id).is_some_and(|i| i.inc != g.inc) {
+        let rev = g.content.as_ref().map_or(0, |c| c.rev);
+        let here = self.look(&folder)?.is_some();
+        let ours = here && self.folder_inc(&g.id)?.is_none_or(|inc| inc == g.inc);
+        if here && !ours {
             // Another page has the id: the restore didn't happen.
             return self.write_gone(&Gone { state: GoneState::Gone, ..g.clone() });
         }
-        let rev = g.content.as_ref().map_or(0, |c| c.rev);
+        let t = self.root.join(TRASH);
+        let root = self.root.clone();
+        if rev >= REV_MAX {
+            // No next revision, so no restore (Shady P2-1): the record goes
+            // back to `gone`, and the folder stays in, or goes back to, the
+            // trash. `restore` refuses this before its commit; only a record
+            // this build didn't write gets here.
+            let mut warning = None;
+            if here && self.look(&trash)?.is_none() {
+                self.rename(&folder, &trash, false)?;
+                warning = self.sync_after(&root)?;
+                warning = warning.or(self.sync_after(&t)?);
+            }
+            return Ok(warning.or(self.write_gone(&Gone { state: GoneState::Gone, ..g.clone() })?));
+        }
         let mut warning = None;
+        if !here && self.look(&trash)?.is_some() {
+            self.rename(&trash, &folder, false)?;
+            // Both folders' syncs confirm that rename (Shady P2-8).
+            warning = self.sync_after(&root)?;
+            warning = warning.or(self.sync_after(&t)?);
+        }
         if let Some(mut page) = self.read_page(&g.id).filter(|p| p.inc == g.inc && p.rev == rev) {
             let wall = self.clock.wall_ms();
-            page.rev = (rev + 1).min(cards_spec::page::ids::REV_MAX);
+            page.rev = rev + 1;
             page.updated_ms = wall;
             page.writer = Writer { who: Who::User, at_ms: wall };
             if let Some(r) = g.receipts.iter().rev().find(|r| r.did == Did::Delete) {
@@ -808,7 +939,7 @@ impl Store {
             }
             let dir = self.folder(&g.id);
             self.put(&dir, PAGE, &page.to_vec())?;
-            warning = self.sync_after(&dir)?;
+            warning = warning.or(self.sync_after(&dir)?);
         }
         let w = self.drop_gone(&g.inc)?;
         self.entries.remove(&g.id);
@@ -816,20 +947,21 @@ impl Store {
         Ok(warning.or(w))
     }
 
+    /// Steps 2 and 3 of a removal for good: the files go, known gone, and
+    /// only then the record becomes a marker or goes (Shady P2-4).
     fn finish_purge(&mut self, g: &Gone) -> Result<Option<String>, StoreError> {
         let trash = self.trash_path(&g.inc);
         self.remove_dir(&trash)?;
         let t = self.root.join(TRASH);
-        if t.exists() {
-            self.sync_after(&t)?;
-        }
-        if self.inside(&g.inc, &g.created) { self.write_gone(&g.marker()) } else { self.drop_gone(&g.inc) }
+        let warning = if self.look(&t)?.is_some() { self.sync_after(&t)? } else { None };
+        let w = if self.inside(&g.inc, &g.created) { self.write_gone(&g.marker())? } else { self.drop_gone(&g.inc)? };
+        Ok(warning.or(w))
     }
 
     /// Hold each folder against its entry; read and project what differs.
     fn scan_pages(&mut self) -> Result<bool, StoreError> {
         let mut changed = false;
-        let folders = self.list_folders();
+        let folders = self.list_folders()?;
         let before = self.entries.len();
         let keep: BTreeSet<PageId> = folders.iter().cloned().collect();
         self.entries.retain(|id, _| keep.contains(id));
@@ -840,94 +972,86 @@ impl Store {
         Ok(changed)
     }
 
-    fn stats_of(&self, id: &PageId) -> Stats {
+    fn stats_of(&mut self, id: &PageId) -> Result<Stats, StoreError> {
         let f = self.folder(id);
-        [stat(&f.join(IDENT)), stat(&f.join(PAGE)), stat(&f.join(SAVED))]
+        Ok([self.file_at(&f.join(IDENT))?, self.file_at(&f.join(PAGE))?, self.file_at(&f.join(SAVED))?])
     }
 
-    /// Read one folder again if its records changed (§1.4's table).
+    /// Read one folder again if its records changed (§1.4's table). A read
+    /// that fails fails the check: nothing is decided, moved or rebuilt on
+    /// a record that couldn't be read (Shady P2-4).
     fn refresh(&mut self, id: &PageId) -> Result<bool, StoreError> {
-        let stats = self.stats_of(id);
+        let stats = self.stats_of(id)?;
         if self.entries.get(id).is_some_and(|e| e.stats == stats) {
             return Ok(false);
         }
         let folder = self.folder(id);
-        if std::fs::symlink_metadata(&folder).is_err() {
+        if self.look(&folder)?.is_none() {
             return Ok(self.entries.remove(id).is_some());
         }
-        let read = |name: &str| -> Read {
-            match sys::read_max(&folder.join(name), READ_MAX) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Read::Missing,
-                Err(_) => Read::Bad,
-                Ok(b) => match serde_json::from_slice::<Value>(&b) {
-                    Ok(v) => match record::newer(&v) {
-                        Some(n) => Read::Newer(n),
-                        None => Read::Value(v),
-                    },
-                    Err(_) => Read::Bad,
-                },
-            }
-        };
-        let ident = read(IDENT);
-        let page = read(PAGE);
+        let ident = self.read_record(&folder.join(IDENT))?;
+        let page = self.read_record(&folder.join(PAGE))?;
+        let saved = self.read_record(&folder.join(SAVED))?;
         let wall = self.clock.wall_ms();
-        let entry = match (ident, page) {
-            (Read::Newer(n), _) => Entry {
+        let entry = match unsupported(&ident, &page, &saved) {
+            // A newer cards wrote one of them: left exactly as it is, with
+            // the incarnation its records name (Shady P2-2).
+            Some((format, inc, ident)) => Entry {
                 id: id.clone(),
-                inc: n.inc.unwrap_or(Inc::mint([0; 12])),
-                state: State::Unsupported(n.format),
-                ident: None,
+                inc: inc.unwrap_or(Inc::mint([0; 12])),
+                state: State::Unsupported(format),
+                ident,
                 summary: None,
                 stats,
             },
-            (Read::Value(iv), page) => match Ident::parse(&iv) {
-                Ok(ident) => {
-                    let inc = ident.inc;
-                    match page {
-                        Read::Newer(n) => {
-                            Entry { id: id.clone(), inc, state: State::Unsupported(n.format), ident: Some(ident), summary: None, stats }
-                        }
-                        Read::Value(pv) => match record::page(&pv) {
-                            Ok(p) if ident.holds(&p) && &ident.id == id => {
-                                let sgen = self.saved_gen(id, &inc)?;
-                                let summary = summary(&p, sgen);
-                                Entry {
-                                    id: id.clone(),
-                                    inc,
-                                    state: State::Live,
-                                    ident: Some(ident),
-                                    summary: Some(summary),
-                                    stats: self.stats_of(id),
+            None => match ident {
+                Read::Value(iv) => match Ident::parse(&iv) {
+                    Ok(ident) => {
+                        let inc = ident.inc;
+                        match page {
+                            Read::Value(pv) => match record::page(&pv) {
+                                Ok(p) if ident.holds(&p) && &ident.id == id => {
+                                    let sgen = self.saved_gen(id, &inc, saved)?;
+                                    let summary = summary(&p, sgen);
+                                    Entry {
+                                        id: id.clone(),
+                                        inc,
+                                        state: State::Live,
+                                        ident: Some(ident),
+                                        summary: Some(summary),
+                                        stats: self.stats_of(id)?,
+                                    }
                                 }
-                            }
-                            _ => self.damaged(id, ident, true, wall)?,
-                        },
-                        Read::Missing => self.damaged(id, ident, false, wall)?,
-                        Read::Bad => self.damaged(id, ident, true, wall)?,
+                                _ => self.damaged(id, ident, true, wall)?,
+                            },
+                            Read::Missing => self.damaged(id, ident, false, wall)?,
+                            Read::Bad | Read::Newer(_) => self.damaged(id, ident, true, wall)?,
+                        }
                     }
-                }
-                Err(_) => self.lost_ident(id, page, wall)?,
+                    Err(_) => self.lost_ident(id, true, page, saved, wall)?,
+                },
+                Read::Bad | Read::Newer(_) => self.lost_ident(id, true, page, saved, wall)?,
+                Read::Missing => self.lost_ident(id, false, page, saved, wall)?,
             },
-            (Read::Missing | Read::Bad, page) => self.lost_ident(id, page, wall)?,
         };
         let changed = self.entries.get(id) != Some(&entry);
         self.entries.insert(id.clone(), entry);
         Ok(changed)
     }
 
-    /// The kept values' count, renaming a bad `saved.json` aside.
-    fn saved_gen(&mut self, id: &PageId, inc: &Inc) -> Result<u64, StoreError> {
-        let p = self.folder(id).join(SAVED);
-        match sys::read_max(&p, READ_MAX) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
-            Ok(b) => match serde_json::from_slice::<Value>(&b).ok().and_then(|v| Saved::parse(&v).ok()) {
-                Some(s) if &s.inc == inc => Ok(s.sgen),
+    /// The kept values' count, renaming a bad `saved.json` aside. A newer
+    /// one never reaches here: its page is unsupported.
+    fn saved_gen(&mut self, id: &PageId, inc: &Inc, saved: Read) -> Result<u64, StoreError> {
+        match saved {
+            Read::Missing => Ok(0),
+            Read::Value(v) => match Saved::parse(&v) {
+                Ok(s) if &s.inc == inc => Ok(s.sgen),
                 _ => {
                     self.set_aside(id, SAVED)?;
                     Ok(0)
                 }
             },
-            Err(_) => {
+            Read::Bad | Read::Newer(_) => {
                 self.set_aside(id, SAVED)?;
                 Ok(0)
             }
@@ -971,13 +1095,13 @@ impl Store {
         if bad {
             self.set_aside(id, PAGE)?;
         }
-        Ok(Entry { id: id.clone(), inc: ident.inc, state: State::Damaged, ident: Some(ident), summary: None, stats: self.stats_of(id) })
+        Ok(Entry { id: id.clone(), inc: ident.inc, state: State::Damaged, ident: Some(ident), summary: None, stats: self.stats_of(id)? })
     }
 
-    /// The identity record is missing or unreadable (§1.4's table).
-    fn lost_ident(&mut self, id: &PageId, page: Read, wall: u64) -> Result<Entry, StoreError> {
+    /// The identity record is missing (`had` false) or unreadable (§1.4's
+    /// table). Neither record is newer: that page is unsupported.
+    fn lost_ident(&mut self, id: &PageId, had: bool, page: Read, saved: Read, wall: u64) -> Result<Entry, StoreError> {
         let dir = self.folder(id);
-        let had = std::fs::symlink_metadata(dir.join(IDENT)).is_ok();
         if had {
             self.set_aside(id, IDENT)?;
         }
@@ -1018,17 +1142,17 @@ impl Store {
         let inc = ident.inc;
         Ok(match from_page {
             Some(p) => {
-                let sgen = self.saved_gen(id, &inc)?;
+                let sgen = self.saved_gen(id, &inc, saved)?;
                 Entry {
                     id: id.clone(),
                     inc,
                     state: State::Live,
                     summary: Some(summary(&p, sgen)),
                     ident: Some(ident),
-                    stats: self.stats_of(id),
+                    stats: self.stats_of(id)?,
                 }
             }
-            None => Entry { id: id.clone(), inc, state: State::Damaged, ident: Some(ident), summary: None, stats: self.stats_of(id) },
+            None => Entry { id: id.clone(), inc, state: State::Damaged, ident: Some(ident), summary: None, stats: self.stats_of(id)? },
         })
     }
 
@@ -1130,7 +1254,20 @@ impl Store {
         let Some(entry) = self.entries.get(id).cloned() else {
             return Err(StoreError::Refused(format!("cards_page: no page {id}")));
         };
-        let made_room = if self.deleted_n() >= GONE_MAX { Some(self.make_room(by)?) } else { None };
+        // Which incarnation the folder is, from its records (Shady P2-3):
+        // the record names it, and the move is held to it.
+        if self.folder_inc(id)? != Some(entry.inc) {
+            return Err(StoreError::Refused(format!(
+                "cards_page: page {id}'s records don't say which page it is, so it can't be deleted by its incarnation. Nothing was deleted"
+            )));
+        }
+        let (made_room, w_room) = match self.deleted_n() >= GONE_MAX {
+            true => {
+                let (gone, at, w) = self.make_room(by)?;
+                (Some((gone, at)), w)
+            }
+            false => (None, None),
+        };
         let page = (entry.state == State::Live).then(|| self.read_page(id)).flatten();
         let (receipts, rev, title) = match &page {
             Some(p) => {
@@ -1165,21 +1302,22 @@ impl Store {
         self.entries.remove(id);
         let r = self.move_to_trash(&g);
         let (w1, w2) = match self.after(r)? {
-            // Moved: the record says so. Not moved: it stays `deleting`,
-            // which the check moves.
-            Some(w1) => {
+            // Moved, or nothing of it here: the record says so. Not moved
+            // (a failure, or no record names the folder): it stays
+            // `deleting`, which the check moves.
+            Some(m @ (Move::Moved(_) | Move::Elsewhere)) => {
                 let r = self.write_gone(&Gone { state: GoneState::Gone, ..g });
-                (w1, self.after(r)?.flatten())
+                (if let Move::Moved(w) = m { w } else { None }, self.after(r)?.flatten())
             }
-            None => (None, None),
+            Some(Move::Unknown) | None => (None, None),
         };
         let r = self.write_index();
         self.after(r)?;
-        Ok(Deleted { committed: Committed { warning: w0.or(w1).or(w2) }, made_room })
+        Ok(Deleted { committed: Committed { warning: w_room.or(w0).or(w1).or(w2) }, made_room })
     }
 
     /// At 256 deletion records: remove one for good first (§1.10).
-    fn make_room(&mut self, by: By) -> Result<(PageId, u64), StoreError> {
+    fn make_room(&mut self, by: By) -> Result<(PageId, u64, Option<String>), StoreError> {
         let mono = self.clock.mono_ms();
         let mut oldest: Vec<&Gone> = self
             .gone()
@@ -1195,7 +1333,7 @@ impl Store {
             )));
         };
         match self.purge(&g.0)? {
-            Purged::Removed { .. } => Ok((g.1, g.2)),
+            Purged::Removed { warning, .. } => Ok((g.1, g.2, warning)),
             Purged::Wait { in_ms } => Err(StoreError::Refused(format!(
                 "cards_page: {GONE_MAX} deleted pages are kept already, and none can be removed for good for about {} minutes. \
                  Nothing was deleted",
@@ -1210,10 +1348,11 @@ impl Store {
     /// remove the record.
     pub fn purge(&mut self, inc: &Inc) -> Result<Purged, StoreError> {
         let Some(g) = self.gone_of(inc).cloned() else {
-            return Ok(Purged::Removed { marker: false });
+            return Ok(Purged::Removed { marker: false, warning: None });
         };
+        let mut w0 = None;
         match g.state {
-            GoneState::Purged => return Ok(Purged::Removed { marker: true }),
+            GoneState::Purged => return Ok(Purged::Removed { marker: true, warning: None }),
             GoneState::Purging => {}
             _ => {
                 if self.places() >= MARKERS_MAX {
@@ -1226,15 +1365,15 @@ impl Store {
                         .unwrap_or(0);
                     return Ok(Purged::Wait { in_ms: soonest });
                 }
-                self.write_gone(&Gone { state: GoneState::Purging, ..g.clone() })?;
+                w0 = self.write_gone(&Gone { state: GoneState::Purging, ..g.clone() })?;
             }
         }
         let marker = self.inside(&g.inc, &g.created);
         let r = self.finish_purge(&Gone { state: GoneState::Purging, ..g });
-        self.after(r)?;
+        let w1 = self.after(r)?.flatten();
         let r = self.write_index();
         self.after(r)?;
-        Ok(Purged::Removed { marker })
+        Ok(Purged::Removed { marker, warning: w0.or(w1) })
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1246,8 +1385,17 @@ impl Store {
         let Some(g) = self.gone_of(inc).cloned().filter(|g| matches!(g.state, GoneState::Gone | GoneState::Restoring)) else {
             return Err(StoreError::Refused(format!("{inc} isn't a deleted page here")));
         };
-        if self.entries.contains_key(&g.id) || std::fs::symlink_metadata(self.folder(&g.id)).is_ok() {
+        if self.entries.contains_key(&g.id) || self.look(&self.folder(&g.id))?.is_some() {
             return Err(StoreError::Refused(format!("{} is in use by a newer page", g.id)));
+        }
+        // A restore moves `rev` (§1.10): at the last revision a version can
+        // name there is no next one, and the same version back would make
+        // an old delete's `base` valid again (Shady P2-1).
+        if g.content.as_ref().is_some_and(|c| c.rev >= REV_MAX) {
+            return Err(StoreError::Refused(format!(
+                "page {} is at r{REV_MAX}, the last revision a version can name, so a restore can't move it on; it stays deleted",
+                g.id
+            )));
         }
         let w0 = self.write_gone(&Gone { state: GoneState::Restoring, ..g.clone() })?;
         let r = self.finish_restore(&Gone { state: GoneState::Restoring, ..g });
@@ -1264,6 +1412,46 @@ enum Read {
     Bad,
     Newer(record::Newer),
     Value(Value),
+}
+
+/// Whether a newer cards wrote any of a folder's records (§1.4, §1.7: then
+/// the page is unsupported, whatever the others are): the newest format,
+/// the incarnation the records name, and the identity if it reads as
+/// format 1. The `inc` is a format-1 identity's, else a newer record's
+/// header's (identity, page, then kept values), else a format-1 page's.
+fn unsupported(ident: &Read, page: &Read, saved: &Read) -> Option<(u64, Option<Inc>, Option<Ident>)> {
+    let newer = |r: &Read| match r {
+        Read::Newer(n) => Some(n.clone()),
+        _ => None,
+    };
+    let format = [ident, page, saved].into_iter().filter_map(newer).map(|n| n.format).max()?;
+    let v1 = match ident {
+        Read::Value(v) => Ident::parse(v).ok(),
+        _ => None,
+    };
+    let page_v1 = || match page {
+        Read::Value(v) => record::page(v).ok().map(|p| p.inc),
+        _ => None,
+    };
+    let inc = v1
+        .as_ref()
+        .map(|i| i.inc)
+        .or_else(|| newer(ident).and_then(|n| n.inc))
+        .or_else(|| newer(page).and_then(|n| n.inc))
+        .or_else(|| newer(saved).and_then(|n| n.inc))
+        .or_else(page_v1);
+    Some((format, inc, v1))
+}
+
+/// What a delete's move found (§1.10).
+enum Move {
+    /// Moved to the trash; and a folder's sync it couldn't confirm.
+    Moved(Option<String>),
+    /// Not there, or another incarnation's: nothing of this one to move.
+    Elsewhere,
+    /// There, and no record of it names an incarnation: not moved, and not
+    /// claimed (Shady P2-3).
+    Unknown,
 }
 
 fn summary(p: &Page, sgen: u64) -> Summary {

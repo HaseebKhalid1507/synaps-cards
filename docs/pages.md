@@ -75,8 +75,14 @@
 >   binds; `already applied · that page was deleted 01:02`, `… and removed for
 >   good`, `restored since` and a delete's `already applied` are its second
 >   line. A replay of a deleted page's create names the version it had.
-> - A call that parses counts toward the rate, whatever the store answers;
->   reads and lists count.
+> - **What the rate charges** (§5.5; Shady, Round 2): a call is charged to
+>   its chat once it is from a chat (not a worker), names a conversation,
+>   parses, and finds pages open in this process (not closed by §1.3's check
+>   2, or by a parent that isn't a daemon). From there every call counts,
+>   whatever comes of it: reads and lists, a proof still pending, a store
+>   another process holds, and every refusal the store gives. A worker's
+>   call, one with no conversation, one that doesn't parse, and one to
+>   closed pages aren't charged.
 > - Times are shown in UTC: the host passes the extension no `TZ`.
 > - A new page's result says `New page.` and `No desk is showing pages now.`:
 >   this build reads no source, so it names no folder for one, and no desk
@@ -88,6 +94,30 @@
 > - Every folder under `pages/` counts toward the 64, damaged and unsupported
 >   ones too. A bad `saved.json` is set aside as a bad `page.json` is. A
 >   rebuilt identity with no page record has the owner `recovered` in `/`.
+> - A newer `format` in any of a page's three records, `saved.json` too, makes
+>   the page unsupported, whatever the others are, with the `inc` its records
+>   name: a format-1 identity's, else a newer record's header, else a format-1
+>   page record's (§1.4's last row). Nothing in that folder is moved, set
+>   aside or rewritten. The user's delete moves it by that `inc`; a folder no
+>   record names an `inc` for can't be deleted by incarnation.
+> - A record the check can't read for a reason other than its absence (a
+>   mode, an I/O error), or a folder it can't list, fails the check: the write
+>   is refused (`couldn't store the page (<error> on <dir>); nothing
+>   changed`), and nothing is decided, set aside, rebuilt or dropped on it.
+>   The next check that can read it goes on. A link, a folder or an oversized
+>   file where a record should be is unreadable for good: damaged.
+> - A delete is held to the incarnation the folder's records name, never to
+>   an index entry. A `deleting` record whose folder no record names waits:
+>   it isn't called `gone` with its folder unmoved.
+> - A restore at r999,999,999 is refused before its commit: there is no next
+>   revision, and the same one back would make the delete's `base` valid
+>   again. A record found `restoring` there goes back to `gone`, its folder in
+>   the trash.
+> - A long markdown block's part ends at a line's end where lines fit. A line
+>   too long for a part alone continues at a character's boundary, and that
+>   part's `after` is `<lines>:<bytes>`. Each part is measured as it is sent,
+>   escaped. An oversized block read beside others is named, with the call
+>   that reads it alone.
 > - A delete makes no revision: its receipt's `base` and `rev` are the
 >   revision it deleted. A restore whose page record is damaged moves none.
 > - After a commit, a failed step (a folder's move, the index) is left to the

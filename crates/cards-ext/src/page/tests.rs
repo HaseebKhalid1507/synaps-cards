@@ -505,7 +505,7 @@ fn a_create_then_the_users_trash_and_purge() {
     let inc = t.inc("a");
     t.store(|s| {
         s.delete(&PageId::parse("a").unwrap(), By::User, None).unwrap();
-        assert_eq!(s.purge(&inc).unwrap(), Purged::Removed { marker: true });
+        assert_eq!(s.purge(&inc).unwrap(), Purged::Removed { marker: true, warning: None });
     });
     let r = t.ok(c);
     assert!(r.starts_with("ok a r1 already applied base="), "{r}");
@@ -587,7 +587,7 @@ fn three_restarts_in_a_row() {
     let v1 = base(&t.ok(c.clone()));
     t.ok(delete("a", &v1));
     let inc = t.store(|s| s.gone().next().unwrap().inc);
-    t.store(|s| assert_eq!(s.purge(&inc).unwrap(), Purged::Removed { marker: true }));
+    t.store(|s| assert_eq!(s.purge(&inc).unwrap(), Purged::Removed { marker: true, warning: None }));
     for boot in 1..=3u64 {
         t.clock.pass(10 * MIN);
         t.clock.reboot(boot * 7);
@@ -616,7 +616,7 @@ fn a_crash_after_purging_then_a_full_start_then_the_retry() {
         let inc = t.inc(&id);
         t.store(|s| {
             s.delete(&PageId::parse(&id).unwrap(), By::User, None).unwrap();
-            assert_eq!(s.purge(&inc).unwrap(), Purged::Removed { marker: true });
+            assert_eq!(s.purge(&inc).unwrap(), Purged::Removed { marker: true, warning: None });
         });
     }
     t.restart_with(Box::new(|step, p| (step == Step::Remove && p.to_string_lossy().contains(".trash")).then_some(store::Fault::Crash)));
@@ -829,4 +829,84 @@ fn an_oversized_block_among_others_drops_none() {
         assert!(given ^ named, "{id}: given {given}, named {named}\n{r}");
     }
     assert!(r.lines().any(|l| l.starts_with("long not shown (11 KiB)")), "{r}");
+}
+
+/// P2-4, by an injected I/O error: `.gone/` fails to list while a create's
+/// retry comes. Refused, nothing made; then answered.
+#[test]
+fn a_create_retried_while_listing_the_deletion_records_fails() {
+    let mut t = t();
+    let c = make("a", "A");
+    let v = base(&t.ok(c.clone()));
+    t.ok(delete("a", &v));
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let on = armed.clone();
+    t.restart_with(Box::new(move |step, p| {
+        (on.load(std::sync::atomic::Ordering::SeqCst) && step == Step::List && p.ends_with(".gone")).then_some(store::Fault::Errno(5))
+    }));
+    armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let e = t.call(c.clone()).unwrap_err();
+    assert!(e.starts_with("cards_page: couldn't store the page (Input/output error"), "{e}");
+    assert!(t.page("a").is_none());
+    armed.store(false, std::sync::atomic::Ordering::SeqCst);
+    let r = t.ok(c);
+    assert!(line2(&r).starts_with("already applied · that page was deleted "), "{r}");
+    assert!(t.page("a").is_none());
+}
+
+/// P2-5: the keeper starts with the first proof, whoever obtains it, and
+/// never twice.
+#[test]
+fn the_keeper_starts_once_with_the_first_proof() {
+    let p = Proven { pid: 7, profile: None, generation: 1, record: "test".into() };
+    let mut d = Disc::default();
+    assert!(d.prove(p.clone()), "the first proof starts the keeper");
+    assert!(!d.prove(p.clone()), "a second keeper");
+    assert!(d.proven.is_some() && d.last.is_none());
+    let mut d = Disc { last: Some(proof::Found::Pending), ..Disc::default() };
+    assert!(d.prove(p));
+    assert!(d.last.is_none());
+}
+
+/// P2-5: one round of the keeper. A lock another process held is taken
+/// once it is free; records past their 30 days go when expiry is due; the
+/// parent gone closes the store and frees its lock.
+#[test]
+fn the_keepers_round() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let mut t = t();
+    let parent = Arc::new(AtomicU32::new(1));
+    let pp = parent.clone();
+    let env = Env {
+        clock: Arc::new(t.clock.clone()),
+        ppid: Arc::new(move || pp.load(Ordering::SeqCst)),
+        version: "test",
+        exit_when_orphaned: false,
+    };
+    t.pages = None;
+    let pages = Pages::proven(t.roots(), None, env, None).unwrap();
+    let s = pages.shared.clone();
+    t.pages = Some(pages);
+    let v = base(&t.ok(make("a", "A")));
+    t.ok(delete("a", &v));
+    let inc = t.store(|s| s.gone().next().unwrap().inc);
+    // Another process holds the lock: not taken; then free: taken.
+    let dir = t.tmp.0.join(".synaps-cli");
+    s.own.lock().unwrap().store = None;
+    let holder = Store::open(&dir, None, Arc::new(t.clock.clone()), None).unwrap();
+    assert!(keep_once(&s, Some(1)));
+    assert!(s.own.lock().unwrap().store.is_none());
+    assert!(s.own.lock().unwrap().busy.as_deref().is_some_and(|b| b.contains("another cards process owns")));
+    drop(holder);
+    assert!(keep_once(&s, Some(1)));
+    assert!(s.own.lock().unwrap().store.is_some(), "a freed lock wasn't taken");
+    // Past 30 days, and past the owner's first 15 minutes: removed.
+    t.clock.pass(31 * 24 * 60 * MIN);
+    assert!(keep_once(&s, Some(1)));
+    assert!(t.store(|s| s.gone_of(&inc).is_none()), "expiry didn't run");
+    // The parent gone: closed, and the lock free.
+    parent.store(2, Ordering::SeqCst);
+    assert!(!keep_once(&s, Some(1)));
+    assert!(s.own.lock().unwrap().gone);
+    assert!(Store::open(&dir, None, Arc::new(t.clock.clone()), None).is_ok());
 }

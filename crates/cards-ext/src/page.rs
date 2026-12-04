@@ -115,6 +115,19 @@ struct Disc {
     proven: Option<Proven>,
     last: Option<Found>,
     running: bool,
+    /// The keeper has started: once, with the first proof.
+    keeping: bool,
+}
+
+impl Disc {
+    /// The proof held: keep it, and say whether the keeper starts now. It
+    /// starts with the first proof, whoever obtained it, discovery or a
+    /// call past discovery's minute, and never twice (Shady P2-5).
+    fn prove(&mut self, p: Proven) -> bool {
+        self.proven = Some(p);
+        self.last = None;
+        !std::mem::replace(&mut self.keeping, true)
+    }
 }
 
 #[derive(Default)]
@@ -290,29 +303,26 @@ fn discover(s: &Arc<Shared>) {
         }
         attempt(s);
     }
-    if s.disc.lock().expect("disc").proven.is_some() {
-        keep(s);
-    }
 }
 
-/// One attempt, its `running` already set; then, if it held, the store.
+/// One attempt, its `running` already set; then, if it held, the store,
+/// and with the first proof the keeper.
 fn attempt(s: &Arc<Shared>) {
     let run = s.roots.run.clone();
     let shown = s.roots.shown(&run);
     let ppid = s.env.ppid.clone();
     let r = proof::attempt(&run, &shown, &*ppid, s.env.version);
-    let proven = {
+    let (proven, keeper) = {
         let mut d = s.disc.lock().expect("disc");
         d.running = false;
         match r {
             Ok(p) => {
-                d.proven = Some(p.clone());
-                d.last = None;
-                Some(p)
+                let keeper = d.prove(p.clone());
+                (Some(p), keeper)
             }
             Err(f) => {
                 d.last = Some(f);
-                None
+                (None, false)
             }
         }
     };
@@ -321,6 +331,10 @@ fn attempt(s: &Arc<Shared>) {
         if own.store.is_none() && !own.gone {
             open(s, &p, &mut own);
         }
+    }
+    if keeper {
+        let s = s.clone();
+        std::thread::spawn(move || keep(&s));
     }
     s.cv.notify_all();
 }
@@ -345,38 +359,46 @@ fn open(s: &Shared, p: &Proven, own: &mut Own) {
     }
 }
 
-/// The owner's keeper (§1.3, §1.10): every 5 s, the parent's pid read
-/// again (gone: stop serving, free the lock, exit), a lock another process
-/// held tried again, and records past their 30 days removed when due.
+/// The owner's keeper (§1.3, §1.10): every 5 s, [`keep_once`]; when the
+/// parent is gone, exit.
 fn keep(s: &Arc<Shared>) {
     let parent = s.disc.lock().expect("disc").proven.as_ref().map(|p| p.pid);
     loop {
         std::thread::sleep(KEEPER_EVERY);
-        let mut own = s.own.lock().expect("own");
-        if Some((s.env.ppid)()) != parent {
-            own.store = None;
-            own.gone = true;
-            drop(own);
+        if !keep_once(s, parent) {
             if s.env.exit_when_orphaned {
                 eprintln!("cards: the daemon that started this process is gone; pages closed");
                 std::process::exit(0);
             }
             return;
         }
-        match own.store.as_mut() {
-            Some(store) => {
-                if store.expiry_due() {
-                    let _ = store.check();
-                }
+    }
+}
+
+/// One round of the keeper: the parent's pid read again (gone: stop
+/// serving and free the lock, and say so), a lock another process held
+/// tried again, and records past their 30 days removed when due.
+fn keep_once(s: &Shared, parent: Option<u32>) -> bool {
+    let mut own = s.own.lock().expect("own");
+    if Some((s.env.ppid)()) != parent {
+        own.store = None;
+        own.gone = true;
+        return false;
+    }
+    match own.store.as_mut() {
+        Some(store) => {
+            if store.expiry_due() {
+                let _ = store.check();
             }
-            None => {
-                let p = s.disc.lock().expect("disc").proven.clone();
-                if let Some(p) = p {
-                    open(s, &p, &mut own);
-                }
+        }
+        None => {
+            let p = s.disc.lock().expect("disc").proven.clone();
+            if let Some(p) = p {
+                open(s, &p, &mut own);
             }
         }
     }
+    true
 }
 
 // ── A call against the store ──────────────────────────────────────────────
@@ -494,7 +516,29 @@ impl Caller<'_> {
     fn create(&self, store: &mut Store, c: &Change, call: &Call, env: impl Fn(&PageId, Note, Ver) -> String) -> Result<String, Refusal> {
         let digest = call.digest();
         let id = &c.page;
-        if let Some(e) = store.entry(id).cloned() {
+        let live = store.entry(id).cloned();
+        // A replay is found before any refusal, in this folder only (§5.4:
+        // the folder first). The live page's own create receipt...
+        if let Some(e) = &live
+            && e.cwd() == Some(self.cwd.as_str())
+            && let (State::Live, Some(s), Some(i)) = (&e.state, &e.summary, &e.ident)
+            && self.matches(digest, &i.created)
+            && store.inside(&e.inc, &i.created)
+        {
+            return Ok(env(id, Note::AlreadyApplied, Ver { inc: e.inc, rev: s.rev }));
+        }
+        // ...then a deleted incarnation's, from its record or its marker,
+        // whatever has the id now (Shady P2-6): that page's fate, never the
+        // newer page's.
+        let replayed = store
+            .gone()
+            .filter(|g| &g.id == id && g.cwd == self.cwd && self.matches(digest, &g.created) && store.inside(&g.inc, &g.created))
+            .max_by_key(|g| g.at_ms)
+            .cloned();
+        if let Some(g) = replayed {
+            return Ok(with(env(id, Note::AlreadyApplied, Self::gone_ver(&g)), [self.gone_line(&g)]));
+        }
+        if let Some(e) = live {
             if let State::Unsupported(f) = e.state {
                 return Err(refused(format!("page {id} was written by a newer cards (format {f}); this one can't change it")));
             }
@@ -503,21 +547,11 @@ impl Caller<'_> {
             {
                 return Err(self.belongs(id, cwd));
             }
-            let replay = e.ident.as_ref().is_some_and(|i| self.matches(digest, &i.created) && store.inside(&e.inc, &i.created));
-            return match (&e.state, &e.summary) {
-                (State::Live, Some(s)) if replay => Ok(env(id, Note::AlreadyApplied, Ver { inc: e.inc, rev: s.rev })),
-                (State::Live, _) => Err(refused(format!("page {id} exists. read it, then change it with its base"))),
-                _ => Err(refused(format!("{id}'s file is damaged (kept beside it); use another id, or ask the user to delete it"))),
-            };
-        }
-        // The id is free: a replay of a deleted incarnation's create?
-        let replayed = store
-            .gone()
-            .filter(|g| &g.id == id && g.cwd == self.cwd && self.matches(digest, &g.created) && store.inside(&g.inc, &g.created))
-            .max_by_key(|g| g.at_ms)
-            .cloned();
-        if let Some(g) = replayed {
-            return Ok(with(env(id, Note::AlreadyApplied, Self::gone_ver(&g)), [self.gone_line(&g)]));
+            return Err(if e.state == State::Live {
+                refused(format!("page {id} exists. read it, then change it with its base"))
+            } else {
+                refused(format!("{id}'s file is damaged (kept beside it); use another id, or ask the user to delete it"))
+            });
         }
         let held = store.gone().any(|g| {
             &g.id == id && g.content.as_ref().is_some_and(|c| c.hold) && !matches!(g.state, GoneState::Purging | GoneState::Purged)
