@@ -874,3 +874,31 @@ fn bound_markdown_is_drawn_inside_64_kib_of_utf8() {
     assert_eq!(fit(&answer("null", "s"), &shape), Err(NoFit::Wrong("null")));
     assert_eq!(fit(&answer("[1]", "s"), &shape), Err(NoFit::Wrong("not text")));
 }
+
+#[test]
+fn a_last_good_value_keeps_what_it_left_out() {
+    // R1a-P2-1: a last good value kept only what it drew.
+    use cards_spec::page::health::{Drawn, Slot, slot};
+    let two_of_three = Some(Omitted { n: 2, m: 3 });
+    // Whole, and after a bounded selection from a cut input.
+    let cut: Vec<Value> = [json!(1), Value::Null, json!(2)].into_iter().chain((0..6_000).map(|_| json!(5))).collect();
+    for (text, sel) in [("[1,null,2]".to_string(), "s|sum"), (Value::Array(cut).to_string(), "s|head:3|sum")] {
+        let live = fit(&answer(&text, sel), &Shape::Number);
+        assert_eq!(live, Ok((Fitted::Num(3.0), two_of_three)), "{sel}");
+        assert_eq!(slot(Drawn::Live, Some(&live), None), Slot::Value(Fitted::Num(3.0), two_of_three));
+        // Live, then a failed read: each state that draws the last good
+        // value draws it with its n of m.
+        let good = live.clone().unwrap();
+        let failed = fit(&answer("{}", sel), &Shape::Number);
+        assert!(failed.is_err());
+        for d in [Drawn::Failed, Drawn::Stale, Drawn::Off, Drawn::Held] {
+            for now in [Some(&failed), None] {
+                assert_eq!(slot(d, now, Some(&good)), Slot::LastGood(Fitted::Num(3.0), two_of_three), "{d:?}");
+            }
+        }
+        // Recovered: the new read, with its own n of m (none).
+        let next = fit(&answer("[4,5]", "s|sum"), &Shape::Number);
+        assert_eq!(slot(Drawn::Live, Some(&next), Some(&good)), Slot::Value(Fitted::Num(9.0), None));
+        assert_eq!(slot(Drawn::Live, Some(&failed), Some(&good)), Slot::NoFit(failed.clone().unwrap_err()));
+    }
+}
