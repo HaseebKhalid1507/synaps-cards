@@ -394,7 +394,7 @@ pub fn parse_call(input: &Value, offer: &Offer) -> Result<Call, Error> {
     }
     let sub = o.get("sub").map(|v| string(v, "sub", Lines::Single, 0, SUB_MAX, "; shorten it")).transpose()?;
     let sources = match o.get("sources") {
-        Some(v) => parse_map(v, "sources", offer.froms, true)?,
+        Some(v) => parse_map(v, "sources", offer.froms)?,
         None => BTreeMap::new(),
     };
     let ops = match o.get("ops") {

@@ -427,9 +427,8 @@ fn file_path(p: &str, path: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// A call's or a page's `sources`: names to a source, or (in a call) to
-/// null, which removes it.
-pub(crate) fn parse_map(v: &Value, path: &str, froms: &[&str], nulls: bool) -> Result<BTreeMap<String, Option<Source>>, Error> {
+/// A call's `sources`: names to a source, or to null, which removes it.
+pub(crate) fn parse_map(v: &Value, path: &str, froms: &[&str]) -> Result<BTreeMap<String, Option<Source>>, Error> {
     let o = object(v, path, "{name: source}")?;
     let mut keys: Vec<&String> = o.keys().collect();
     keys.sort();
@@ -443,7 +442,7 @@ pub(crate) fn parse_map(v: &Value, path: &str, froms: &[&str], nulls: bool) -> R
             return Err(Error::new(p, "a source's name must match ^[a-z][a-z0-9_]{0,15}$"));
         }
         let s = match &o[k] {
-            Value::Null if nulls => None,
+            Value::Null => None,
             v => Some(Source::parse(k, v, &p, froms)?),
         };
         out.insert(k.clone(), s);
