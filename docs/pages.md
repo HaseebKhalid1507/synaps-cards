@@ -120,6 +120,13 @@
 >   that reads it alone.
 > - A delete makes no revision: its receipt's `base` and `rev` are the
 >   revision it deleted. A restore whose page record is damaged moves none.
+> - A write's own reads are the check's (Shady, Round 2): a restore that
+>   can't read its page record after its commit keeps its record
+>   `restoring`, with the delete's receipt, and its revision moves once the
+>   record reads; a delete that can't read it is refused before anything is
+>   committed, the removal for good that makes room included. A call whose
+>   page record can't be read now is refused with the error (`couldn't read
+>   page <id> (<error> on <dir>); nothing changed`), never called damaged.
 > - After a commit, a failed step (a folder's move, the index) is left to the
 >   next check, which finishes what the record says; the answer is `ok`.
 > - On Linux the parent's argv (§1.3's courtesy) only changes what a refusal

@@ -427,6 +427,15 @@ fn store_failed(e: StoreError) -> Refusal {
     }
 }
 
+/// A record that couldn't be read now (a mode, an I/O error): said as that,
+/// never as a damaged page (Shady R2-P2-1).
+fn read_failed(id: &PageId, e: StoreError) -> Refusal {
+    match e {
+        StoreError::Before { error, dir } => refused(format!("couldn't read page {id} ({error} on {}); nothing changed", dir.display())),
+        e => store_failed(e),
+    }
+}
+
 /// The result with what a commit said after it.
 fn with(head: String, lines: impl IntoIterator<Item = String>) -> String {
     let mut out = vec![head];
@@ -647,7 +656,7 @@ impl Caller<'_> {
     /// refusal.
     fn incarnation(
         &self,
-        store: &Store,
+        store: &mut Store,
         id: &PageId,
         base: Ver,
         digest: cards_spec::digest::Digest,
@@ -665,7 +674,8 @@ impl Caller<'_> {
             if let State::Unsupported(f) = e.state {
                 return Err(refused(format!("page {id} was written by a newer cards (format {f}); this one can't change it")));
             }
-            let Some(page) = (e.state == State::Live).then(|| store.read_page(id)).flatten() else {
+            let live = e.state == State::Live;
+            let Some(page) = (if live { store.read_page(id).map_err(|e| read_failed(id, e))? } else { None }) else {
                 return Err(refused(format!("{id}'s file is damaged (kept beside it); use another id, or ask the user to delete it")));
             };
             if page.rev == base.rev {
@@ -715,7 +725,7 @@ impl Caller<'_> {
         Err(refused(format!("base isn't a version of any page here; read {id}")))
     }
 
-    fn read(&self, store: &Store, id: &PageId, what: &ReadWhat, env: impl Fn(&PageId, Note, Ver) -> String) -> Result<String, Refusal> {
+    fn read(&self, store: &mut Store, id: &PageId, what: &ReadWhat, env: impl Fn(&PageId, Note, Ver) -> String) -> Result<String, Refusal> {
         let Some(e) = store.entry(id) else {
             return Err(refused(format!("no page {id} in this folder; list:true shows them")));
         };
@@ -727,12 +737,16 @@ impl Caller<'_> {
         if let State::Unsupported(f) = e.state {
             return Err(refused(format!("page {id} was written by a newer cards (format {f}); this one can't read it")));
         }
-        let Some(page) = (e.state == State::Live).then(|| store.read_page(id)).flatten() else {
+        let live = e.state == State::Live;
+        let Some(page) = (if live { store.read_page(id).map_err(|e| read_failed(id, e))? } else { None }) else {
             return Err(refused(format!("{id}'s file is damaged (kept beside it); use another id, or ask the user to delete it")));
         };
         let head = env(id, Note::Applied, page.ver());
         let lines = match what {
-            ReadWhat::Outline => text::outline(&page, store.read_saved(id).as_ref(), self.conv.as_str()),
+            ReadWhat::Outline => {
+                let saved = store.read_saved(id).map_err(|e| read_failed(id, e))?;
+                text::outline(&page, saved.as_ref(), self.conv.as_str())
+            }
             ReadWhat::Sources => vec![serde_json::to_string(&page.sources).expect("sources serialize")],
             ReadWhat::Blocks(ids) => {
                 let mut found = Vec::new();

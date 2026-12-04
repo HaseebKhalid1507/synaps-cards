@@ -224,7 +224,7 @@ fn write(s: &mut Store, w: Write, b_inc: Inc) -> Result<Option<String>, StoreErr
             s.create(&i, &p).map(|c| c.warning)
         }
         Write::Change => {
-            let p = s.read_page(&pid("a")).unwrap();
+            let p = s.read_page(&pid("a"))?.unwrap();
             s.write_page(&changed(&p, "A2")).map(|c| c.warning)
         }
         Write::Save => {
@@ -626,14 +626,14 @@ fn recovery_finishes_each_state() {
         if r.is_ok() {
             break;
         }
-        let s = open(&t2, &h);
+        let mut s = open(&t2, &h);
         let gone = s.gone_of(&i.inc).cloned();
         match gone {
             // Before the commit: still deleted.
             Some(g) if g.state == GoneState::Gone => assert!(s.entry(&pid("a")).is_none()),
             Some(g) => panic!("a restore left {:?} after a restart", g.state),
             // After it: restored, one revision on, the record gone.
-            None => assert_eq!(s.read_page(&pid("a")).unwrap().rev, 2, "a restore crashed at {k}"),
+            None => assert_eq!(s.read_page(&pid("a")).unwrap().unwrap().rev, 2, "a restore crashed at {k}"),
         }
         k += 1;
     }
@@ -655,7 +655,7 @@ fn several_incarnations_of_one_id() {
     s.delete(&pid("a"), By::User, None).unwrap();
     assert_eq!(s.deleted_n(), 2);
     s.restore(&ia.inc).unwrap();
-    let back = s.read_page(&pid("a")).unwrap();
+    let back = s.read_page(&pid("a")).unwrap().unwrap();
     assert_eq!((back.inc, back.title.as_str(), back.rev), (ia.inc, "A", 2));
     assert!(matches!(s.restore(&ib.inc), Err(StoreError::Refused(_))));
     assert!(s.gone_of(&ib.inc).is_some());
@@ -877,7 +877,7 @@ fn a_restore_needs_a_revision_to_move_to() {
         let r = s.restore(&i.inc);
         if restores {
             r.unwrap();
-            assert_eq!(s.read_page(&pid("a")).unwrap().rev, REV_MAX);
+            assert_eq!(s.read_page(&pid("a")).unwrap().unwrap().rev, REV_MAX);
             continue;
         }
         match r {
@@ -1291,7 +1291,7 @@ fn a_changed_record_is_projected_again() {
     setup(&t, &h);
     let root = t.0.join("pages");
     let mut s = open(&t, &h);
-    let p = changed(&s.read_page(&pid("a")).unwrap(), "Retitled");
+    let p = changed(&s.read_page(&pid("a")).unwrap().unwrap(), "Retitled");
     std::fs::write(root.join("a").join(PAGE), p.to_vec()).unwrap();
     assert!(s.check().unwrap());
     let rows = index_of(&root)["pages"].clone();
@@ -1350,9 +1350,9 @@ fn a_stale_deleting_record_never_moves_a_newer_page() {
     s.create(&ib, &pb).unwrap();
     drop(s);
     rewrite_gone(&root, &ia.inc, GoneState::Deleting);
-    let s = open(&t, &h);
+    let mut s = open(&t, &h);
     assert_eq!(s.entry(&pid("a")).map(|e| e.inc), Some(ib.inc));
-    assert_eq!(s.read_page(&pid("a")).unwrap().title, "B");
+    assert_eq!(s.read_page(&pid("a")).unwrap().unwrap().title, "B");
     assert_eq!(s.gone_of(&ia.inc).unwrap().state, GoneState::Gone);
     assert!(root.join(TRASH).join(ia.inc.to_string()).join(IDENT).is_file());
 }
@@ -1457,8 +1457,8 @@ fn a_restores_recovery_never_moves_the_revision_twice() {
     let first = s_page(&root);
     assert_eq!(first.rev, 2);
     h.pass(60_000);
-    let s = open(&t, &h);
-    let back = s.read_page(&pid("a")).unwrap();
+    let mut s = open(&t, &h);
+    let back = s.read_page(&pid("a")).unwrap().unwrap();
     assert_eq!((back.rev, back.updated_ms), (2, first.updated_ms));
     assert_eq!(back.receipts.iter().filter(|r| r.did == Did::Delete).count(), 1);
     assert!(s.gone_of(&i.inc).is_none());
@@ -1707,6 +1707,8 @@ fn a_delete_that_cant_read_its_page_deletes_nothing() {
         let (i, p) = made("a", "A", 1);
         s.create(&i, &p).unwrap();
         s.write_page(&changed(&p, "A2")).unwrap();
+        let receipts = on_disk(&root, Path::new("a")).receipts;
+        assert!(!receipts.is_empty());
         let before = files(&root);
         let live = root.join("a").join(PAGE);
         let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -1728,6 +1730,6 @@ fn a_delete_that_cant_read_its_page_deletes_nothing() {
         s.delete(&pid("a"), By::User, None).unwrap();
         let g = gone_record(&root, &i.inc);
         assert_eq!(g.content.as_ref().map(|c| (c.rev, c.title.as_str())), Some((2, "A2")), "{how} cap {cap}");
-        assert_eq!(g.receipts.len(), 2, "{how} cap {cap}: the create's and the change's");
+        assert_eq!(g.receipts, receipts, "{how} cap {cap}: the page's receipts");
     }
 }

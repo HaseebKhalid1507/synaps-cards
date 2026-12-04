@@ -85,7 +85,7 @@ impl T {
     }
 
     fn page(&mut self, id: &str) -> Option<Page> {
-        self.store(|s| s.read_page(&PageId::parse(id).unwrap()))
+        self.store(|s| s.read_page(&PageId::parse(id).unwrap()).unwrap())
     }
 
     fn inc(&mut self, id: &str) -> Inc {
@@ -654,7 +654,7 @@ fn a_restore_at_the_last_revision_then_the_deletes_late_retry() {
         t.ok(make(id, "A"));
         let pid = PageId::parse(id).unwrap();
         let ver = t.store(|s| {
-            let mut p = s.read_page(&pid).unwrap();
+            let mut p = s.read_page(&pid).unwrap().unwrap();
             p.rev = rev;
             s.write_page(&p).unwrap();
             p.ver()

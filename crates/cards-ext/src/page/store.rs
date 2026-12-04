@@ -333,15 +333,16 @@ impl Store {
         }
         let has_store = there(&root.join(STORE)).map_err(io)?.is_some();
         if !has_store {
-            let others = std::fs::read_dir(&root)
-                .map_err(io)?
-                .filter_map(|e| e.ok())
-                .filter(|e| {
-                    let n = e.file_name();
-                    let n = n.to_string_lossy();
-                    n != LOCK && !n.starts_with("store.json.tmp.")
-                })
-                .count();
+            // An entry that can't be read is an error, never one that isn't
+            // there: a store is made only in a folder known empty.
+            let mut others = 0;
+            for e in std::fs::read_dir(&root).map_err(io)? {
+                let n = e.map_err(io)?.file_name();
+                let n = n.to_string_lossy();
+                if n != LOCK && !n.starts_with("store.json.tmp.") {
+                    others += 1;
+                }
+            }
             if others > 0 {
                 return Err(OpenError::NotAStore(format!("{shown} isn't empty and has no store.json: it isn't a page store")));
             }
@@ -652,14 +653,25 @@ impl Store {
         matches!(created, Created::Kept { .. }) && self.clock.mono_ms() < self.deadline(inc)
     }
 
-    pub fn read_page(&self, id: &PageId) -> Option<Page> {
-        let v: Value = serde_json::from_slice(&sys::read_max(&self.folder(id).join(PAGE), READ_MAX).ok()?).ok()?;
-        record::page(&v).ok()
+    /// A page's record, read through the hook as every read a decision
+    /// takes: `None` when it isn't a page of format 1 (missing, damaged or
+    /// newer). A read that failed (a mode, an I/O error) is an error, never
+    /// a page that isn't there (Shady R2-P2-1).
+    pub fn read_page(&mut self, id: &PageId) -> Result<Option<Page>, StoreError> {
+        let p = self.folder(id).join(PAGE);
+        Ok(match self.read_record(&p)? {
+            Read::Value(v) => record::page(&v).ok(),
+            Read::Missing | Read::Bad | Read::Newer(_) => None,
+        })
     }
 
-    pub fn read_saved(&self, id: &PageId) -> Option<Saved> {
-        let v: Value = serde_json::from_slice(&sys::read_max(&self.folder(id).join(SAVED), READ_MAX).ok()?).ok()?;
-        Saved::parse(&v).ok()
+    /// A page's kept values, read as [`Store::read_page`] reads its record.
+    pub fn read_saved(&mut self, id: &PageId) -> Result<Option<Saved>, StoreError> {
+        let p = self.folder(id).join(SAVED);
+        Ok(match self.read_record(&p)? {
+            Read::Value(v) => Saved::parse(&v).ok(),
+            Read::Missing | Read::Bad | Read::Newer(_) => None,
+        })
     }
 
     // ── The index ─────────────────────────────────────────────────────────
@@ -933,7 +945,15 @@ impl Store {
             warning = self.sync_after(&root)?;
             warning = warning.or(self.sync_after(&t)?);
         }
-        if let Some(mut page) = self.read_page(&g.id).filter(|p| p.inc == g.inc && p.rev == rev) {
+        // The decision's read (Shady R2-P2-1). One that failed fails here,
+        // after the commit: the record stays `restoring`, with its
+        // receipts, for the check to finish once it reads. The record goes
+        // without this write only when what is there isn't this
+        // incarnation's page at the record's revision: one revision on (it
+        // was written), or damaged, missing or newer (the check takes it as
+        // it finds it).
+        let page = self.read_page(&g.id)?;
+        if let Some(mut page) = page.filter(|p| p.inc == g.inc && p.rev == rev) {
             let wall = self.clock.wall_ms();
             page.rev = rev + 1;
             page.updated_ms = wall;
@@ -1267,6 +1287,12 @@ impl Store {
                 "cards_page: page {id}'s records don't say which page it is, so it can't be deleted by its incarnation. Nothing was deleted"
             )));
         }
+        // The page's receipts and revision, read before anything is
+        // committed, the removal for good that makes room included: a read
+        // that failed refuses the delete, and nothing moves (Shady
+        // R2-P2-1). A record that isn't a page of format 1 is a damaged
+        // page's.
+        let page = if entry.state == State::Live { self.read_page(id)? } else { None };
         let (made_room, w_room) = match self.deleted_n() >= GONE_MAX {
             true => {
                 let (gone, at, w) = self.make_room(by)?;
@@ -1274,7 +1300,6 @@ impl Store {
             }
             false => (None, None),
         };
-        let page = (entry.state == State::Live).then(|| self.read_page(id)).flatten();
         let (receipts, rev, title) = match &page {
             Some(p) => {
                 let mut r = p.receipts.clone();
@@ -1408,7 +1433,9 @@ impl Store {
             )));
         }
         let w0 = self.write_gone(&Gone { state: GoneState::Restoring, ..g.clone() })?;
-        // Committed: `finish_restore` reads no state, only what to move.
+        // Committed: what is left, the check finishes if it fails here. A
+        // read of the page that fails leaves the record `restoring`, with
+        // its receipts (Shady R2-P2-1).
         let r = self.finish_restore(&g);
         let w1 = self.after(r)?.flatten();
         let r = self.write_index();
