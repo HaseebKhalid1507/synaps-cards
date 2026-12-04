@@ -45,6 +45,15 @@
 //! - `pages.gone`'s `after` is the `next` it was given: `<at_ms>.<inc>` of
 //!   the last row, so a row that goes between two pages moves nothing. A
 //!   record being removed for good (`purging`) is no row, as a marker isn't;
+//! - `pages.index` and `pages.gone` are paged by bytes as well as rows
+//!   (Shady, #21 Round 1, P2-3): a folder's path is up to 4,096 bytes,
+//!   which JSON can write in six times that, so 64 rows can be over 4 MiB.
+//!   A reply holds the rows that keep it under 1 MiB, and `next` when rows
+//!   are left; the index takes `after`, its rows in id order. A row at
+//!   every cap is under 80 KiB, so each reply holds one;
+//! - a write from the socket is admitted as the tool's (`page::admit`):
+//!   under the owner's lock, the parent read again, then the check. The
+//!   parent gone, it is `unavailable` and pages close for good;
 //! - an index row of a damaged or unsupported page has its `id`, `inc`,
 //!   `state` and, when its identity reads, its folder; the rest is null.
 //!   `pages.get` of one is `unsupported` (a newer format) or `unavailable`
@@ -446,8 +455,7 @@ pub(super) fn bind(s: &Arc<Shared>, run: &Path, cfg: Cfg) -> Result<Lane, Dorman
         Err(std::fs::TryLockError::Error(e)) => return Err(dormant(format!("{e} on {shown}.lock"))),
     }
     // What is at the path: nothing, a stale socket, or something left alone.
-    // (The lock, a longer name in the same folder, was opened first: a name
-    // or a permission that fails here failed there.)
+    // A look that fails is never taken for nothing there: nothing is bound.
     let stale = match look(&sock, &cfg) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(dormant(format!("{e} on {shown}"))),
@@ -512,6 +520,16 @@ impl Lane {
         if std::fs::symlink_metadata(&self.path).is_ok_and(|m| same(&m) == self.ours) {
             let _ = std::fs::remove_file(&self.path);
         }
+    }
+
+    /// Stop serving, from one of its own connections (a write found the
+    /// parent gone): every connection is told to stop here, and the rest
+    /// of [`Lane::stop`] runs on a thread of its own, since it waits for
+    /// every connection, this one among them.
+    pub fn stop_soon(self) {
+        self.hub.stop.store(true, Ordering::SeqCst);
+        self.hub.wake();
+        let _ = std::thread::Builder::new().name("pages-lane-stop".into()).spawn(move || self.stop());
     }
 }
 

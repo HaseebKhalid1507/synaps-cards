@@ -155,9 +155,10 @@ impl Conn<'_> {
                 return Ok(());
             }
             Ok(n) => n,
+            // Nothing now, or interrupted: tried again at the next poll.
             Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::Interrupted => return Ok(()),
-            // A reset (the client closed with replies unread) ends it here;
-            // the next read would see the end anyway.
+            // Any other error (a reset: the client closed with replies
+            // unread) ends the connection here, its requests unanswered.
             Err(e) => return Err(e),
         };
         self.counts.read.fetch_add(n, Ordering::SeqCst);

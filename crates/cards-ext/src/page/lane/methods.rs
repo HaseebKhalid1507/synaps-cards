@@ -7,13 +7,13 @@ use std::time::{Duration, Instant};
 
 use cards_spec::page::ids::{Def, Inc};
 use cards_spec::page::record::{By, Gone, GoneState};
-use cards_spec::page::{CATALOG, FORMAT, GONE_MAX, MARKERS_MAX};
+use cards_spec::page::{CATALOG, FORMAT, GONE_MAX, MARKERS_MAX, PAGE_ID_MAX, PAGES_MAX, PageId};
 use serde_json::{Map, Value, json};
 
 use super::conn::{Answer, Error};
 use super::{Cfg, GONE_PAGE_MAX, PROTOCOL, SERVICE, Shared, WAIT_MAX_MS, changed};
 use crate::page::store::{Entry, Purged, State, Store, StoreError};
-use crate::page::{OFFER, Own};
+use crate::page::{Fence, OFFER, Own, admit, proven_parent};
 
 pub const METHODS: &[&str] =
     &["info", "pages.index", "pages.gone", "pages.get", "pages.watch", "pages.wait", "pages.trash", "pages.restore", "pages.purge"];
@@ -62,10 +62,12 @@ pub fn call(s: &Arc<Shared>, cfg: &Cfg, watch: &mut Watch, method: &str, params:
     let mut p = P(params);
     let r = match method {
         "info" => p.done().and_then(|()| info(s, cfg)),
-        "pages.index" => p.done().and_then(|()| with(s, index)),
+        "pages.index" => index_params(&mut p)
+            .and_then(|after| p.done().map(|()| after))
+            .and_then(|after| with(s, |st, f| index(st, f, after.as_ref(), cfg.limits.reply))),
         "pages.gone" => gone_params(&mut p)
             .and_then(|q| p.done().map(|()| q))
-            .and_then(|(after, limit)| with(s, |st, f| gone(st, f, after.as_deref(), limit))),
+            .and_then(|(after, limit)| with(s, |st, f| gone(st, f, after.as_deref(), limit, cfg.limits.reply))),
         "pages.get" => p.inc().and_then(|inc| p.done().map(|()| inc)).and_then(|inc| with(s, |st, _| get(st, &inc))),
         "pages.watch" => watch_params(&mut p).and_then(|w| p.done().map(|()| w)).and_then(|w| {
             *watch = w;
@@ -85,8 +87,11 @@ pub fn call(s: &Arc<Shared>, cfg: &Cfg, watch: &mut Watch, method: &str, params:
     Answer::Now(r)
 }
 
-/// The store and its feed are set together, and cleared together, under
-/// `own` (page.rs).
+/// The store and its feed, held. An invariant, not two facts: they are set
+/// together (`page::open`) and cleared together (`Own::close`), under
+/// `own`, so no caller sees one without the other. Both are tested only so
+/// that no `expect` after this can fire (a mutant of this `||` to `&&` is
+/// equivalent on every state that can be reached: Shady, #21 Round 1).
 fn owned(s: &Shared) -> Result<MutexGuard<'_, Own>, Error> {
     let own = s.own.lock().expect("own");
     if own.store.is_none() || own.feed.is_none() {
@@ -103,14 +108,31 @@ fn with(s: &Shared, f: impl FnOnce(&mut Store, &super::Feed) -> Result<Value, Er
 }
 
 /// A write, under the lock the tool writes by: one after the other,
-/// whichever lane each came by. Its change is counted before the lock
-/// goes.
+/// whichever lane each came by. Admitted as the tool's is (§1.3, §1.4:
+/// `page::admit`), once it holds the lock: the parent read again, then the
+/// check. The parent gone, pages close for good, here. What changed, the
+/// check's work included, is counted before the lock goes.
 fn write(s: &Shared, f: impl FnOnce(&mut Store) -> Result<Value, Error>) -> Result<Value, Error> {
     let mut own = owned(s)?;
-    let r = f(own.store.as_mut().expect("owned"));
+    let parent = proven_parent(s);
+    let r = match admit(parent, &s.env, own.store.as_mut().expect("owned")) {
+        Ok(()) => f(own.store.as_mut().expect("owned")),
+        Err(Fence::Check(e)) => Err(failed(e)),
+        Err(Fence::ParentGone) => {
+            let lane = own.close();
+            drop(own);
+            if let Some(l) = lane {
+                l.stop_soon();
+            }
+            return Err(Error::new("unavailable", PARENT_GONE));
+        }
+    };
     changed(s, &mut own);
     r
 }
+
+/// A write's answer once the parent is gone.
+const PARENT_GONE: &str = "the daemon that started this process is gone; pages are closed. Nothing changed";
 
 fn failed(e: StoreError) -> Error {
     match e {
@@ -182,12 +204,66 @@ fn row(store: &mut Store, e: &Entry) -> Value {
     r
 }
 
-fn index(store: &mut Store, feed: &super::Feed) -> Result<Value, Error> {
-    let entries: Vec<Entry> = store.entries().cloned().collect();
-    let pages: Vec<Value> = entries.iter().map(|e| row(store, e)).collect();
-    Ok(
-        json!({ "store": store.id().to_string(), "boot": feed.boot.to_string(), "seq": feed.seq, "pages": pages, "gone_n": store.deleted_n() }),
-    )
+// ── Replies paged by bytes (Shady, #21 Round 1, P2-3) ─────────────────────
+
+/// A reply's bytes beside its result, at their most: `{"id":`,
+/// `,"result":` and `}`, its newline, and the longest id a request may
+/// have, quoted (128 characters, each at most six bytes as JSON writes
+/// it).
+const ENVELOPE_MAX: usize = r#"{"id":,"result":}"#.len() + 1 + 2 + 128 * 6;
+
+fn json_len(v: &Value) -> usize {
+    serde_json::to_vec(v).map_or(usize::MAX, |b| b.len())
+}
+
+/// The rows of one reply: at most `most`, and no more than keep the reply
+/// within `reply` bytes beside its `head` (its result without them, its
+/// `next` at its longest) and the envelope. At least one, so a reader
+/// always moves on: one row at every cap is under 80 KiB, far inside a
+/// reply (`lane/tests/bounds.rs`).
+fn fill(rows: impl Iterator<Item = Value>, most: usize, head: &Value, reply: usize) -> Vec<Value> {
+    let room = reply.saturating_sub(ENVELOPE_MAX.saturating_add(json_len(head)));
+    let mut out = Vec::new();
+    let mut used: usize = 0;
+    for r in rows.take(most) {
+        let n = json_len(&r).saturating_add(usize::from(!out.is_empty()));
+        if !out.is_empty() && used.saturating_add(n) > room {
+            break;
+        }
+        used = used.saturating_add(n);
+        out.push(r);
+    }
+    out
+}
+
+fn index_params(p: &mut P) -> Result<Option<PageId>, Error> {
+    match p.take("after") {
+        None => Ok(None),
+        Some(Value::String(a)) => PageId::parse(&a).map(Some).ok_or_else(|| bad("after: the `next` a page of the index gave")),
+        Some(_) => Err(bad("after: the `next` a page of the index gave")),
+    }
+}
+
+/// The index (§7.2), in id order, from after `after`: the rows that fit
+/// one reply, and `next`, the last one's id, when rows are left. A row is
+/// as it is when its page is read: a reader of every page waits from the
+/// first's `seq`, and what changed meanwhile comes in that wait.
+fn index(store: &mut Store, feed: &super::Feed, after: Option<&PageId>, reply: usize) -> Result<Value, Error> {
+    let entries: Vec<Entry> = store.entries().filter(|e| after.is_none_or(|a| &e.id > a)).cloned().collect();
+    let mut v = json!({
+        "store": store.id().to_string(), "boot": feed.boot.to_string(), "seq": feed.seq, "pages": [], "gone_n": store.deleted_n(),
+        "next": "x".repeat(PAGE_ID_MAX),
+    });
+    let pages = fill(entries.iter().map(|e| row(store, e)), PAGES_MAX, &v, reply);
+    if pages.len() < entries.len()
+        && let Some(last) = pages.len().checked_sub(1).map(|i| &entries[i])
+    {
+        v["next"] = json!(last.id);
+    } else {
+        v.as_object_mut().expect("an object").remove("next");
+    }
+    v["pages"] = Value::Array(pages);
+    Ok(v)
 }
 
 fn gone_params(p: &mut P) -> Result<(Option<String>, usize), Error> {
@@ -221,14 +297,18 @@ fn gone_row(g: &Gone) -> Option<Value> {
     }))
 }
 
-fn gone(store: &mut Store, _: &super::Feed, after: Option<&str>, limit: usize) -> Result<Value, Error> {
+/// Deleted rows, newest first, from after `after`: at most `limit`, and
+/// those that fit one reply; `next` when rows are left.
+fn gone(store: &mut Store, _: &super::Feed, after: Option<&str>, limit: usize, reply: usize) -> Result<Value, Error> {
     let mut rows: Vec<&Gone> = store.gone().filter(|g| gone_row(g).is_some()).collect();
     rows.sort_by_key(|g| std::cmp::Reverse((g.at_ms, g.inc)));
     let from = after.and_then(cursor).map_or(0, |c| rows.iter().take_while(|g| (g.at_ms, g.inc) >= c).count());
-    let page: Vec<&Gone> = rows.iter().skip(from).take(limit).copied().collect();
-    let mut v = json!({ "gone": page.iter().filter_map(|g| gone_row(g)).collect::<Vec<_>>() });
-    if from + page.len() < rows.len()
-        && let Some(last) = page.last()
+    let head = json!({ "gone": [], "next": format!("{}.{}", u64::MAX, Inc::mint([0; 12])) });
+    let page = fill(rows[from..].iter().filter_map(|g| gone_row(g)), limit, &head, reply);
+    let taken = from + page.len();
+    let mut v = json!({ "gone": page });
+    if taken < rows.len()
+        && let Some(last) = taken.checked_sub(1).map(|i| rows[i])
     {
         v["next"] = json!(format!("{}.{}", last.at_ms, last.inc));
     }
@@ -308,7 +388,8 @@ fn watch_params(p: &mut P) -> Result<Watch, Error> {
 fn leases(store: &mut Store, w: &Watch) -> Result<Value, Error> {
     let mut out = Vec::new();
     for (inc, source, def, _) in &w.grants {
-        // (A record that isn't live doesn't read as a page either.)
+        // A page that isn't live is `gone`, whatever its page record
+        // reads: a newer kept-values record leaves it readable.
         let page = match entry_of(store, inc) {
             Some(e) if e.state == State::Live => store.read_page(&e.id).ok().flatten(),
             _ => None,
@@ -394,7 +475,10 @@ fn restore(store: &mut Store, inc: &Inc) -> Result<Value, Error> {
         }
         store.restore(inc).map_err(failed)?;
     }
-    let e = entry_of(store, inc).ok_or_else(|| Error::new("internal", "restored, and not found"))?;
+    // Committed, and a later step failed: the record says `restoring`, and
+    // the next write's check finishes it.
+    let e = entry_of(store, inc)
+        .ok_or_else(|| Error::new("unavailable", format!("{inc}'s restore is committed and not finished; sent again, it finishes")))?;
     Ok(row(store, &e))
 }
 

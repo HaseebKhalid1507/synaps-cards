@@ -804,34 +804,15 @@ fn a_socket_write_and_a_tool_write_at_once_are_one_after_the_other() {
     assert_eq!(ids, [("b", false), ("a", true)]);
 }
 
-/// Every reply at its largest is under its bound: the index of 64 pages
-/// with their strings at their caps, a page of 64 deleted rows, a page
-/// record at its cap, a `wait` of 256 entries, and `info`.
+/// A `wait` of 256 entries, and `info`, at their largest, under their
+/// bounds. (The index, deleted rows and a page record at the worst shape
+/// the store accepts are `bounds.rs`'.)
 #[test]
-fn every_reply_at_its_largest_is_under_its_bound() {
-    use cards_spec::page::{BLOCK_TITLE_MAX, PAGE_MAX_BYTES, PAGES_MAX, SUB_MAX, TITLE_MAX};
+fn a_wait_of_256_and_info_are_under_their_bounds() {
+    use cards_spec::page::PAGES_MAX;
     let mut l = served();
-    let deep = l.tmp.0.join(format!("Projects/{}", "d".repeat(200)));
-    std::fs::create_dir_all(&deep).unwrap();
-    l.cwd = deep.to_string_lossy().into_owned();
-    let title = "\u{1F600}".repeat(TITLE_MAX);
-    let sub = "\"".repeat(SUB_MAX);
-    let mut big_inc = String::new();
     for i in 0..PAGES_MAX {
-        let id = format!("p{i:0>31}");
-        let r = l.call(json!({ "page": id, "title": title, "sub": sub, "ops": [{ "op": "put", "id": "m", "kind": "markdown", "body": { "text": "hi" } }] }));
-        assert!(r.is_ok(), "{i}: {r:?}");
-        if i == 0 {
-            big_inc = l.inc(&id);
-            // A page record near its cap: blocks of markdown, one a call
-            // (a call is at most 16 KiB), each escaped to twice its size.
-            let mut v = base(&r.unwrap());
-            for b in 0..8 {
-                let block = json!({ "op": "put", "id": format!("m{b}"), "kind": "markdown", "title": "\u{1F600}".repeat(BLOCK_TITLE_MAX), "body": { "text": "\\".repeat(7_000) } });
-                let r = l.call(json!({ "page": id, "base": v, "ops": [block] }));
-                v = base(r.as_ref().unwrap_or_else(|e| panic!("{b}: {e}")));
-            }
-        }
+        l.make(&format!("p{i:0>31}"));
     }
     let mut c = l.conn();
     let largest = |c: &mut Client, method: &str, params: Value| -> usize {
@@ -844,39 +825,25 @@ fn every_reply_at_its_largest_is_under_its_bound() {
         assert!(v.get("result").is_some(), "{method}: {}", &s[..s.len().min(300)]);
         s.len()
     };
-    let ix = largest(&mut c, "pages.index", json!({}));
-    assert!(ix < 64 * 2560, "the index: {ix} bytes");
-    let get = largest(&mut c, "pages.get", json!({ "inc": big_inc }));
-    assert!(get > 100_000 && get < PAGE_MAX_BYTES + 64 * 1024, "a page: {get} bytes");
     let since = c.ok("pages.index", Value::Null);
     let seq = since["seq"].as_u64().unwrap();
-    // 64 deleted rows at their caps, and 256 changes.
+    // 256 changes.
     let incs: Vec<String> = l.pages.as_ref().unwrap().with_store(|s| s.entries().map(|e| e.inc.to_string()).collect()).unwrap();
-    for inc in &incs {
-        c.ok("pages.trash", json!({ "inc": inc }));
+    for _ in 0..2 {
+        for inc in &incs {
+            c.ok("pages.trash", json!({ "inc": inc }));
+        }
+        for inc in &incs {
+            c.ok("pages.restore", json!({ "inc": inc }));
+        }
     }
-    for inc in &incs {
-        c.ok("pages.restore", json!({ "inc": inc }));
-    }
-    for inc in &incs {
-        c.ok("pages.trash", json!({ "inc": inc }));
-    }
-    for inc in &incs {
-        c.ok("pages.restore", json!({ "inc": inc }));
-    }
-    for inc in &incs {
-        c.ok("pages.trash", json!({ "inc": inc }));
-    }
-    let gone = largest(&mut c, "pages.gone", json!({ "limit": 64 }));
-    assert!(gone < 64 * 1536, "deleted rows: {gone} bytes");
-    let wait = largest(&mut c, "pages.wait", json!({ "since": { "boot": since["boot"], "seq": seq + 64 }, "timeout_ms": 0 }));
+    let wait = largest(&mut c, "pages.wait", json!({ "since": { "boot": since["boot"], "seq": seq }, "timeout_ms": 0 }));
+    let w = c.ok("pages.wait", json!({ "since": { "boot": since["boot"], "seq": seq }, "timeout_ms": 0 }));
+    assert_eq!(w["pages"].as_array().unwrap().len(), CHANGES_KEPT, "{w}");
     assert!(wait < 256 * 128, "a wait of 256: {wait} bytes");
     let info = largest(&mut c, "info", json!({}));
     assert!(info < 4096, "info: {info} bytes");
-    for n in [ix, get, gone, wait, info] {
-        assert!(n < LIMITS.reply);
-    }
-    println!("largest replies: index {ix}, get {get}, gone {gone}, wait {wait}, info {info} bytes");
+    println!("largest replies: wait {wait}, info {info} bytes");
 }
 
 // ── Each change once, and a lane that rests ──────────────────────────────

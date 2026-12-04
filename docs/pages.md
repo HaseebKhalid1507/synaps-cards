@@ -165,6 +165,29 @@
 >   a restore are `not_allowed`, with the store's words.
 > - `pages.gone`'s `after` is the `next` it gave: `<at_ms>.<inc>` of the last
 >   row. A record being removed for good is no row, as a marker isn't.
+> - **`pages.index` and `pages.gone` are paged by bytes as well as by rows**
+>   (Shady, #21 Round 1, P2-3). A folder's path (`cwd`, `cwd_given`, a chat's
+>   `cwd_given`) is up to 4,096 bytes, which no cap of this design bounds
+>   further, and which JSON can write in six times that (`\u0001`). So §7.2's
+>   "about 1.5 KiB a row" and "256 records are four replies at most" hold for
+>   folders of usual length, not at that cap: 64 index rows at it are over
+>   4 MiB. Each reply holds the rows that keep it under the reply line's
+>   1 MiB, and says `next` when rows are left. `pages.index` takes an
+>   optional `after`, the `next` it gave: its rows are in id order, and
+>   `next` is the last one's id. Every row comes whole, its paths never cut.
+>   One row at every cap is under 80 KiB, so a reply always holds one. A
+>   reader of every page of the index waits from the first page's `seq`:
+>   what changed meanwhile comes in that wait. Without `after`, an index of
+>   folders of usual length is one reply, as §7.2 says. **The workspace
+>   spec's §7.2 table changes with this before the desk reads it (R2b).**
+> - Each write from the socket is admitted as the tool's is (Shady, #21
+>   Round 1, P2-1 and P2-2): under the owner's lock, the parent's pid read
+>   again against the proven one (§1.3), then the check (§1.4), before any
+>   state is read for it. The parent gone, the write is `unavailable`,
+>   nothing changes, and pages close for good: the store is let go, the
+>   lane stops and its path goes. A write committed whose later step failed
+>   is finished by the next write's check; a restore left so answers
+>   `unavailable` and is finished when sent again.
 
 ---
 

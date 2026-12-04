@@ -270,7 +270,7 @@ impl Pages {
         let cwd = folder::canonical(cwd_given)
             .map_err(|why| Refusal::refused(format!("{PREFIX}this chat's folder can't be resolved ({why}); a page needs one")))?;
         let mut own = self.ready()?;
-        let parent = self.shared.disc.lock().expect("disc").proven.as_ref().map(|p| p.pid);
+        let parent = proven_parent(&self.shared);
         let at = Caller {
             conv: conv.clone(),
             cwd,
@@ -487,6 +487,33 @@ fn keep_once(s: &Arc<Shared>, parent: Option<u32>) -> bool {
     true
 }
 
+// ── A write's admission, from either lane ────────────────────────────────
+
+/// Why a write wasn't admitted.
+enum Fence {
+    /// The proven parent is gone: pages close for good.
+    ParentGone,
+    /// The check before it failed: nothing was written.
+    Check(StoreError),
+}
+
+/// Before each write, the tool's or the socket's, under `own` (§1.3,
+/// §1.4): the parent's pid read again against the proven one, then the
+/// check, which finishes what an earlier write left to it (a record's
+/// journal, a marker whose horizon ended) before this write reads any
+/// state. The caller keeps `own` from here to its write's end.
+fn admit(parent: Option<u32>, env: &Env, store: &mut Store) -> Result<(), Fence> {
+    if parent.is_some_and(|p| (env.ppid)() != p) {
+        return Err(Fence::ParentGone);
+    }
+    store.check().map(|_| ()).map_err(Fence::Check)
+}
+
+/// The proven parent's pid, if any (read under `own`, as each write does).
+fn proven_parent(s: &Shared) -> Option<u32> {
+    s.disc.lock().expect("disc").proven.as_ref().map(|p| p.pid)
+}
+
 // ── A call against the store ──────────────────────────────────────────────
 
 struct Caller<'a> {
@@ -543,12 +570,12 @@ impl Caller<'_> {
         refused(format!("page {id} belongs to {}; use another id", self.shown(cwd)))
     }
 
-    /// The parent's pid read again before a write (§1.3).
-    fn parent_here(&self) -> Result<(), Refusal> {
-        match self.parent {
-            Some(p) if (self.env.ppid)() != p => Err(Refusal::refused(GONE_PARENT.into())),
-            _ => Ok(()),
-        }
+    /// A write's admission ([`admit`]): the parent, then the check.
+    fn admit(&self, store: &mut Store) -> Result<(), Refusal> {
+        admit(self.parent, self.env, store).map_err(|f| match f {
+            Fence::ParentGone => Refusal::refused(GONE_PARENT.into()),
+            Fence::Check(e) => store_failed(e),
+        })
     }
 
     fn who(&self, w: &Who) -> &'static str {
@@ -567,16 +594,14 @@ impl Caller<'_> {
             Call::List { after } => Ok(self.list(store, after.as_ref(), digest)),
             Call::Read { page, what } => self.read(store, page, what, env),
             Call::Change(c) => {
-                self.parent_here()?;
-                store.check().map_err(store_failed)?;
+                self.admit(store)?;
                 match &c.base {
                     None => self.create(store, c, call, env),
                     Some(base) => self.change(store, c, *base, call, env),
                 }
             }
             Call::Delete { page, base } => {
-                self.parent_here()?;
-                store.check().map_err(store_failed)?;
+                self.admit(store)?;
                 self.delete(store, page, *base, call, env)
             }
         }
