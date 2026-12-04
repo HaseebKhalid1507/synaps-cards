@@ -422,6 +422,11 @@ impl Store {
         self.hook = Some(hook);
     }
 
+    /// The store's id (`store.json`'s `store`).
+    pub fn id(&self) -> &StoreId {
+        &self.record.store
+    }
+
     pub fn now(&self) -> (u64, u64) {
         (self.clock.mono_ms(), self.clock.wall_ms())
     }

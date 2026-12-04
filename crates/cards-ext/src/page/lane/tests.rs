@@ -1,0 +1,847 @@
+//! The pages lane against a proven store (§7.2, §9.8's lane cases on the
+//! server's side): the socket's rules, the peer check, the framing and its
+//! limits, each method, and the two lanes' writes one after the other.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::page::clock::Hand;
+use crate::page::roots::Roots;
+use crate::page::store::tests::Tmp;
+use crate::page::store::{Hook, Step};
+use crate::page::{Env, Pages};
+
+const WALL0: u64 = 1_796_396_534_218;
+
+struct L {
+    tmp: Tmp,
+    pages: Option<Pages>,
+    lane: Option<Lane>,
+    clock: Hand,
+    cwd: String,
+    at: Instant,
+    n: u32,
+}
+
+fn env(clock: &Hand) -> Env {
+    Env { clock: Arc::new(clock.clone()), ppid: Arc::new(|| 1), version: "test", exit_when_orphaned: false, lane: false }
+}
+
+fn cfg(limits: Limits) -> Cfg {
+    Cfg { limits, me: sys::uid(), host: "test-host".into(), pid: 4242, profile: None, peers_as: None }
+}
+
+fn run_of(tmp: &Tmp) -> PathBuf {
+    tmp.0.join(".synaps-cli/run")
+}
+
+/// A proven store and its run folder (0700), the lane not bound yet.
+fn unbound(hook: Option<Hook>) -> L {
+    let tmp = Tmp::new("lane");
+    let cwd = tmp.0.join("Projects/x");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(run_of(&tmp)).unwrap();
+    let clock = Hand::new(50_000, WALL0);
+    let roots = Roots::from_home(Some(tmp.0.clone().into_os_string())).unwrap();
+    let pages = Pages::proven(roots, None, env(&clock), hook).unwrap();
+    L { cwd: cwd.to_string_lossy().into_owned(), tmp, pages: Some(pages), lane: None, clock, at: Instant::now(), n: 0 }
+}
+
+use std::os::unix::fs::DirBuilderExt;
+
+fn served_with(limits: Limits, hook: Option<Hook>) -> L {
+    let mut l = unbound(hook);
+    l.lane = Some(l.bind(cfg(limits)).unwrap());
+    l
+}
+
+fn served() -> L {
+    served_with(LIMITS, None)
+}
+
+impl L {
+    fn shared(&self) -> Arc<Shared> {
+        self.pages.as_ref().unwrap().shared.clone()
+    }
+
+    fn bind(&self, cfg: Cfg) -> Result<Lane, Dormant> {
+        bind(&self.shared(), &run_of(&self.tmp), cfg)
+    }
+
+    fn sock(&self) -> PathBuf {
+        path(&run_of(&self.tmp), None)
+    }
+
+    fn conn(&self) -> Client {
+        Client::to(&self.sock())
+    }
+
+    fn call(&mut self, input: Value) -> Result<String, String> {
+        self.n += 1;
+        self.clock.pass(1000);
+        let now = self.at + Duration::from_secs(7 * u64::from(self.n));
+        let params = json!({ "name": "page", "input": input, "session_id": "s1", "cwd": self.cwd });
+        self.pages.as_mut().unwrap().call(&params, now).map_err(|r| r.message)
+    }
+
+    fn make(&mut self, id: &str) -> String {
+        let r = self.call(make(id, id)).unwrap();
+        base(&r)
+    }
+
+    fn inc(&self, id: &str) -> String {
+        self.pages.as_ref().unwrap().with_store(|s| s.entry(&PageId::parse(id).unwrap()).unwrap().inc.to_string()).unwrap()
+    }
+}
+
+impl Drop for L {
+    fn drop(&mut self) {
+        if let Some(l) = self.lane.take() {
+            l.stop();
+        }
+    }
+}
+
+fn make(id: &str, title: &str) -> Value {
+    json!({ "page": id, "title": title, "ops": [{ "op": "put", "id": "m", "kind": "markdown", "body": { "text": "hi" } }] })
+}
+
+fn base(result: &str) -> String {
+    let line = result.lines().next().unwrap();
+    line.split(" base=").nth(1).unwrap().split(' ').next().unwrap().to_string()
+}
+
+struct Client {
+    w: UnixStream,
+    r: BufReader<UnixStream>,
+    id: u64,
+}
+
+impl Client {
+    fn to(p: &Path) -> Client {
+        let w = UnixStream::connect(p).unwrap();
+        w.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let r = BufReader::new(w.try_clone().unwrap());
+        Client { w, r, id: 0 }
+    }
+
+    fn send(&mut self, line: &str) {
+        self.w.write_all(line.as_bytes()).unwrap();
+    }
+
+    /// The next reply line, or `None` at the end.
+    fn line(&mut self) -> Option<Value> {
+        let mut s = String::new();
+        match self.r.read_line(&mut s) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(serde_json::from_str(&s).unwrap_or_else(|e| panic!("{e}: {s}"))),
+        }
+    }
+
+    fn reply(&mut self) -> Value {
+        self.line().expect("a reply")
+    }
+
+    fn ask(&mut self, method: &str, params: Value) -> Value {
+        self.id += 1;
+        let mut req = json!({ "id": self.id, "method": method });
+        if !params.is_null() {
+            req["params"] = params;
+        }
+        self.send(&format!("{req}\n"));
+        let r = self.reply();
+        assert_eq!(r["id"], json!(self.id), "{r}");
+        r
+    }
+
+    fn ok(&mut self, method: &str, params: Value) -> Value {
+        let r = self.ask(method, params);
+        r.get("result").cloned().unwrap_or_else(|| panic!("{method}: {r}"))
+    }
+
+    fn err(&mut self, method: &str, params: Value) -> Value {
+        let r = self.ask(method, params);
+        r.get("error").cloned().unwrap_or_else(|| panic!("{method}: not an error: {r}"))
+    }
+
+    /// The far end closed: nothing more comes. (Closed with bytes it never
+    /// read, a Unix socket's far end is reset.)
+    fn closed(&mut self) -> bool {
+        let mut b = [0u8; 1];
+        match self.r.read(&mut b) {
+            Ok(0) => true,
+            Err(e) => e.kind() == std::io::ErrorKind::ConnectionReset,
+            Ok(_) => false,
+        }
+    }
+}
+
+fn code(e: &Value) -> &str {
+    e["code"].as_str().unwrap()
+}
+
+// ── The socket's rules ────────────────────────────────────────────────────
+
+/// Bound at the profile's name, a socket of mode 0600 in a private run
+/// folder, while its lock is held; stopped, the path goes and the lock
+/// file stays.
+#[test]
+fn the_socket_is_private_and_named_for_its_profile() {
+    assert_eq!(path(Path::new("/r"), None), Path::new("/r/synaps-pages.sock"));
+    assert_eq!(path(Path::new("/r"), Some("work")), Path::new("/r/synaps-pages-work.sock"));
+    let mut l = served();
+    let m = std::fs::symlink_metadata(l.sock()).unwrap();
+    assert!(m.file_type().is_socket());
+    assert_eq!(m.mode() & 0o777, 0o600);
+    assert_eq!(m.uid(), sys::uid());
+    // Nothing left of the private name it was bound at.
+    let names: Vec<String> =
+        std::fs::read_dir(run_of(&l.tmp)).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    // A second instance finds the lock held, and binds nothing.
+    let other = l.bind(cfg(LIMITS));
+    assert!(matches!(&other, Err(Dormant(w)) if w.contains("another instance holds")), "{:?}", other.err());
+    assert_eq!(std::fs::symlink_metadata(l.sock()).unwrap().ino(), m.ino());
+    l.lane.take().unwrap().stop();
+    assert!(!l.sock().exists());
+    assert!(run_of(&l.tmp).join("synaps-pages.sock.lock").exists());
+}
+
+/// A run folder that isn't this user's alone binds nothing.
+#[test]
+fn a_run_folder_that_isnt_private_binds_nothing() {
+    let l = unbound(None);
+    std::fs::set_permissions(run_of(&l.tmp), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let r = l.bind(cfg(LIMITS));
+    assert!(matches!(&r, Err(Dormant(w)) if w.contains("isn't a private folder")), "{:?}", r.err());
+    assert!(!l.sock().exists());
+    let mut c = cfg(LIMITS);
+    std::fs::set_permissions(run_of(&l.tmp), std::fs::Permissions::from_mode(0o700)).unwrap();
+    c.me = sys::uid() + 1;
+    assert!(matches!(l.bind(c), Err(Dormant(w)) if w.contains("isn't a private folder")));
+}
+
+/// A stale socket (its listener died) is replaced; a live listener, a
+/// file, a link and a dangling link are left exactly as they are.
+#[test]
+fn a_stale_socket_is_replaced_and_anything_else_left_alone() {
+    // Stale: bound, and its listener gone.
+    let mut l = unbound(None);
+    drop(UnixListener::bind(l.sock()).unwrap());
+    let stale = std::fs::symlink_metadata(l.sock()).unwrap().ino();
+    l.lane = Some(l.bind(cfg(LIMITS)).unwrap());
+    assert_ne!(std::fs::symlink_metadata(l.sock()).unwrap().ino(), stale);
+    assert_eq!(l.conn().ok("info", Value::Null)["service"], "synaps-pages");
+    drop(l);
+    // A live listener, not ours: left alone.
+    let l = unbound(None);
+    let live = UnixListener::bind(l.sock()).unwrap();
+    let ino = std::fs::symlink_metadata(l.sock()).unwrap().ino();
+    let r = l.bind(cfg(LIMITS));
+    assert!(matches!(&r, Err(Dormant(w)) if w.contains("another live process answers")), "{:?}", r.err());
+    assert_eq!(std::fs::symlink_metadata(l.sock()).unwrap().ino(), ino);
+    drop(live);
+    // A file, a link to a socket elsewhere, a dangling link.
+    for what in ["file", "link", "dangling"] {
+        let l = unbound(None);
+        let elsewhere = l.tmp.0.join("elsewhere.sock");
+        let _keep = UnixListener::bind(&elsewhere).unwrap();
+        match what {
+            "file" => std::fs::write(l.sock(), "x").unwrap(),
+            "link" => std::os::unix::fs::symlink(&elsewhere, l.sock()).unwrap(),
+            _ => std::os::unix::fs::symlink(l.tmp.0.join("nothing"), l.sock()).unwrap(),
+        }
+        let before = std::fs::symlink_metadata(l.sock()).unwrap();
+        let r = l.bind(cfg(LIMITS));
+        assert!(matches!(&r, Err(Dormant(w)) if w.contains("isn't a socket; left alone")), "{what}: {:?}", r.err());
+        let after = std::fs::symlink_metadata(l.sock()).unwrap();
+        assert_eq!((after.ino(), after.file_type().is_symlink()), (before.ino(), before.file_type().is_symlink()), "{what}");
+    }
+}
+
+/// Stopped, the path is removed only if it still names this instance's
+/// socket: a listener that took the path since is left alone.
+#[test]
+fn stop_removes_only_its_own_socket() {
+    let mut l = served();
+    std::fs::remove_file(l.sock()).unwrap();
+    let theirs = UnixListener::bind(l.sock()).unwrap();
+    let ino = std::fs::symlink_metadata(l.sock()).unwrap().ino();
+    l.lane.take().unwrap().stop();
+    assert_eq!(std::fs::symlink_metadata(l.sock()).unwrap().ino(), ino);
+    drop(theirs);
+}
+
+// ── The peer, and connections ─────────────────────────────────────────────
+
+/// §9.8: a peer that isn't this user is closed on accept, before a byte is
+/// read from it, and told nothing. (The lane is told "this user" is
+/// another uid: every real peer is then not it.)
+#[test]
+fn a_peer_that_isnt_this_user_is_refused_before_a_byte() {
+    let mut l = unbound(None);
+    let mut c = cfg(LIMITS);
+    c.peers_as = Some(sys::uid() + 1);
+    l.lane = Some(l.bind(c).unwrap());
+    let mut cl = l.conn();
+    cl.send("{\"id\":1,\"method\":\"info\"}\n");
+    assert!(cl.closed(), "a reply to a peer that isn't this user");
+    let counts = &l.lane.as_ref().unwrap().counts;
+    assert_eq!(counts.refused.load(Ordering::SeqCst), 1);
+    assert_eq!(counts.read.load(Ordering::SeqCst), 0, "a byte was read from it");
+}
+
+/// At most 8 connections: the ninth is told `overloaded` (id null) and
+/// closed; once one closes, another is served. No connection's limits
+/// touch another's.
+#[test]
+fn the_ninth_connection_is_overloaded_and_closed() {
+    let l = served();
+    let mut eight: Vec<Client> = (0..8).map(|_| l.conn()).collect();
+    for c in &mut eight {
+        assert_eq!(c.ok("info", Value::Null)["protocol"], 1);
+    }
+    let mut ninth = l.conn();
+    let r = ninth.reply();
+    assert_eq!(r["id"], Value::Null);
+    assert_eq!(code(&r["error"]), "overloaded");
+    assert!(ninth.closed());
+    drop(eight.pop());
+    let t = Instant::now();
+    // Once the server has seen it close (a connection refused meanwhile
+    // is closed before it is read).
+    loop {
+        let mut c = l.conn();
+        let served = c.w.write_all(b"{\"id\":1,\"method\":\"info\"}\n").is_ok() && c.line().is_some_and(|r| r.get("result").is_some());
+        if served {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "never served again");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+// ── Framing ───────────────────────────────────────────────────────────────
+
+/// The dash's order of checks, and its codes: the line, the envelope, the
+/// method, its params. `id` is null only when there is no usable one.
+/// Blank lines get no reply; a trailing `\r` is ignored; replies come in
+/// order.
+#[test]
+fn the_envelope_is_checked_in_the_dash_order() {
+    let l = served();
+    let mut c = l.conn();
+    let cases: &[(&[u8], Value, &str)] = &[
+        (b"\xff\xfe\n", Value::Null, "bad_request"),
+        (b"not json\n", Value::Null, "bad_request"),
+        (b"[1]\n", Value::Null, "bad_request"),
+        (b"{\"method\":\"info\"}\n", Value::Null, "bad_request"),
+        (b"{\"id\":\"\",\"method\":\"info\"}\n", Value::Null, "bad_request"),
+        (b"{\"id\":1.5,\"method\":\"info\"}\n", Value::Null, "bad_request"),
+        (b"{\"id\":7,\"method\":\"info\",\"extra\":1}\n", json!(7), "bad_request"),
+        (b"{\"id\":\"a\",\"method\":3}\n", json!("a"), "bad_request"),
+        (b"{\"id\":8,\"method\":\"info\",\"params\":[]}\n", json!(8), "bad_request"),
+        (b"{\"id\":9,\"method\":\"nope\",\"params\":{\"x\":1}}\n", json!(9), "unknown_method"),
+        (b"{\"id\":10,\"method\":\"info\",\"params\":{\"x\":1}}\n", json!(10), "bad_params"),
+        (b"{\"id\":11,\"method\":\"pages.get\",\"params\":{\"inc\":\"pg-nope\"}}\n", json!(11), "bad_params"),
+        (b"{\"id\":12,\"method\":\"pages.get\",\"params\":{}}\n", json!(12), "bad_params"),
+        (b"{\"id\":13,\"method\":\"pages.gone\",\"params\":{\"limit\":65}}\n", json!(13), "bad_params"),
+        (
+            b"{\"id\":14,\"method\":\"pages.wait\",\"params\":{\"since\":{\"boot\":\"x\",\"seq\":0},\"timeout_ms\":30001}}\n",
+            json!(14),
+            "bad_params",
+        ),
+        (b"{\"id\":15,\"method\":\"pages.get\",\"params\":{\"inc\":\"pg-000000000000000000000000\"}}\n", json!(15), "not_found"),
+    ];
+    for (line, id, want) in cases {
+        c.w.write_all(line).unwrap();
+        let r = c.reply();
+        assert_eq!(&r["id"], id, "{}: {r}", String::from_utf8_lossy(line));
+        assert_eq!(code(&r["error"]), *want, "{}: {r}", String::from_utf8_lossy(line));
+    }
+    // 128 characters is an id; 129 isn't.
+    let long = "é".repeat(128);
+    c.send(&format!("{{\"id\":\"{long}\",\"method\":\"info\"}}\r\n\n   \n{{\"id\":\"{long}x\",\"method\":\"info\"}}\n"));
+    assert_eq!(c.reply()["id"], json!(long));
+    assert_eq!(c.reply()["id"], Value::Null);
+    // Params sent as null are none; pipelined requests answered in order.
+    c.send("{\"id\":1,\"method\":\"info\",\"params\":null}\n{\"id\":2,\"method\":\"pages.index\"}\n{\"id\":3,\"method\":\"info\"}\n");
+    for id in 1..=3 {
+        let r = c.reply();
+        assert_eq!(r["id"], id);
+        assert!(r.get("result").is_some(), "{r}");
+    }
+}
+
+/// A request line over 64 KiB: the requests before it are answered, then
+/// `too_large` (id null), then the connection is closed.
+#[test]
+fn a_request_line_over_its_limit_is_too_large_and_closes() {
+    let l = served();
+    for n in [LIMITS.request, LIMITS.request + 1] {
+        let mut c = l.conn();
+        let pad = n - "{\"id\":2,\"method\":\"info\",\"params\":{\"x\":\"\"}}".len();
+        let big = format!("{{\"id\":2,\"method\":\"info\",\"params\":{{\"x\":\"{}\"}}}}", "a".repeat(pad));
+        assert_eq!(big.len(), n);
+        c.send(&format!("{{\"id\":1,\"method\":\"info\"}}\n{big}\n{{\"id\":3,\"method\":\"info\"}}\n"));
+        assert_eq!(c.reply()["id"], 1);
+        let r = c.reply();
+        if n == LIMITS.request {
+            // At the limit it is read: refused for its param, and the
+            // connection goes on.
+            assert_eq!((r["id"].clone(), code(&r["error"]).to_string()), (json!(2), "bad_params".to_string()));
+            assert_eq!(c.reply()["id"], 3);
+        } else {
+            assert_eq!((r["id"].clone(), code(&r["error"]).to_string()), (Value::Null, "too_large".to_string()));
+            assert!(c.closed());
+        }
+    }
+}
+
+/// §9.8: a client that pipelines and never reads. Reading pauses once 16
+/// requests (or 256 KiB) are read and not answered, so the client's own
+/// writes stop; with nothing taken for the stall, the connection is closed.
+/// Another connection is served all the while. (Small limits, a short
+/// stall.)
+#[test]
+fn a_client_that_pipelines_and_never_reads() {
+    let limits = Limits { stall: Duration::from_millis(400), chunk: 4096, ..LIMITS };
+    let l = served_with(limits, None);
+    let mut c = l.conn();
+    c.w.set_nonblocking(true).unwrap();
+    let req = "{\"id\":1,\"method\":\"pages.index\"}\n".repeat(1000);
+    let mut sent = 0;
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(3) {
+        match c.w.write(&req.as_bytes()[sent % req.len()..]) {
+            Ok(n) => sent += n,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
+            Err(_) => break,
+        }
+    }
+    let read = l.lane.as_ref().unwrap().counts.read.load(Ordering::SeqCst);
+    assert!(sent > read, "the server read all it was sent: {sent}");
+    assert!(read < 4 * 1024 * 1024, "reading didn't pause: {read} bytes read");
+    // Another connection, all the while.
+    assert_eq!(l.conn().ok("info", Value::Null)["service"], "synaps-pages");
+    // Closed for its stall: what the client reads ends.
+    c.w.set_nonblocking(false).unwrap();
+    let mut n = 0;
+    let t = Instant::now();
+    while c.line().is_some() {
+        n += 1;
+        assert!(t.elapsed() < Duration::from_secs(20), "never closed");
+    }
+    assert!(n > 0);
+}
+
+/// Past the bytes a connection may hold: the whole requests that fit are
+/// answered, then `overloaded` (id null), and it is closed. (A chunk
+/// larger than the cap: with the real limits, reading pauses well before.)
+#[test]
+fn bytes_past_the_cap_are_overloaded() {
+    let limits = Limits { pending: 200, pause_bytes: 200, chunk: 8192, ..LIMITS };
+    let l = served_with(limits, None);
+    let mut c = l.conn();
+    let one = "{\"id\":1,\"method\":\"info\"}\n";
+    c.send(&one.repeat(20));
+    let mut ids = 0;
+    loop {
+        let r = c.reply();
+        if r.get("result").is_some() {
+            ids += 1;
+            continue;
+        }
+        assert_eq!((r["id"].clone(), code(&r["error"]).to_string()), (Value::Null, "overloaded".to_string()), "{r}");
+        break;
+    }
+    assert_eq!(ids, 200 / one.len());
+    assert!(c.closed());
+}
+
+/// A partial line held with no progress for the stall is closed with no
+/// reply; an idle connection is kept as long as its client likes.
+#[test]
+fn a_stalled_line_is_closed_and_an_idle_connection_kept() {
+    let limits = Limits { stall: Duration::from_millis(300), ..LIMITS };
+    let l = served_with(limits, None);
+    let mut idle = l.conn();
+    let mut part = l.conn();
+    part.send("{\"id\":1,\"meth");
+    let t = Instant::now();
+    assert!(part.closed());
+    assert!(t.elapsed() >= Duration::from_millis(250));
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(idle.ok("info", Value::Null)["service"], "synaps-pages");
+}
+
+// ── The methods ───────────────────────────────────────────────────────────
+
+/// `info` names the service, this store and boot, the proven daemon and
+/// profile, this host, what it serves (no sources, no acts), the limits
+/// and the methods.
+#[test]
+fn info_names_the_daemon_the_store_and_what_it_serves() {
+    let l = served();
+    let i = l.conn().ok("info", Value::Null);
+    let (store, boot) = l
+        .pages
+        .as_ref()
+        .unwrap()
+        .shared
+        .own
+        .lock()
+        .map(|o| (o.store.as_ref().unwrap().id().to_string(), o.feed.as_ref().unwrap().boot.to_string()))
+        .unwrap();
+    assert_eq!(i["service"], "synaps-pages");
+    assert_eq!(i["protocol"], 1);
+    assert_eq!(i["version"], "test");
+    assert_eq!(i["store"], json!(store));
+    assert_eq!(i["boot"], json!(boot));
+    assert_eq!(i["profile"], Value::Null);
+    assert_eq!(i["daemon"], json!({ "pid": 4242 }));
+    assert_eq!(i["host"], "test-host");
+    assert_eq!(i["catalogs"], json!(["pages/1"]));
+    assert_eq!(i["formats"], json!([1]));
+    assert_eq!(i["kinds"], json!(["markdown", "stats", "status"]));
+    assert_eq!((i["sources"].clone(), i["acts"].clone()), (json!([]), json!([])));
+    assert_eq!(i["limits"]["max_request_bytes"], 65536);
+    assert_eq!(i["limits"]["max_response_bytes"], 1 << 20);
+    assert_eq!(i["limits"]["max_connections"], 8);
+    assert_eq!(i["limits"]["stall_ms"], 30_000);
+    assert_eq!(i["methods"].as_array().unwrap().len(), 9);
+    assert!(i.get("unsynced").is_none());
+}
+
+/// The index: the live pages' rows, `gone_n`, and `seq`; `get` by `inc`
+/// gives the records, and an incarnation that isn't live is `not_found`.
+#[test]
+fn the_index_and_get_name_incarnations() {
+    let mut l = served();
+    l.make("a");
+    let vb = l.make("b");
+    let inc_a = l.inc("a");
+    l.call(json!({ "page": "b", "base": vb, "delete": true })).unwrap();
+    let mut c = l.conn();
+    let ix = c.ok("pages.index", Value::Null);
+    let rows = ix["pages"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], "a");
+    assert_eq!(rows[0]["inc"], json!(inc_a));
+    assert_eq!(rows[0]["rev"], 1);
+    assert_eq!(rows[0]["state"], "live");
+    assert_eq!(rows[0]["cwd"], json!(l.cwd));
+    assert_eq!(rows[0]["chat"], Value::Null);
+    assert_eq!(ix["gone_n"], 1);
+    assert!(ix["seq"].as_u64().unwrap() >= 3, "{ix}");
+    let g = c.ok("pages.get", json!({ "inc": inc_a }));
+    assert_eq!(g["page"]["title"], "a");
+    assert_eq!(g["ident"]["inc"], json!(inc_a));
+    assert_eq!(g["saved"], Value::Null);
+    let gone_inc = c.ok("pages.gone", json!({ "limit": 64 }))["gone"][0]["inc"].clone();
+    assert_eq!(code(&c.err("pages.get", json!({ "inc": gone_inc }))), "not_found");
+}
+
+/// `pages.gone` is paged, newest first, 64 at most a page; `next` names
+/// the next page, and markers aren't listed.
+#[test]
+fn deleted_rows_are_paged_newest_first() {
+    let mut l = served();
+    for i in 0..70 {
+        let id = format!("p{i}");
+        let v = l.make(&id);
+        l.call(json!({ "page": id, "base": v, "delete": true })).unwrap();
+    }
+    let mut c = l.conn();
+    let one = c.ok("pages.gone", json!({ "limit": 64 }));
+    assert_eq!(one["gone"].as_array().unwrap().len(), 64);
+    assert_eq!(one["gone"][0]["id"], "p69");
+    let two = c.ok("pages.gone", json!({ "limit": 64, "after": one["next"] }));
+    assert_eq!(two["gone"].as_array().unwrap().len(), 6);
+    assert_eq!(two["gone"][5]["id"], "p0");
+    assert!(two.get("next").is_none());
+    // A purge inside the horizon leaves a marker: not a row.
+    let inc = two["gone"][5]["inc"].clone();
+    assert_eq!(c.ok("pages.purge", json!({ "inc": inc })), json!({ "removed": true }));
+    let i = Inc::parse(inc.as_str().unwrap()).unwrap();
+    let st = l.pages.as_ref().unwrap().with_store(|s| s.gone_of(&i).map(|g| g.state)).unwrap();
+    assert_eq!(st, Some(cards_spec::page::record::GoneState::Purged));
+    let two = c.ok("pages.gone", json!({ "limit": 64, "after": one["next"] }));
+    assert_eq!(two["gone"].as_array().unwrap().len(), 5);
+}
+
+/// Trash, restore and purge are each safe to send twice: a page already in
+/// the state asked for answers with its row. A purge of a live page, and a
+/// restore while a newer page has the id, are `not_allowed`.
+#[test]
+fn trash_restore_and_purge_are_safe_to_send_twice() {
+    let mut l = served();
+    l.make("a");
+    let inc = l.inc("a");
+    let mut c = l.conn();
+    assert_eq!(code(&c.err("pages.purge", json!({ "inc": inc }))), "not_allowed");
+    let t1 = c.ok("pages.trash", json!({ "inc": inc }));
+    assert_eq!((t1["by"].clone(), t1["hold"].clone(), t1["title"].clone()), (json!("user"), json!(true), json!("a")));
+    assert_eq!(c.ok("pages.trash", json!({ "inc": inc })), t1);
+    let r1 = c.ok("pages.restore", json!({ "inc": inc }));
+    assert_eq!((r1["inc"].clone(), r1["rev"].clone(), r1["state"].clone()), (json!(inc), json!(2), json!("live")));
+    assert_eq!(c.ok("pages.restore", json!({ "inc": inc })), r1);
+    // The id in use by a newer page: the older can't come back. (An
+    // agent's delete: its id is free at once.)
+    let v = base(&l.call(json!({ "page": "a", "read": true })).unwrap());
+    l.call(json!({ "page": "a", "base": v, "delete": true })).unwrap();
+    l.call(make("a", "a newer page")).unwrap();
+    assert_ne!(l.inc("a"), inc);
+    let e = c.err("pages.restore", json!({ "inc": inc }));
+    assert_eq!(code(&e), "not_allowed", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("in use by a newer page"), "{e}");
+    assert_eq!(c.ok("pages.purge", json!({ "inc": inc })), json!({ "removed": true }));
+    assert_eq!(c.ok("pages.purge", json!({ "inc": inc })), json!({ "removed": true }));
+    assert_eq!(code(&c.err("pages.restore", json!({ "inc": inc }))), "not_found");
+    assert_eq!(code(&c.err("pages.trash", json!({ "inc": inc }))), "not_found");
+}
+
+/// With every place held, a purge waits: `overloaded`, with `in_ms` on the
+/// owner's clock (§1.10).
+#[test]
+fn a_purge_at_the_cap_answers_in_ms() {
+    let mut l = served();
+    let mut c = l.conn();
+    for i in 0..cards_spec::page::MARKERS_MAX {
+        let id = format!("m{i}");
+        l.make(&id);
+        let inc = l.inc(&id);
+        c.ok("pages.trash", json!({ "inc": inc }));
+        assert_eq!(c.ok("pages.purge", json!({ "inc": inc })), json!({ "removed": true }), "{i}");
+    }
+    l.make("last");
+    let inc = l.inc("last");
+    c.ok("pages.trash", json!({ "inc": inc }));
+    let e = c.err("pages.purge", json!({ "inc": inc }));
+    assert_eq!(code(&e), "overloaded");
+    let in_ms = e["in_ms"].as_u64().unwrap();
+    assert!(in_ms > 0 && in_ms <= cards_spec::page::REPLAY_HORIZON_MS, "{e}");
+    // Nothing moved: its record is still a deleted page's.
+    assert_eq!(c.ok("pages.gone", json!({ "limit": 1 }))["gone"][0]["inc"], json!(inc));
+}
+
+/// `pages.wait` answers when something changes after `since`, at its
+/// timeout, or when another request arrives on its connection (which is
+/// answered next); another `boot`, or a `since` older than the last 256
+/// changes, answers at once with `reset`.
+#[test]
+fn wait_answers_on_a_change_a_timeout_or_another_request() {
+    let mut l = served();
+    let mut c = l.conn();
+    let ix = c.ok("pages.index", Value::Null);
+    let since = json!({ "boot": ix["boot"], "seq": ix["seq"] });
+    // A timeout: nothing changed.
+    let t = Instant::now();
+    let w = c.ok("pages.wait", json!({ "since": since, "timeout_ms": 300 }));
+    assert!(t.elapsed() >= Duration::from_millis(280));
+    assert_eq!((w["pages"].clone(), w["seq"].clone(), w.get("reset").is_none()), (json!([]), ix["seq"].clone(), true));
+    assert_eq!((w["saved"].clone(), w["health"].clone()), (json!([]), json!([])));
+    // A change: a tool write wakes it.
+    c.send(&format!("{}\n", json!({ "id": 50, "method": "pages.wait", "params": { "since": since, "timeout_ms": 10_000 } })));
+    std::thread::sleep(Duration::from_millis(100));
+    let t = Instant::now();
+    l.make("a");
+    let w = c.reply();
+    assert!(t.elapsed() < Duration::from_secs(2));
+    let inc = l.inc("a");
+    assert_eq!(w["result"]["pages"], json!([{ "id": "a", "inc": inc, "rev": 1 }]), "{w}");
+    let seq = w["result"]["seq"].clone();
+    // Another request: the wait answers first, then it.
+    let since = json!({ "boot": ix["boot"], "seq": seq });
+    c.send(&format!("{}\n", json!({ "id": 51, "method": "pages.wait", "params": { "since": since, "timeout_ms": 10_000 } })));
+    std::thread::sleep(Duration::from_millis(100));
+    let t = Instant::now();
+    c.send("{\"id\":52,\"method\":\"info\"}\n");
+    let w = c.reply();
+    assert_eq!((w["id"].clone(), w["result"]["pages"].clone()), (json!(51), json!([])));
+    assert_eq!(c.reply()["id"], 52);
+    assert!(t.elapsed() < Duration::from_secs(2));
+    // Another boot: reset, at once.
+    let w = c.ok("pages.wait", json!({ "since": { "boot": "bt-0000000000000000", "seq": 0 }, "timeout_ms": 10_000 }));
+    assert_eq!(w["reset"], true);
+    assert_eq!(w["boot"], ix["boot"]);
+    // Older than the last 256 changes: reset. (A trash and a restore are a
+    // change each.)
+    for _ in 0..(CHANGES_KEPT / 2 + 1) {
+        c.ok("pages.trash", json!({ "inc": inc }));
+        c.ok("pages.restore", json!({ "inc": inc }));
+    }
+    let w = c.ok("pages.wait", json!({ "since": { "boot": ix["boot"], "seq": 0 }, "timeout_ms": 10_000 }));
+    assert_eq!(w["reset"], true, "{w}");
+    let last = c.ok("pages.index", Value::Null)["seq"].clone();
+    let w = c.ok("pages.wait", json!({ "since": { "boot": ix["boot"], "seq": last.as_u64().unwrap() - 256 }, "timeout_ms": 0 }));
+    assert!(w.get("reset").is_none(), "{w}");
+    assert_eq!(w["pages"].as_array().unwrap().len(), 256);
+}
+
+/// `pages.watch` is the connection's state, replaced whole. Each grant is
+/// checked again: a page that isn't that incarnation is `gone`, a `def`
+/// that isn't the source's is `changed`; this build reads no file, so none
+/// is held.
+#[test]
+fn watch_checks_each_grant_and_holds_no_lease() {
+    let mut l = served();
+    l.make("a");
+    let inc = l.inc("a");
+    let mut c = l.conn();
+    let def = cards_spec::page::ids::Def::of("x", b"{}").to_string();
+    let w = c.ok(
+        "pages.watch",
+        json!({
+            "watch": [{ "inc": inc, "sources": [] }],
+            "grants": [
+                { "inc": inc, "source": "x", "def": def, "tgt": "/t" },
+                { "inc": "pg-000000000000000000000000", "source": "x", "def": def, "tgt": "/t" },
+            ],
+            "draws": { "catalog": "pages/1", "kinds": ["markdown"], "sources": [], "acts": [] },
+        }),
+    );
+    assert_eq!(
+        w["leases"],
+        json!([
+            { "inc": inc, "source": "x", "held": false, "why": "changed" },
+            { "inc": "pg-000000000000000000000000", "source": "x", "held": false, "why": "gone" },
+        ])
+    );
+    assert_eq!(c.ok("pages.watch", json!({})), json!({ "leases": [] }));
+    assert_eq!(code(&c.err("pages.watch", json!({ "watch": [{ "inc": inc, "x": 1 }] }))), "bad_params");
+    assert_eq!(code(&c.err("pages.watch", json!({ "grants": [{ "inc": inc }] }))), "bad_params");
+}
+
+/// A socket's write and a tool's write at once are applied one after the
+/// other (Shady, Round 3: one owner, not one writer a lane). The tool's
+/// create is held at its commit; the socket's trash of another page waits
+/// for it, then applies; both are counted, the create's first.
+#[test]
+fn a_socket_write_and_a_tool_write_at_once_are_one_after_the_other() {
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let (at_tx, at_rx) = mpsc::channel::<()>();
+    let hold = Arc::new(Mutex::new(false));
+    let h2 = hold.clone();
+    let go_rx = Mutex::new(go_rx);
+    let hook: Hook = Box::new(move |step, p| {
+        if step == Step::Rename && *h2.lock().unwrap() && p.to_string_lossy().contains("/b") {
+            *h2.lock().unwrap() = false;
+            at_tx.send(()).unwrap();
+            go_rx.lock().unwrap().recv().unwrap();
+        }
+        None
+    });
+    let mut l = served_with(LIMITS, Some(hook));
+    l.make("a");
+    let inc_a = l.inc("a");
+    let mut c = l.conn();
+    let seq0 = c.ok("pages.index", Value::Null)["seq"].as_u64().unwrap();
+    *hold.lock().unwrap() = true;
+    let mut pages = l.pages.take().unwrap();
+    let cwd = l.cwd.clone();
+    let at = l.at + Duration::from_secs(600);
+    let tool = std::thread::spawn(move || {
+        let params = json!({ "name": "page", "input": make("b", "B"), "session_id": "s1", "cwd": cwd });
+        let r = pages.call(&params, at);
+        (pages, r)
+    });
+    at_rx.recv_timeout(Duration::from_secs(5)).expect("the tool's write reached its commit");
+    c.send(&format!("{}\n", json!({ "id": 9, "method": "pages.trash", "params": { "inc": inc_a } })));
+    c.w.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
+    assert!(c.line().is_none(), "the socket's write went past the tool's");
+    c.w.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    go_tx.send(()).unwrap();
+    let (pages, r) = tool.join().unwrap();
+    assert!(r.is_ok(), "{:?}", r.err().map(|r| r.message));
+    l.pages = Some(pages);
+    let t = c.reply();
+    assert_eq!(t["result"]["inc"], json!(inc_a), "{t}");
+    let ix = c.ok("pages.index", Value::Null);
+    let w = c.ok("pages.wait", json!({ "since": { "boot": ix["boot"], "seq": seq0 }, "timeout_ms": 0 }));
+    let ids: Vec<(&str, bool)> =
+        w["pages"].as_array().unwrap().iter().map(|p| (p["id"].as_str().unwrap(), p.get("gone").is_some())).collect();
+    assert_eq!(ids, [("b", false), ("a", true)]);
+}
+
+/// Every reply at its largest is under its bound: the index of 64 pages
+/// with their strings at their caps, a page of 64 deleted rows, a page
+/// record at its cap, a `wait` of 256 entries, and `info`.
+#[test]
+fn every_reply_at_its_largest_is_under_its_bound() {
+    use cards_spec::page::{BLOCK_TITLE_MAX, PAGE_MAX_BYTES, PAGES_MAX, SUB_MAX, TITLE_MAX};
+    let mut l = served();
+    let deep = l.tmp.0.join(format!("Projects/{}", "d".repeat(200)));
+    std::fs::create_dir_all(&deep).unwrap();
+    l.cwd = deep.to_string_lossy().into_owned();
+    let title = "\u{1F600}".repeat(TITLE_MAX);
+    let sub = "\"".repeat(SUB_MAX);
+    let mut big_inc = String::new();
+    for i in 0..PAGES_MAX {
+        let id = format!("p{i:0>31}");
+        let r = l.call(json!({ "page": id, "title": title, "sub": sub, "ops": [{ "op": "put", "id": "m", "kind": "markdown", "body": { "text": "hi" } }] }));
+        assert!(r.is_ok(), "{i}: {r:?}");
+        if i == 0 {
+            big_inc = l.inc(&id);
+            // A page record near its cap: blocks of markdown, one a call
+            // (a call is at most 16 KiB), each escaped to twice its size.
+            let mut v = base(&r.unwrap());
+            for b in 0..8 {
+                let block = json!({ "op": "put", "id": format!("m{b}"), "kind": "markdown", "title": "\u{1F600}".repeat(BLOCK_TITLE_MAX), "body": { "text": "\\".repeat(7_000) } });
+                let r = l.call(json!({ "page": id, "base": v, "ops": [block] }));
+                v = base(r.as_ref().unwrap_or_else(|e| panic!("{b}: {e}")));
+            }
+        }
+    }
+    let mut c = l.conn();
+    let largest = |c: &mut Client, method: &str, params: Value| -> usize {
+        c.id += 1;
+        let req = json!({ "id": c.id, "method": method, "params": params });
+        c.send(&format!("{req}\n"));
+        let mut s = String::new();
+        c.r.read_line(&mut s).unwrap();
+        let v: Value = serde_json::from_str(&s).unwrap();
+        assert!(v.get("result").is_some(), "{method}: {}", &s[..s.len().min(300)]);
+        s.len()
+    };
+    let ix = largest(&mut c, "pages.index", json!({}));
+    assert!(ix < 64 * 2560, "the index: {ix} bytes");
+    let get = largest(&mut c, "pages.get", json!({ "inc": big_inc }));
+    assert!(get > 100_000 && get < PAGE_MAX_BYTES + 64 * 1024, "a page: {get} bytes");
+    let since = c.ok("pages.index", Value::Null);
+    let seq = since["seq"].as_u64().unwrap();
+    // 64 deleted rows at their caps, and 256 changes.
+    let incs: Vec<String> = l.pages.as_ref().unwrap().with_store(|s| s.entries().map(|e| e.inc.to_string()).collect()).unwrap();
+    for inc in &incs {
+        c.ok("pages.trash", json!({ "inc": inc }));
+    }
+    for inc in &incs {
+        c.ok("pages.restore", json!({ "inc": inc }));
+    }
+    for inc in &incs {
+        c.ok("pages.trash", json!({ "inc": inc }));
+    }
+    for inc in &incs {
+        c.ok("pages.restore", json!({ "inc": inc }));
+    }
+    for inc in &incs {
+        c.ok("pages.trash", json!({ "inc": inc }));
+    }
+    let gone = largest(&mut c, "pages.gone", json!({ "limit": 64 }));
+    assert!(gone < 64 * 1536, "deleted rows: {gone} bytes");
+    let wait = largest(&mut c, "pages.wait", json!({ "since": { "boot": since["boot"], "seq": seq + 64 }, "timeout_ms": 0 }));
+    assert!(wait < 256 * 128, "a wait of 256: {wait} bytes");
+    let info = largest(&mut c, "info", json!({}));
+    assert!(info < 4096, "info: {info} bytes");
+    for n in [ix, get, gone, wait, info] {
+        assert!(n < LIMITS.reply);
+    }
+    println!("largest replies: index {ix}, get {get}, gone {gone}, wait {wait}, info {info} bytes");
+}

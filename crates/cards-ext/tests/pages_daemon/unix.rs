@@ -254,6 +254,9 @@ const CASES: &[(&str, fn())] = &[
     ("users_copy_through_a_link", users_copy_through_a_link),
     ("no_record_at_all", no_record_at_all),
     ("two_cards_processes_one_store", two_cards_processes_one_store),
+    ("the_lane_after_the_proof_and_the_store", the_lane_after_the_proof_and_the_store),
+    ("a_profiles_lane", a_profiles_lane),
+    ("a_second_cards_process_and_a_cold_restart", a_second_cards_process_and_a_cold_restart),
     ("reused_pid_alone", reused_pid_alone),
     ("reused_pid_beside_the_parents", reused_pid_beside_the_parents),
     ("parents_record_late_8s", parents_record_late_8s),
@@ -475,6 +478,132 @@ fn two_cards_processes_one_store() {
     assert!(ok(c[2]), "{}", c[2]);
     assert!(text(c[2]).starts_with("ok two r1 base="), "{}", text(c[2]));
     assert!(!text(c[2]).contains("already applied"), "{}", text(c[2]));
+}
+
+fn lanes(ev: &[Value]) -> Vec<&Value> {
+    ev.iter().filter(|e| e["ev"] == "lane").collect()
+}
+
+fn exists(ev: &[Value]) -> Vec<bool> {
+    ev.iter().filter(|e| e["ev"] == "exists").map(|e| e["is"].as_bool().unwrap()).collect()
+}
+
+/// R2a (§7.2, §1.3): nothing is bound before the parent is proven; once it
+/// is, the lane is served, after the store's lock is held and the check
+/// has run, and `info` names the proven daemon, its profile, this host and
+/// the store. Under a cleared environment, as every case here.
+fn the_lane_after_the_proof_and_the_store() {
+    let home = Home::new("laneproof");
+    let sock = home.run().join("synaps-pages.sock");
+    let mut own = record(&home.run(), "daemon", None, "welcome");
+    own["at_ms"] = json!(4000);
+    let ask = json!([{ "method": "info" }, { "method": "pages.index" }]);
+    let ev = run(&plan(
+        &home,
+        vec![own],
+        vec![
+            json!({ "init": 0 }),
+            json!({ "at": 2500 }),
+            json!({ "exists": sock }),
+            json!({ "exists": home.base().join("pages") }),
+            json!({ "at": 7500 }),
+            json!({ "exists": sock }),
+            json!({ "read": home.base().join("pages/.lock") }),
+            json!({ "lane": sock, "ask": ask }),
+            call(make("notes"), &home.cwd()),
+            json!({ "lane": sock, "ask": [{ "method": "pages.index" }] }),
+            json!({ "exit": true }),
+        ],
+    ));
+    assert_eq!(exists(&ev), [false, false, true], "bound before the proof, or not after it");
+    let parent = ev.iter().find(|e| e["ev"] == "parent").unwrap()["pid"].as_u64().unwrap();
+    let kid = ev.iter().find(|e| e["ev"] == "pid").unwrap()["pid"].as_u64().unwrap();
+    let lock = ev.iter().find(|e| e["ev"] == "read").unwrap()["text"].as_str().unwrap().trim().to_string();
+    assert_eq!(lock, kid.to_string(), "served before the store's lock was held");
+    let l = lanes(&ev);
+    let info = &l[0]["replies"][0]["result"];
+    assert_eq!(info["service"], "synaps-pages", "{}", l[0]);
+    assert_eq!(info["daemon"]["pid"], json!(parent));
+    assert_eq!(info["profile"], Value::Null);
+    let host = fs::read_to_string("/proc/sys/kernel/hostname").map(|h| h.trim().to_string()).unwrap_or_default();
+    if !host.is_empty() {
+        assert_eq!(info["host"], json!(host));
+    }
+    let store: Value = serde_json::from_str(&fs::read_to_string(home.base().join("pages/store.json")).unwrap()).unwrap();
+    assert_eq!(info["store"], store["store"]);
+    assert_eq!(l[0]["replies"][1]["result"]["pages"], json!([]));
+    let rows = &l[1]["replies"][0]["result"]["pages"];
+    assert_eq!(rows[0]["id"], "notes", "{}", l[1]);
+    // The parent gone: the owner stops, and takes its socket with it.
+    let start = Instant::now();
+    while fs::symlink_metadata(&sock).is_ok() {
+        assert!(start.elapsed() < Duration::from_secs(8), "the socket outlived its daemon");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A profile's daemon: its own socket's name, and `info` says the profile.
+/// (A desk attached to another profile's daemon sees the mismatch.)
+fn a_profiles_lane() {
+    let home = Home::new("laneprofile");
+    let sock = home.run().join("synaps-pages-work.sock");
+    let ev = run(&plan(
+        &home,
+        vec![record(&home.run(), "daemon-work", Some("work"), "welcome")],
+        vec![json!({ "init": 0 }), call(make("notes"), &home.cwd()), json!({ "lane": sock, "ask": [{ "method": "info" }] })],
+    ));
+    let l = lanes(&ev);
+    assert_eq!(l[0]["replies"][0]["result"]["profile"], "work", "{}", l[0]);
+    assert!(!home.run().join("synaps-pages.sock").exists());
+}
+
+/// §9.8: a second cards process on the same store binds nothing (it
+/// doesn't own the store); a cold restart: the owner killed (its socket
+/// left behind), the second takes the store and serves under a new
+/// `boot`, the stale socket replaced, and a `wait` from the old boot
+/// answers `reset` at once.
+fn a_second_cards_process_and_a_cold_restart() {
+    let home = Home::new("lanetwo");
+    let cwd = home.cwd();
+    let sock = home.run().join("synaps-pages.sock");
+    let ev = run(&plan(
+        &home,
+        vec![record(&home.run(), "daemon", None, "welcome")],
+        vec![
+            json!({ "spawn": 1 }),
+            json!({ "init": 0 }),
+            call(make("one"), &cwd),
+            json!({ "init": 1 }),
+            json!({ "sleep": 1500 }),
+            json!({ "lane": sock, "ask": [{ "method": "info" }, { "method": "pages.index" }] }),
+            json!({ "read": home.run().join("synaps-pages.sock.lock") }),
+            json!({ "kill": 0 }),
+            json!({ "exists": sock }),
+            json!({ "sleep": 5600 }),
+            json!({ "lane": sock, "ask": [{ "method": "info" }, { "method": "pages.index" }] }),
+        ],
+    ));
+    let l = lanes(&ev);
+    let (b0, b1) = (&l[0]["replies"][0]["result"]["boot"], &l[1]["replies"][0]["result"]["boot"]);
+    assert!(b0.is_string() && b1.is_string(), "{} / {}", l[0], l[1]);
+    assert_ne!(b0, b1, "a cold restart kept its boot");
+    assert_eq!(l[0]["replies"][0]["result"]["store"], l[1]["replies"][0]["result"]["store"]);
+    assert_eq!(exists(&ev), [true], "the killed owner's socket wasn't left to replace");
+    let rows = &l[1]["replies"][1]["result"]["pages"];
+    assert_eq!(rows[0]["id"], "one");
+    // From the old boot: reset, at once.
+    let seq = &l[0]["replies"][1]["result"]["seq"];
+    let ev2 = run(&plan(
+        &home,
+        vec![record(&home.run(), "daemon", None, "welcome")],
+        vec![
+            json!({ "init": 0 }),
+            json!({ "sleep": 1500 }),
+            json!({ "lane": sock, "ask": [{ "method": "pages.wait", "params": { "since": { "boot": b0, "seq": seq }, "timeout_ms": 20_000 } }] }),
+        ],
+    ));
+    let w = &lanes(&ev2)[0]["replies"][0]["result"];
+    assert_eq!(w["reset"], true, "{w}");
 }
 
 /// Proof case 1, alone: a dead daemon's record of another profile names
@@ -1195,6 +1324,30 @@ fn daemon(plan_path: &Path) {
             locks.clear();
         } else if let Some(p) = step.get("read").and_then(Value::as_str) {
             log.ev(json!({ "ev": "read", "path": p, "text": fs::read_to_string(p).unwrap_or_default() }));
+        } else if let Some(p) = step.get("exists").and_then(Value::as_str) {
+            log.ev(json!({ "ev": "exists", "path": p, "is": fs::symlink_metadata(p).is_ok() }));
+        } else if let Some(p) = step.get("lane").and_then(Value::as_str) {
+            // The pages lane, as a desk asks it: one request a line, one
+            // reply a line, in order.
+            let replies = (|| -> std::io::Result<Vec<Value>> {
+                let s = std::os::unix::net::UnixStream::connect(p)?;
+                s.set_read_timeout(Some(Duration::from_secs(10)))?;
+                let mut r = BufReader::new(s.try_clone()?);
+                let mut out = Vec::new();
+                for (i, q) in step["ask"].as_array().unwrap().iter().enumerate() {
+                    let mut q = q.clone();
+                    q["id"] = json!(i);
+                    writeln!(&s, "{q}")?;
+                    let mut line = String::new();
+                    r.read_line(&mut line)?;
+                    out.push(serde_json::from_str(&line).unwrap_or(Value::Null));
+                }
+                Ok(out)
+            })();
+            match replies {
+                Ok(v) => log.ev(json!({ "ev": "lane", "path": p, "replies": v })),
+                Err(e) => log.ev(json!({ "ev": "lane", "path": p, "error": e.to_string() })),
+            }
         } else if let Some(k) = step.get("mem").and_then(Value::as_u64) {
             let pid = kids[k as usize].as_ref().unwrap().child.id();
             let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();

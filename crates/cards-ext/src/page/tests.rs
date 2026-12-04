@@ -38,7 +38,7 @@ fn t() -> T {
 
 impl T {
     fn env(&self) -> Env {
-        Env { clock: Arc::new(self.clock.clone()), ppid: Arc::new(|| 1), version: "test", exit_when_orphaned: false }
+        Env { clock: Arc::new(self.clock.clone()), ppid: Arc::new(|| 1), version: "test", exit_when_orphaned: false, lane: false }
     }
 
     fn roots(&self) -> Roots {
@@ -882,6 +882,7 @@ fn the_keepers_round() {
         ppid: Arc::new(move || pp.load(Ordering::SeqCst)),
         version: "test",
         exit_when_orphaned: false,
+        lane: false,
     };
     t.pages = None;
     let pages = Pages::proven(t.roots(), None, env, None).unwrap();
@@ -1006,6 +1007,7 @@ fn a_call_between_a_proof_and_its_store_is_left_as_it_left_it() {
             ppid: Arc::new(move || pp.load(Ordering::SeqCst)),
             version: "test",
             exit_when_orphaned: false,
+            lane: false,
         };
         let shared = Arc::new(Shared::new(t.roots(), env, Disc { running: true, ..Disc::default() }, Own::default()));
         t.pages = Some(Pages { shared: shared.clone(), closed: None, started: true, rate: Rate::default() });
