@@ -1255,7 +1255,9 @@ fn names_keys_and_indexes_at_their_edges() {
 #[test]
 fn a_file_is_fresh_for_at_most_a_week() {
     use super::source::{FROMS, Source};
-    let src = |fresh: Value| Source::parse("a", &json!({"from": "file", "path": "data/a.json", "fresh": fresh}), "sources.a", &FROMS).map_err(|e| e.to_string());
+    let src = |fresh: Value| {
+        Source::parse("a", &json!({"from": "file", "path": "data/a.json", "fresh": fresh}), "sources.a", &FROMS).map_err(|e| e.to_string())
+    };
     assert!(src(json!(1)).is_ok());
     assert!(src(json!(604_800)).is_ok());
     assert_eq!(src(json!(604_801)).unwrap_err(), "sources.a.fresh: must be a whole number from 1 to 604800 (got 604801)");
