@@ -43,7 +43,7 @@ fn the_hello_is_the_pinned_daemons() {
 fn the_welcome_is_read_for_four_fields() {
     let w = read(fixture("welcome.json").as_bytes(), FRAME_MAX).unwrap();
     assert_eq!(w.ty.as_deref(), Some("welcome"));
-    assert_eq!(w.pid, Some(1_793_052));
+    assert_eq!(w.pid, Some(2_179_184));
     assert_eq!(w.profile, Some(None));
     assert_eq!(w.generation, Some(1));
     let named = fixture("welcome.json").replace("\"profile\":null", "\"profile\":\"work\"");
@@ -56,7 +56,7 @@ fn a_frame_past_its_limit_fails() {
     let sessions: Vec<String> = (0..5000).map(|i| format!("{{\"id\":\"s{i}\",\"cwd\":\"/home/u/p\",\"title\":\"a title\"}}")).collect();
     let w = fixture("welcome.json").replace("\"sessions\":[]", &format!("\"sessions\":[{}]", sessions.join(",")));
     assert!(w.len() > 200_000);
-    assert_eq!(read(w.as_bytes(), w.len() + 16 * 1024).unwrap().pid, Some(1_793_052));
+    assert_eq!(read(w.as_bytes(), w.len() + 16 * 1024).unwrap().pid, Some(2_179_184));
     assert!(matches!(read(w.as_bytes(), 100_000), Err(Read::Over)));
 }
 
