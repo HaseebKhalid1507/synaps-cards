@@ -76,7 +76,23 @@ fn cases(n: usize) -> usize {
 const KEYS: [&str; 6] = ["k", "n", "t", "0", "1", "v"];
 const WORDS: [&str; 4] = ["a", "b", "1", "/home/u/p"];
 
+/// Finite numbers near f64's limit, both signs: two of them added are past
+/// it. Arithmetic overflows, not parsing (R1a-R2-P2-1).
+const BIG: [f64; 6] = [1e308, 1e308, f64::MAX, 9e307, -1e308, -f64::MAX];
+
+/// Keys at an index's limits: usize's largest (64- and 32-bit), one below
+/// and one above it, and 40 digits, the longest key (R1a-R2-P2-2).
+const LIMIT_KEYS: [&str; 5] =
+    ["18446744073709551615", "18446744073709551614", "18446744073709551616", "4294967295", "9999999999999999999999999999999999999999"];
+
+fn a_big(r: &mut Rng) -> Value {
+    json!(*r.pick(&BIG))
+}
+
 fn a_scalar(r: &mut Rng) -> Value {
+    if r.chance(16) {
+        return a_big(r);
+    }
     match r.below(6) {
         0 => Value::Null,
         1 => json!(r.chance(2)),
@@ -104,7 +120,13 @@ fn a_value(r: &mut Rng, depth: usize) -> Value {
                                 let v = match k {
                                     "v" if depth > 1 => a_value(r, depth - 1),
                                     // A record's n is a number half the time.
-                                    "n" if r.chance(2) => json!(r.below(100) as i64 - 20),
+                                    "n" if r.chance(2) => {
+                                        if r.chance(8) {
+                                            a_big(r)
+                                        } else {
+                                            json!(r.below(100) as i64 - 20)
+                                        }
+                                    }
                                     _ => a_scalar(r),
                                 };
                                 o.insert(k.to_string(), v);
@@ -115,6 +137,11 @@ fn a_value(r: &mut Rng, depth: usize) -> Value {
                 })
                 .collect(),
         );
+    }
+    if r.chance(2) {
+        // Numbers, some near f64's limit.
+        let n = if r.chance(2) { r.below(30) } else { r.below(8) };
+        return Value::Array((0..n).map(|_| if r.chance(3) { a_big(r) } else { json!(r.below(9) as i64 - 3) }).collect());
     }
     a_random(r, depth)
 }
@@ -131,7 +158,8 @@ fn a_random(r: &mut Rng, depth: usize) -> Value {
         3 | 4 => {
             let mut o = serde_json::Map::new();
             for _ in 0..r.below(4) {
-                o.insert(r.pick(&KEYS).to_string(), a_value(r, depth - 1));
+                let k = if r.chance(10) { r.pick(&LIMIT_KEYS) } else { r.pick(&KEYS) };
+                o.insert(k.to_string(), a_value(r, depth - 1));
             }
             Value::Object(o)
         }
@@ -142,7 +170,7 @@ fn a_random(r: &mut Rng, depth: usize) -> Value {
 
 fn an_op(r: &mut Rng) -> String {
     let k = *r.pick(&KEYS);
-    match r.below(15) {
+    match r.below(16) {
         0 => format!("pick:{k}"),
         1 => format!("where:{}={}", r.pick(&["k", "t", "v"]), r.pick(&["a", "b", "1", "."])),
         2 => "count".into(),
@@ -157,13 +185,16 @@ fn an_op(r: &mut Rng) -> String {
         11 => "acc".into(),
         12 => format!(".{}", r.pick(&["0", "1", "2", "k"])),
         13 => format!(".{}.{}", r.pick(&["0", "1"]), r.pick(&["0", "k", "n"])),
+        14 => format!(".{}", r.pick(&LIMIT_KEYS)),
         _ => format!("pick:{}", r.pick(&["0", "1"])),
     }
 }
 
 /// A composed selector: up to 2 key steps and up to 6 ops. Half are a
 /// source's usual chain (a filter, a pick, an aggregate) with random ops
-/// after; half are random ops alone.
+/// after; one in eight running totals (an `acc`, maybe two, then a step
+/// that keeps the first totals or reads them all) with random ops after;
+/// the rest random ops alone.
 fn a_selector(r: &mut Rng) -> Selector {
     let mut s = String::from("src");
     let mut ops: Vec<String> = Vec::new();
@@ -180,6 +211,24 @@ fn a_selector(r: &mut Rng) -> Selector {
                 ops.push(r.pick(&["sum", "avg", "min", "max", "acc", "count"]).to_string());
             }
         }
+        while ops.len() < 6 && r.chance(3) {
+            ops.push(an_op(r));
+        }
+    } else if r.chance(4) {
+        if r.chance(3) {
+            ops.push(format!("pick:{}", r.pick(&["n", "0"])));
+        }
+        ops.push("acc".into());
+        if r.chance(4) {
+            ops.push("acc".into());
+        }
+        ops.push(match r.below(8) {
+            0..=2 => format!("head:{}", 1 + r.below(5)),
+            3 => "first".into(),
+            4 | 5 => format!(".{}", r.below(5)),
+            6 => "last".into(),
+            _ => r.pick(&["tail:2", "count", "sum", "max"]).to_string(),
+        });
         while ops.len() < 6 && r.chance(3) {
             ops.push(an_op(r));
         }
@@ -234,7 +283,7 @@ fn a_selector_is_total_and_bounded() {
     let mut r = Rng(0x5e1e_c701);
     let folder = folder();
     let ctx = Ctx { folder: &folder };
-    let (mut got, mut miss) = (0, 0);
+    let (mut got, mut miss, mut at_limits, mut too_large) = (0, 0, 0, 0);
     for _ in 0..cases(20_000) {
         let d = 1 + r.below(4);
         let v = a_value(&mut r, d);
@@ -242,6 +291,8 @@ fn a_selector_is_total_and_bounded() {
         let tree = decode(&v.to_string(), &caps).expect("decodes").tree;
         let sel = a_selector(&mut r);
         let out = eval(&sel, &tree, &ctx);
+        at_limits += usize::from(LIMIT_KEYS.iter().any(|k| sel.to_string().contains(k)));
+        too_large += usize::from(out.answer == Answer::Miss(Miss::NotFinite));
         let steps = 1 + sel.keys.len() + sel.ops.len() * 2;
         assert!(out.visited <= steps * (tree.nodes() + 2), "{sel}: visited {} on {v}", out.visited);
         match &out.answer {
@@ -249,6 +300,7 @@ fn a_selector_is_total_and_bounded() {
                 got += 1;
                 assert!(g.value.nodes() <= tree.nodes(), "{sel} on {v}: {} nodes from {}", g.value.nodes(), tree.nodes());
                 assert!(!g.value.has_cut(), "{sel}: an answer holds no cut array");
+                assert!(finite(&g.value), "{sel} on {v}: an answer holds no number past f64");
             }
             Answer::Miss(m) => {
                 miss += 1;
@@ -256,8 +308,22 @@ fn a_selector_is_total_and_bounded() {
             }
         }
     }
-    println!("a_selector_is_total_and_bounded: {} cases, {got} values, {miss} with a reason", cases(20_000));
+    println!(
+        "a_selector_is_total_and_bounded: {} cases, {got} values, {miss} with a reason \
+         ({too_large} too large); {at_limits} selectors with a key at an index's limits",
+        cases(20_000)
+    );
     assert!(got > cases(3_000) && miss > cases(3_000), "both sides exercised: {got} {miss}");
+    assert!(at_limits > cases(1_000), "keys at an index's limits: {at_limits}");
+}
+
+fn finite(t: &Tree) -> bool {
+    match t {
+        Tree::Num(x) => x.is_finite(),
+        Tree::Arr(a) => a.items.iter().all(finite),
+        Tree::Obj(o) => o.values().all(finite),
+        _ => true,
+    }
 }
 
 #[test]
@@ -329,6 +395,27 @@ fn shapes() -> Vec<Shape> {
     ]
 }
 
+/// Whether every number the whole holds past the cut is far from f64's
+/// limit (under 1e300).
+fn finite_past(cut: &Tree, whole: &Tree) -> bool {
+    match (cut, whole) {
+        (Tree::Arr(c), Tree::Arr(w)) => {
+            c.items.iter().zip(&w.items).all(|(c, w)| finite_past(c, w)) && w.items[c.items.len()..].iter().all(small)
+        }
+        (Tree::Obj(c), Tree::Obj(w)) => c.values().zip(w.values()).all(|(c, w)| finite_past(c, w)),
+        _ => true,
+    }
+}
+
+fn small(t: &Tree) -> bool {
+    match t {
+        Tree::Num(x) => x.abs() < 1e300,
+        Tree::Arr(a) => a.items.iter().all(small),
+        Tree::Obj(o) => o.values().all(small),
+        _ => true,
+    }
+}
+
 /// A fit of the cut input's answer is the whole's, or says what it isn't.
 fn fits_same_or_none(cut: &Answer, whole: &Answer, shape: &Shape, why: &dyn Fn() -> String) -> bool {
     let Ok((f, om)) = fit(cut, shape) else { return false };
@@ -358,6 +445,9 @@ fn a_cut_input_gives_the_whole_answer_or_none() {
     // or shape can become one that always refuses with the floors held.
     let mut by_op: BTreeMap<&str, usize> = OP_NAMES.iter().map(|n| (*n, 0)).collect();
     let mut by_shape = vec![0usize; shapes.len()];
+    // Values from cut inputs whose whole holds a number near f64's limit
+    // past the cut, after an acc; and the whole's answers too large.
+    let (mut big_past_cut, mut too_large) = (0, 0);
     while done < cases(30_000) {
         let d = 1 + r.below(3);
         let v = a_value(&mut r, d);
@@ -374,8 +464,11 @@ fn a_cut_input_gives_the_whole_answer_or_none() {
         let a = eval(&sel, &cut, &ctx).answer;
         let w = eval(&sel, &whole, &ctx).answer;
         let why = || format!("{sel} on {text} (elements {})", caps.elements);
+        too_large += usize::from(w == Answer::Miss(Miss::NotFinite));
         if same_or_none(&a, &w, &why) {
             values += 1;
+            let acc = sel.ops.contains(&Op::Acc);
+            big_past_cut += usize::from(acc && cut.has_cut() && !finite_past(&cut, &whole));
             if cut.has_cut() {
                 for op in &sel.ops {
                     *by_op.get_mut(op_name(op)).unwrap() += 1;
@@ -396,8 +489,10 @@ fn a_cut_input_gives_the_whole_answer_or_none() {
     println!(
         "a_cut_input_gives_the_whole_answer_or_none: {done} cases ({cut_inputs} cut inputs), {values} values \
          ({from_cut} cut or prefix, {prefixes} prefixes, {omitted} with n of m), {fitted} fitted; \
-         from cut inputs, by op {by_op:?}, by shape {by_shape:?}"
+         from cut inputs, by op {by_op:?}, by shape {by_shape:?}; {big_past_cut} after an acc with a \
+         number near f64's limit past the cut, {too_large} too large"
     );
+    assert!(big_past_cut > cases(50) && too_large > cases(80), "the overflow class: {big_past_cut} {too_large}");
     // An aggregate of a cut input is a value only where something before
     // it made the whole's answer known, so these floors are low; each is
     // above none.
@@ -1269,8 +1364,15 @@ fn model(sel: &Selector, v: &Value, folder: &[String]) -> Option<(Value, Option<
             _ => None,
         }
     }
+    // A running total past f64: too large in its place (R1a-R2-P2-1).
+    // Moved by the steps that choose, counted as a number, and no value
+    // where an answer holds it or an aggregate reads it.
+    const TOO_LARGE: &str = "\u{0}too large";
+    fn too_large(v: &Value) -> bool {
+        v.as_str() == Some(TOO_LARGE)
+    }
     fn number(v: &Value) -> Option<f64> {
-        v.as_f64()
+        if too_large(v) { Some(f64::INFINITY) } else { v.as_f64() }
     }
     fn text(v: &Value) -> Option<String> {
         match v {
@@ -1299,17 +1401,28 @@ fn model(sel: &Selector, v: &Value, folder: &[String]) -> Option<(Value, Option<
     }
     let mut om = Om::None;
     for op in &sel.ops {
-        let keeps = match op {
-            Op::First => Some(1),
-            Op::Head(n) => Some(*n as usize),
-            Op::Key(ks) => index(&ks[0]).map(|i| i + 1),
-            _ => None,
-        };
+        // After acc, how many of its first totals the step keeps where they
+        // were: an index past them is no value below, so it keeps them all.
+        let mut keeps = None;
         let had = match std::mem::replace(&mut om, Om::None) {
-            Om::Running(had) if keeps.is_some() => Some(had),
-            Om::Running(had) if !matches!(op, Op::Acc) => {
-                om = all(&had);
-                None
+            Om::Running(had) => {
+                keeps = match op {
+                    Op::First => Some(1),
+                    Op::Head(n) => Some(*n as usize),
+                    Op::Key(ks) => index(&ks[0]).map(|i| had.len().min(i) + 1),
+                    _ => None,
+                };
+                match op {
+                    _ if keeps.is_some() => Some(had),
+                    Op::Acc => {
+                        om = Om::Running(had);
+                        None
+                    }
+                    _ => {
+                        om = all(&had);
+                        None
+                    }
+                }
             }
             other => {
                 om = other;
@@ -1345,7 +1458,7 @@ fn model(sel: &Selector, v: &Value, folder: &[String]) -> Option<(Value, Option<
             Op::Sum | Op::Avg | Op::Min | Op::Max => {
                 let a = arr(&x)?;
                 let xs: Vec<f64> = a.iter().filter_map(number).collect();
-                if xs.is_empty() {
+                if xs.is_empty() || a.iter().any(too_large) {
                     return None;
                 }
                 let y = match op {
@@ -1372,15 +1485,18 @@ fn model(sel: &Selector, v: &Value, folder: &[String]) -> Option<(Value, Option<
             Op::Acc => {
                 let a = arr(&x)?;
                 let (mut total, mut n, mut out, mut counts) = (0.0f64, 0, Vec::new(), Vec::new());
+                // Once a total is too large, every later one is.
+                let mut past = false;
                 for e in &a {
-                    if let Some(y) = number(e) {
+                    if too_large(e) {
+                        past = true;
+                        n += 1;
+                    } else if let Some(y) = e.as_f64() {
                         total += y;
+                        past |= !total.is_finite();
                         n += 1;
                     }
-                    if !total.is_finite() {
-                        return None;
-                    }
-                    out.push(Value::from(total));
+                    out.push(if past { json!(TOO_LARGE) } else { Value::from(total) });
                     counts.push(n);
                 }
                 if n == 0 && !a.is_empty() {
@@ -1405,6 +1521,9 @@ fn model(sel: &Selector, v: &Value, folder: &[String]) -> Option<(Value, Option<
         Om::Running(had) => all(&had),
         other => other,
     };
+    if too_large(&x) || x.as_array().is_some_and(|a| a.iter().any(too_large)) {
+        return None;
+    }
     Some((x, if let Om::Of(n, m) = om { Some((n, m)) } else { None }))
 }
 
@@ -1417,13 +1536,15 @@ fn the_evaluator_agrees_with_a_second_reading() {
     let folder = folder();
     let ctx = Ctx { folder: &folder };
     let mut by_op: BTreeMap<&str, usize> = OP_NAMES.iter().map(|n| (*n, 0)).collect();
-    let (mut values, mut omitted, mut none) = (0, 0, 0);
+    let (mut values, mut omitted, mut none, mut big_values, mut too_large) = (0, 0, 0, 0, 0);
     for _ in 0..cases(30_000) {
         let d = 1 + r.below(3);
         let v = a_value(&mut r, d);
         let sel = a_selector(&mut r);
         let got = eval(&sel, &from_value(&v), &ctx).answer;
         let want = model(&sel, &v, &folder);
+        too_large += usize::from(got == Answer::Miss(Miss::NotFinite));
+        big_values += usize::from(matches!(got, Answer::Got(_)) && sel.ops.contains(&Op::Acc) && !small(&from_value(&v)));
         match (&got, &want) {
             (Answer::Got(g), Some((x, om))) => {
                 assert_eq!(g.value, from_value(x), "{sel} on {v}");
@@ -1439,10 +1560,14 @@ fn the_evaluator_agrees_with_a_second_reading() {
             _ => panic!("{sel} on {v}: the evaluator says {got:?}, the second reading {want:?}"),
         }
     }
-    println!("the_evaluator_agrees_with_a_second_reading: {values} values ({omitted} with n of m), {none} none; by op {by_op:?}");
+    println!(
+        "the_evaluator_agrees_with_a_second_reading: {values} values ({omitted} with n of m), {none} none \
+         ({too_large} too large); {big_values} values after an acc of an input near f64's limit; by op {by_op:?}"
+    );
     assert!(values > cases(6_000) && omitted > cases(500) && none > cases(6_000));
+    assert!(big_values > cases(200) && too_large > cases(75), "the overflow class: {big_values} {too_large}");
     for (op, n) in &by_op {
-        assert!(*n > cases(100), "{op}: {n} values");
+        assert!(*n > cases(80), "{op}: {n} values");
     }
 }
 
@@ -1586,4 +1711,163 @@ fn the_budget_cuts_no_more_than_it_must() {
     let Fitted::Texts { xs, earlier } = &goods[0].0 else { panic!() };
     assert_eq!((xs.last().unwrap().as_str(), xs.len() + *earlier), ("39999", 40_003));
     trimmed_from(&goods[0], &lines);
+}
+
+// ── Round 3: numbers at their limits (Shady's Round 2 of R1a) ─────────────
+
+/// R1a-R2-P2-2: an index at usize's limit is a key like any other. No
+/// arithmetic on it panics, and an object's numeric key isn't an index.
+#[test]
+fn an_index_at_the_limit_of_usize_is_total() {
+    let max = usize::MAX.to_string();
+    let below = (usize::MAX - 1).to_string();
+    let above = (usize::MAX as u128 + 1).to_string();
+    let forty = "9".repeat(40);
+    let num = |x: Value| Answer::Got(Got { value: from_value(&x), extent: Extent::Whole, omitted: None });
+    let on = |v: &Value, sel: &str| {
+        let sel = Selector::parse(sel, "b").unwrap_or_else(|e| panic!("{sel}: {e}"));
+        let tree = decode(&v.to_string(), &Caps::SOURCE).expect("decodes").tree;
+        let a = eval(&sel, &tree, &Ctx::default()).answer;
+        assert_eq!(a, eval(&sel, &from_value(v), &Ctx::default()).answer, "{sel} on {v}: read as text and as a value");
+        a
+    };
+    let cut = Value::Array((0..6_000).map(|i| json!(i % 3)).collect());
+    for key in [&max, &below, &above, &forty] {
+        let obj = Value::Object([(key.clone(), json!(7))].into_iter().collect());
+        for sel in [format!("s.{key}"), format!("s|.{key}"), format!("s|pick:{key}")] {
+            assert_eq!(on(&obj, &sel), num(json!(7)), "{sel}: an object's key");
+        }
+        // On an array: an index past it, or a key an array hasn't.
+        let none = match index(key) {
+            Some(i) => Miss::NoIndex(i),
+            None => Miss::NoKey(key.clone()),
+        };
+        for v in [json!([]), json!([1, 2, 3])] {
+            for sel in [format!("s.{key}"), format!("s|.{key}"), format!("s|acc|.{key}"), format!("s|acc|acc|.{key}.k")] {
+                assert_eq!(on(&v, &sel), Answer::Miss(none.clone()), "{sel} on {v}");
+            }
+        }
+        // A cut input's true length is 6,000: an index past it is past.
+        for sel in [format!("s|.{key}"), format!("s|acc|.{key}"), format!("s|where:k=v|acc|.{key}")] {
+            let a = answer(&cut.to_string(), &sel);
+            match index(key) {
+                Some(_) if sel.contains("where") => assert!(exceeds(&a), "{sel}: {a:?}"),
+                _ => assert_eq!(a, Answer::Miss(none.clone()), "{sel}"),
+            }
+        }
+    }
+    assert_eq!(index(&max), Some(usize::MAX));
+    assert_eq!(index(&above), None);
+}
+
+/// R1a-R2-P2-1: a running total past f64 is too large in its place. An
+/// answer that holds one, or an aggregate that reads one, is no value; a
+/// step that only keeps the first totals doesn't read the rest. So an
+/// overflow past a cut can't make the cut's value differ from the whole's.
+#[test]
+fn an_overflow_past_the_cut_gives_the_whole_answer_or_none() {
+    // Shady's: every number finite, 10,013 bytes, the cut at 5,000.
+    let text = format!("[{}1e308,1e308]", "1,".repeat(5_000));
+    assert_eq!(text.len(), 10_013);
+    let cut = decode(&text, &Caps::SOURCE).unwrap().tree;
+    let whole = decode(&text, &Caps::NONE).unwrap().tree;
+    assert!(cut.has_cut() && !whole.has_cut());
+    let on = |t: &Tree, sel: &str| eval(&Selector::parse(sel, "b").unwrap(), t, &Ctx::default()).answer;
+    let num = |x: f64| Answer::Got(Got { value: Tree::Num(x), extent: Extent::Whole, omitted: None });
+    let nums = |xs: &[f64]| Answer::Got(Got { value: from_value(&json!(xs)), extent: Extent::Whole, omitted: None });
+    let too_large = Answer::Miss(Miss::NotFinite);
+    // The first totals: the cut's and the whole's, the same.
+    for (sel, want) in [
+        ("s|acc|first", num(1.0)),
+        ("s|acc|.0", num(1.0)),
+        ("s|acc|head:1", nums(&[1.0])),
+        ("s|acc|acc|head:1", nums(&[1.0])),
+        ("s|acc|.4999", num(5_000.0)),
+        ("s|acc|head:500|last", num(500.0)),
+        ("s|acc|head:3|sum", num(6.0)),
+    ] {
+        assert_eq!(on(&cut, sel), want, "{sel}, cut");
+        assert_eq!(on(&whole, sel), want, "{sel}, whole");
+    }
+    // The whole's own answers: a total that is too large is no value, in
+    // the answer or read by an aggregate; one before it is a value.
+    for (sel, want) in [
+        ("s|acc|.5000", num(1e308 + 5_000.0)),
+        ("s|acc|.5001", too_large.clone()),
+        ("s|acc", too_large.clone()),
+        ("s|acc|last", too_large.clone()),
+        ("s|acc|tail:2|first", num(1e308 + 5_000.0)),
+        ("s|acc|tail:2", too_large.clone()),
+        ("s|acc|sum", too_large.clone()),
+        ("s|acc|max", too_large.clone()),
+        // min of the totals is 1, but it reads the one too large.
+        ("s|acc|min", too_large.clone()),
+        ("s|acc|avg", too_large.clone()),
+        ("s|sum", too_large.clone()),
+        // count reads how many, not what.
+        ("s|acc|count", num(5_002.0)),
+    ] {
+        assert_eq!(on(&whole, sel), want, "{sel}, whole");
+        let c = on(&cut, sel);
+        assert!(same_or_none(&c, &on(&whole, sel), &|| sel.to_string()) || matches!(c, Answer::Miss(_)), "{sel}");
+    }
+    for sel in ["s|acc|.5000", "s|acc|tail:2|first", "s|acc|count", "s|acc|last", "s|acc"] {
+        assert!(exceeds(&on(&cut, sel)), "{sel}: needs what the cut left");
+    }
+}
+
+#[test]
+fn overflows_before_and_after_a_kept_prefix() {
+    // Small caps, both signs, f64's largest, the overflow before, inside
+    // and after the totals kept, an acc of an acc, and a filter's prefix.
+    // Each: the input, its element cap, the selector, the whole's value (or
+    // `None`: too large), and whether the cut gives it too.
+    let max = f64::MAX;
+    let o = |k: &str, n: f64| json!({"k": k, "n": n});
+    let filtered = json!([o("v", 1.0), o("w", 1.0), o("v", 1e308), o("v", 1e308)]);
+    let cases: Vec<(Value, usize, &str, Option<Value>, bool)> = vec![
+        (json!([1, 1, 1e308, 1e308]), 2, "s|acc|head:2", Some(json!([1, 2])), true),
+        (json!([1, 1, 1e308, 1e308]), 2, "s|acc|.1", Some(json!(2)), true),
+        (json!([-1, -1, -1e308, -1e308]), 2, "s|acc|first", Some(json!(-1)), true),
+        (json!([-1, -1, -1e308, -1e308]), 2, "s|acc|.3", None, false),
+        (json!([1, max, max]), 1, "s|acc|first", Some(json!(1)), true),
+        (json!([1, max, max]), 1, "s|acc|.1", Some(json!(max)), false),
+        (json!([1, max, max]), 1, "s|acc|.2", None, false),
+        // Near the limit and finite all the way: a value.
+        (json!([1, 1, max, -max]), 2, "s|acc|.3", Some(json!(max + 2.0 - max)), false),
+        // Before or inside the kept totals: no value, from either.
+        (json!([1e308, 1e308, 1, 1]), 2, "s|acc|head:2", None, false),
+        (json!([1e308, 1e308, 1, 1]), 2, "s|acc|.1", None, false),
+        (json!([1e308, 1e308, 1, 1]), 2, "s|acc|first", Some(json!(1e308)), true),
+        (json!([1e308, -1e308, 1e308, 1e308]), 2, "s|acc|head:2", Some(json!([1e308, 0.0])), true),
+        // Once too large, a total stays so: inf less 1e308 is not 1e308.
+        (json!([1e308, 1e308, -1e308, 1]), 2, "s|acc|.2", None, false),
+        // An acc of an acc: the second overflows first.
+        (json!([1e308, 0, 0, 0]), 2, "s|acc|acc|first", Some(json!(1e308)), true),
+        (json!([1e308, 0, 0, 0]), 2, "s|acc|acc|.1", None, false),
+        (json!([1e308, 0, 0, 0]), 2, "s|acc|.1", Some(json!(1e308)), true),
+        (json!([1e308, 0, 0, 0]), 2, "s|acc|acc|count", Some(json!(4)), false),
+        // A filter's prefix, the overflow past what was read.
+        (filtered.clone(), 2, "s|where:k=v|pick:n|acc|first", Some(json!(1)), true),
+        (filtered.clone(), 2, "s|where:k=v|pick:n|acc|.2", None, false),
+        (filtered, 2, "s|where:k=v|pick:n|acc|.1", Some(json!(1e308)), false),
+        // An aggregate of the kept totals: they're all it reads.
+        (json!([1, 2, 1e308, 1e308]), 2, "s|acc|head:2|max", Some(json!(3)), true),
+        (json!([1e308, 1e308, 1e308]), 2, "s|acc|head:2|min", None, false),
+        (json!([1e308, 1e308, 1e308]), 2, "s|acc|head:1|min", Some(json!(1e308)), true),
+    ];
+    for (v, elements, sel, want, cut_too) in cases {
+        let text = v.to_string();
+        let parsed = Selector::parse(sel, "b").unwrap();
+        let cut = decode(&text, &small_caps(elements)).unwrap().tree;
+        assert!(cut.has_cut(), "{text} at {elements}");
+        let w = eval(&parsed, &from_value(&v), &Ctx::default()).answer;
+        let c = eval(&parsed, &cut, &Ctx::default()).answer;
+        let why = || format!("{sel} on {text} at {elements}");
+        match &want {
+            Some(x) => assert_eq!(w, Answer::Got(Got { value: from_value(x), extent: Extent::Whole, omitted: None }), "{}", why()),
+            None => assert_eq!(w, Answer::Miss(Miss::NotFinite), "{}", why()),
+        }
+        assert_eq!(same_or_none(&c, &w, &why), cut_too, "{}: {c:?}", why());
+    }
 }
