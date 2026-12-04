@@ -1,0 +1,411 @@
+//! The lane's methods (§7.2): R2a's read-only service, and the user's
+//! trash, restore and purge, each under the one lock the tool writes by.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, MutexGuard};
+use std::time::{Duration, Instant};
+
+use cards_spec::page::ids::{Def, Inc};
+use cards_spec::page::record::{By, Gone, GoneState};
+use cards_spec::page::{CATALOG, FORMAT, GONE_MAX, MARKERS_MAX};
+use serde_json::{Map, Value, json};
+
+use super::conn::{Answer, Error};
+use super::{CHANGES_KEPT, Cfg, GONE_PAGE_MAX, PROTOCOL, SERVICE, Shared, WAIT_MAX_MS, changed};
+use crate::page::store::{Entry, Purged, State, Store, StoreError};
+use crate::page::{OFFER, Own};
+
+pub const METHODS: &[&str] =
+    &["info", "pages.index", "pages.gone", "pages.get", "pages.watch", "pages.wait", "pages.trash", "pages.restore", "pages.purge"];
+
+/// A connection's watch (§7.2): what its desk has on screen, the grants
+/// its user gave, and what it draws. Replaced whole by each `pages.watch`;
+/// gone with the connection.
+#[derive(Default, Debug)]
+pub struct Watch {
+    pub pages: BTreeMap<Inc, Vec<String>>,
+    pub grants: Vec<(Inc, String, Def, String)>,
+    pub draws: Option<Value>,
+}
+
+fn bad(m: impl Into<String>) -> Error {
+    Error::new("bad_params", m)
+}
+
+/// A request's params: each taken once; an optional one sent as `null` is
+/// absent; any left over is refused.
+struct P(Map<String, Value>);
+
+impl P {
+    fn take(&mut self, k: &str) -> Option<Value> {
+        self.0.remove(k).filter(|v| !v.is_null())
+    }
+
+    fn inc(&mut self) -> Result<Inc, Error> {
+        match self.take("inc") {
+            Some(Value::String(s)) => Inc::parse(&s).ok_or_else(|| bad(format!("inc: {s:?} isn't an incarnation (pg- and 24 hex digits)"))),
+            Some(_) => Err(bad("inc: a string")),
+            None => Err(bad("inc is required")),
+        }
+    }
+
+    fn done(self) -> Result<(), Error> {
+        match self.0.keys().next() {
+            Some(k) => Err(bad(format!("unknown param {k}"))),
+            None => Ok(()),
+        }
+    }
+}
+
+/// One request: its params checked, then its method's state.
+pub fn call(s: &Arc<Shared>, cfg: &Cfg, watch: &mut Watch, method: &str, params: Map<String, Value>) -> Answer {
+    let mut p = P(params);
+    let r = match method {
+        "info" => p.done().and_then(|()| info(s, cfg)),
+        "pages.index" => p.done().and_then(|()| with(s, index)),
+        "pages.gone" => gone_params(&mut p)
+            .and_then(|q| p.done().map(|()| q))
+            .and_then(|(after, limit)| with(s, |st, f| gone(st, f, after.as_deref(), limit))),
+        "pages.get" => p.inc().and_then(|inc| p.done().map(|()| inc)).and_then(|inc| with(s, |st, _| get(st, &inc))),
+        "pages.watch" => watch_params(&mut p).and_then(|w| p.done().map(|()| w)).and_then(|w| {
+            *watch = w;
+            with(s, |st, _| leases(st, watch))
+        }),
+        "pages.wait" => {
+            return match wait_params(&mut p).and_then(|w| p.done().map(|()| w)) {
+                Ok((boot, seq, timeout)) => Answer::Park { boot, seq, until: Instant::now() + Duration::from_millis(timeout) },
+                Err(e) => Answer::Now(Err(e)),
+            };
+        }
+        "pages.trash" => p.inc().and_then(|inc| p.done().map(|()| inc)).and_then(|inc| write(s, |st| trash(st, &inc))),
+        "pages.restore" => p.inc().and_then(|inc| p.done().map(|()| inc)).and_then(|inc| write(s, |st| restore(st, &inc))),
+        "pages.purge" => p.inc().and_then(|inc| p.done().map(|()| inc)).and_then(|inc| write(s, |st| purge(st, &inc))),
+        _ => Err(Error::new("unknown_method", format!("no method {method}"))),
+    };
+    Answer::Now(r)
+}
+
+fn owned(s: &Shared) -> Result<MutexGuard<'_, Own>, Error> {
+    let own = s.own.lock().expect("own");
+    if own.store.is_none() || own.feed.is_none() {
+        return Err(Error::new("unavailable", "this process doesn't own the store now"));
+    }
+    Ok(own)
+}
+
+/// A read, under the lock.
+fn with(s: &Shared, f: impl FnOnce(&mut Store, &super::Feed) -> Result<Value, Error>) -> Result<Value, Error> {
+    let mut own = owned(s)?;
+    let own = &mut *own;
+    f(own.store.as_mut().expect("owned"), own.feed.as_ref().expect("owned"))
+}
+
+/// A write, under the lock the tool writes by: one after the other,
+/// whichever lane each came by. Its change is counted before the lock
+/// goes.
+fn write(s: &Shared, f: impl FnOnce(&mut Store) -> Result<Value, Error>) -> Result<Value, Error> {
+    let mut own = owned(s)?;
+    let r = f(own.store.as_mut().expect("owned"));
+    changed(s, &mut own);
+    r
+}
+
+fn failed(e: StoreError) -> Error {
+    match e {
+        StoreError::Refused(m) => Error::new("not_allowed", m),
+        StoreError::Before { error, dir } => {
+            Error::new("unavailable", format!("couldn't store it ({error} on {}); nothing changed", dir.display()))
+        }
+        StoreError::Crashed => Error::new("internal", "stopped"),
+    }
+}
+
+fn info(s: &Shared, cfg: &Cfg) -> Result<Value, Error> {
+    let own = owned(s)?;
+    let (store, feed) = (own.store.as_ref().expect("owned"), own.feed.as_ref().expect("owned"));
+    let mut v = json!({
+        "service": SERVICE,
+        "protocol": PROTOCOL,
+        "version": s.env.version,
+        "store": store.id().to_string(),
+        "boot": feed.boot.to_string(),
+        "profile": cfg.profile,
+        "daemon": { "pid": cfg.pid },
+        "host": cfg.host,
+        "catalogs": [format!("pages/{CATALOG}")],
+        "formats": [FORMAT],
+        "kinds": OFFER.kinds.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
+        "sources": [],
+        "acts": [],
+        "limits": cfg.limits.json(),
+        "methods": METHODS,
+    });
+    if store.unsynced() {
+        v["unsynced"] = json!(true);
+    }
+    Ok(v)
+}
+
+fn state_name(s: &State) -> &'static str {
+    match s {
+        State::Live => "live",
+        State::Damaged => "damaged",
+        State::Unsupported(_) => "unsupported",
+    }
+}
+
+/// One index row (§7.2). A damaged or unsupported page has its id, `inc`,
+/// `state` and, when its identity reads, its folder; the rest is null.
+fn row(store: &mut Store, e: &Entry) -> Value {
+    let (cwd, cwd_given) = e.ident.as_ref().map_or((Value::Null, Value::Null), |i| (json!(i.owner.cwd), json!(i.owner.cwd_given)));
+    let mut r = json!({
+        "id": e.id, "inc": e.inc, "state": state_name(&e.state), "cwd": cwd, "cwd_given": cwd_given,
+        "rev": null, "title": null, "sub": null, "updated_ms": null, "writer": null, "blocks": null, "sources": null, "sgen": null, "chat": null,
+    });
+    if let (State::Live, Some(sm)) = (&e.state, &e.summary) {
+        r["rev"] = json!(sm.rev);
+        r["title"] = json!(sm.title);
+        r["sub"] = json!(sm.sub);
+        r["updated_ms"] = json!(sm.updated_ms);
+        r["writer"] = serde_json::to_value(&sm.writer).unwrap_or(Value::Null);
+        r["blocks"] = json!(sm.blocks);
+        r["sources"] = json!(sm.sources);
+        r["sgen"] = json!(sm.sgen);
+        if sm.chat
+            && let Ok(Some(c)) = store.read_page(&e.id).map(|p| p.and_then(|p| p.chat))
+        {
+            r["chat"] = json!({ "bind": c.bind, "conv": c.conv, "cwd_given": c.cwd_given });
+        }
+    }
+    r
+}
+
+fn index(store: &mut Store, feed: &super::Feed) -> Result<Value, Error> {
+    let entries: Vec<Entry> = store.entries().cloned().collect();
+    let pages: Vec<Value> = entries.iter().map(|e| row(store, e)).collect();
+    Ok(
+        json!({ "store": store.id().to_string(), "boot": feed.boot.to_string(), "seq": feed.seq, "pages": pages, "gone_n": store.deleted_n() }),
+    )
+}
+
+fn gone_params(p: &mut P) -> Result<(Option<String>, usize), Error> {
+    let after = match p.take("after") {
+        None => None,
+        Some(Value::String(a)) if cursor(&a).is_some() => Some(a),
+        Some(_) => return Err(bad("after: the `next` a page of deleted rows gave")),
+    };
+    let limit = match p.take("limit") {
+        Some(Value::Number(n)) => {
+            n.as_u64().filter(|n| (1..=GONE_PAGE_MAX as u64).contains(n)).ok_or_else(|| bad(format!("limit: 1 to {GONE_PAGE_MAX}")))?
+        }
+        Some(_) => return Err(bad(format!("limit: an integer, 1 to {GONE_PAGE_MAX}"))),
+        None => return Err(bad("limit is required")),
+    };
+    Ok((after, limit as usize))
+}
+
+fn cursor(a: &str) -> Option<(u64, Inc)> {
+    let (ms, inc) = a.split_once('.')?;
+    Some((ms.parse().ok()?, Inc::parse(inc)?))
+}
+
+/// A deletion record's row in Ctrl P (§7.2), or `None` for one being
+/// removed for good, or a marker: neither is a row.
+fn gone_row(g: &Gone) -> Option<Value> {
+    let c = g.content.as_ref().filter(|_| g.state != GoneState::Purging)?;
+    Some(json!({
+        "id": g.id, "inc": g.inc, "by": if g.by == By::Agent { "agent" } else { "user" }, "hold": c.hold,
+        "at_ms": g.at_ms, "until_ms": c.until_ms, "title": c.title, "cwd": g.cwd,
+    }))
+}
+
+fn gone(store: &mut Store, _: &super::Feed, after: Option<&str>, limit: usize) -> Result<Value, Error> {
+    let mut rows: Vec<&Gone> = store.gone().filter(|g| gone_row(g).is_some()).collect();
+    rows.sort_by_key(|g| std::cmp::Reverse((g.at_ms, g.inc)));
+    let from = after.and_then(cursor).map_or(0, |c| rows.iter().take_while(|g| (g.at_ms, g.inc) >= c).count());
+    let page: Vec<&Gone> = rows.iter().skip(from).take(limit).copied().collect();
+    let mut v = json!({ "gone": page.iter().filter_map(|g| gone_row(g)).collect::<Vec<_>>() });
+    if from + page.len() < rows.len()
+        && let Some(last) = page.last()
+    {
+        v["next"] = json!(format!("{}.{}", last.at_ms, last.inc));
+    }
+    Ok(v)
+}
+
+fn entry_of(store: &Store, inc: &Inc) -> Option<Entry> {
+    store.entries().find(|e| &e.inc == inc).cloned()
+}
+
+fn get(store: &mut Store, inc: &Inc) -> Result<Value, Error> {
+    let Some(e) = entry_of(store, inc) else { return Err(Error::new("not_found", format!("no live page is {inc}"))) };
+    match e.state {
+        State::Unsupported(n) => return Err(Error::new("unsupported", format!("page {} was written by a newer cards (format {n})", e.id))),
+        State::Damaged => return Err(Error::new("unavailable", format!("page {} is damaged", e.id))),
+        State::Live => {}
+    }
+    let io = |e: StoreError| failed(e);
+    let page = store.read_page(&e.id).map_err(io)?.ok_or_else(|| Error::new("unavailable", format!("page {} can't be read", e.id)))?;
+    let saved = store.read_saved(&e.id).map_err(io)?;
+    Ok(json!({ "ident": e.ident, "page": page, "saved": saved }))
+}
+
+fn watch_params(p: &mut P) -> Result<Watch, Error> {
+    let mut w = Watch::default();
+    match p.take("watch") {
+        None => {}
+        Some(Value::Array(a)) => {
+            for x in a {
+                let o = x.as_object().ok_or_else(|| bad("watch: [{inc, sources}]"))?;
+                if o.keys().any(|k| k != "inc" && k != "sources") {
+                    return Err(bad("watch: [{inc, sources}]"));
+                }
+                let inc = o.get("inc").and_then(Value::as_str).and_then(Inc::parse).ok_or_else(|| bad("watch: inc"))?;
+                let sources = match o.get("sources") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(Value::Array(s)) => s
+                        .iter()
+                        .map(|n| n.as_str().map(str::to_string))
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(|| bad("watch: sources are names"))?,
+                    Some(_) => return Err(bad("watch: sources are names")),
+                };
+                w.pages.insert(inc, sources);
+            }
+        }
+        Some(_) => return Err(bad("watch: an array")),
+    }
+    match p.take("grants") {
+        None => {}
+        Some(Value::Array(a)) => {
+            for x in a {
+                let o = x.as_object().ok_or_else(|| bad("grants: [{inc, source, def, tgt}]"))?;
+                if o.keys().any(|k| !["inc", "source", "def", "tgt"].contains(&k.as_str())) {
+                    return Err(bad("grants: [{inc, source, def, tgt}]"));
+                }
+                let inc = o.get("inc").and_then(Value::as_str).and_then(Inc::parse).ok_or_else(|| bad("grants: inc"))?;
+                let source = o.get("source").and_then(Value::as_str).ok_or_else(|| bad("grants: source"))?.to_string();
+                let def = o.get("def").and_then(Value::as_str).and_then(Def::parse).ok_or_else(|| bad("grants: def"))?;
+                let tgt = o.get("tgt").and_then(Value::as_str).ok_or_else(|| bad("grants: tgt"))?.to_string();
+                w.grants.push((inc, source, def, tgt));
+            }
+        }
+        Some(_) => return Err(bad("grants: an array")),
+    }
+    match p.take("draws") {
+        None => {}
+        Some(d @ Value::Object(_)) => w.draws = Some(d),
+        Some(_) => return Err(bad("draws: {catalog, kinds, sources, acts}")),
+    }
+    Ok(w)
+}
+
+/// Each grant checked again (§3.7): the page's incarnation (`gone`), the
+/// source's `def` (`changed`); one that passes both gets no lease here,
+/// `unsupported`, since this build reads no file.
+fn leases(store: &mut Store, w: &Watch) -> Result<Value, Error> {
+    let mut out = Vec::new();
+    for (inc, source, def, _) in &w.grants {
+        let page = match entry_of(store, inc) {
+            Some(e) if e.state == State::Live => store.read_page(&e.id).ok().flatten(),
+            _ => None,
+        };
+        let why = match page {
+            None => "gone",
+            Some(p) => match p.sources.get(source) {
+                Some(s) if &s.source.def(source) == def => "unsupported",
+                _ => "changed",
+            },
+        };
+        out.push(json!({ "inc": inc, "source": source, "held": false, "why": why }));
+    }
+    Ok(json!({ "leases": out }))
+}
+
+fn wait_params(p: &mut P) -> Result<(String, u64, u64), Error> {
+    let since = p.take("since").ok_or_else(|| bad("since is required: {boot, seq}"))?;
+    let o = since.as_object().filter(|o| o.len() == 2).ok_or_else(|| bad("since: {boot, seq}"))?;
+    let boot = o.get("boot").and_then(Value::as_str).ok_or_else(|| bad("since: boot"))?.to_string();
+    let seq = o.get("seq").and_then(Value::as_u64).ok_or_else(|| bad("since: seq, an integer"))?;
+    let t = match p.take("timeout_ms") {
+        Some(Value::Number(n)) => n.as_u64().filter(|t| *t <= WAIT_MAX_MS).ok_or_else(|| bad(format!("timeout_ms: 0 to {WAIT_MAX_MS}")))?,
+        Some(_) => return Err(bad(format!("timeout_ms: an integer, 0 to {WAIT_MAX_MS}"))),
+        None => return Err(bad("timeout_ms is required")),
+    };
+    Ok((boot, seq, t))
+}
+
+/// A wait's answer, if it has one now: what changed after `seq`, `reset`
+/// for another `boot` or a `since` older than the changes kept; or, when
+/// `force`, nothing (its timeout, or another request).
+pub fn waited(s: &Shared, boot: &str, seq: u64, force: bool) -> Result<Option<Value>, Error> {
+    let own = owned(s)?;
+    let feed = own.feed.as_ref().expect("owned");
+    let head = |reset: bool, pages: Vec<Value>| {
+        let mut v = json!({ "boot": feed.boot.to_string(), "seq": feed.seq, "pages": pages, "saved": [], "health": [] });
+        if reset {
+            v["reset"] = json!(true);
+        }
+        v
+    };
+    if feed.boot.to_string() != boot {
+        return Ok(Some(head(true, Vec::new())));
+    }
+    match feed.since(seq) {
+        None => Ok(Some(head(true, Vec::new()))),
+        Some(c) if c.len() > CHANGES_KEPT => Ok(Some(head(true, Vec::new()))),
+        Some(c) if c.is_empty() => Ok(force.then(|| head(false, Vec::new()))),
+        Some(c) => Ok(Some(head(false, c.iter().map(|c| c.json()).collect()))),
+    }
+}
+
+fn trash(store: &mut Store, inc: &Inc) -> Result<Value, Error> {
+    if let Some(e) = entry_of(store, inc) {
+        if store.deleted_n() >= GONE_MAX && store.places() >= MARKERS_MAX {
+            return Err(at_cap(store));
+        }
+        store.delete(&e.id, By::User, None).map_err(failed)?;
+    }
+    match store.gone_of(inc).and_then(gone_row) {
+        Some(r) => Ok(r),
+        None => Err(Error::new("not_found", format!("no page or deleted page is {inc}"))),
+    }
+}
+
+/// Every place held (§1.10): the span until the soonest marker's horizon
+/// ends, on the owner's clock.
+fn at_cap(store: &Store) -> Error {
+    let (mono, _) = store.now();
+    let in_ms =
+        store.gone().filter(|g| g.state == GoneState::Purged).map(|g| store.deadline(&g.inc).saturating_sub(mono)).min().unwrap_or(0);
+    Error {
+        code: "overloaded",
+        message: format!("{MARKERS_MAX} places are held; it can be removed for good in {in_ms} ms"),
+        in_ms: Some(in_ms),
+    }
+}
+
+fn restore(store: &mut Store, inc: &Inc) -> Result<Value, Error> {
+    if entry_of(store, inc).is_none() {
+        if store.gone_of(inc).is_none_or(|g| !matches!(g.state, GoneState::Gone | GoneState::Restoring)) {
+            return Err(Error::new("not_found", format!("no deleted page is {inc}")));
+        }
+        store.restore(inc).map_err(failed)?;
+    }
+    let e = entry_of(store, inc).ok_or_else(|| Error::new("internal", "restored, and not found"))?;
+    Ok(row(store, &e))
+}
+
+fn purge(store: &mut Store, inc: &Inc) -> Result<Value, Error> {
+    if let Some(e) = entry_of(store, inc) {
+        return Err(Error::new("not_allowed", format!("page {} is live; it is deleted before it is removed for good", e.id)));
+    }
+    match store.purge(inc).map_err(failed)? {
+        Purged::Removed { .. } => Ok(json!({ "removed": true })),
+        Purged::Wait { in_ms } => Err(Error {
+            code: "overloaded",
+            message: format!("{MARKERS_MAX} places are held; it can be removed for good in {in_ms} ms"),
+            in_ms: Some(in_ms),
+        }),
+    }
+}

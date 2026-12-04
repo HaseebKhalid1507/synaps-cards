@@ -43,25 +43,42 @@
 //!   form, and no source is read, before R5 and R6. A page's save count
 //!   moving is a page entry;
 //! - `pages.gone`'s `after` is the `next` it was given: `<at_ms>.<inc>` of
-//!   the last row, so a row that goes between two pages moves nothing.
+//!   the last row, so a row that goes between two pages moves nothing. A
+//!   record being removed for good (`purging`) is no row, as a marker isn't;
+//! - an index row of a damaged or unsupported page has its `id`, `inc`,
+//!   `state` and, when its identity reads, its folder; the rest is null.
+//!   `pages.get` of one is `unsupported` (a newer format) or `unavailable`
+//!   (damaged);
+//! - a wait's `in_ms` is the error's: `{"code":"overloaded","message",
+//!   "in_ms"}`, for a purge, and for the user's trash at the cap of deleted
+//!   pages with every place held (§1.10). Other store refusals of a trash
+//!   or a restore are `not_allowed`, with the store's words; a write that
+//!   couldn't be stored is `unavailable`;
+//! - a purge of an incarnation that is neither live nor deleted answers
+//!   `{removed:true}`: it is in the state asked for.
 
+mod conn;
+mod methods;
 #[cfg(test)]
 mod tests;
 
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-#[cfg(test)]
-use std::sync::Arc;
-#[cfg(test)]
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use cards_spec::page::ids::Boot;
-#[cfg(test)]
-use cards_spec::page::{PageId, ids::Inc};
+use cards_spec::page::PageId;
+use cards_spec::page::ids::{Boot, Inc};
 use serde_json::{Value, json};
 
 use super::proof::Proven;
-use super::store::Store;
+use super::store::{State, Store};
 use super::{Own, Shared, sys};
 
 /// The lane's protocol (§7.2): 1. New methods, optional params and result
@@ -113,7 +130,6 @@ pub const LIMITS: Limits = Limits {
 };
 
 impl Limits {
-    #[allow(dead_code)]
     fn json(&self) -> Value {
         json!({
             "max_request_bytes": self.request,
@@ -138,42 +154,184 @@ pub fn path(run: &Path, profile: Option<&str>) -> PathBuf {
     })
 }
 
-#[allow(dead_code)]
 fn lock_path(sock: &Path) -> PathBuf {
     let mut s = sock.as_os_str().to_owned();
     s.push(".lock");
     PathBuf::from(s)
 }
 
-// ── Stubs (R2a, red): the lane's API, and nothing served ─────────────────
+// ── What a change is, counted ─────────────────────────────────────────────
 
 /// One change the owner made or found (§7.2's `seq`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Change {}
-
-/// The owner's changes since its start.
-pub struct Feed {
-    pub boot: Boot,
-    pub seq: u64,
+pub enum Change {
+    /// A page written, restored, or found changed: `{id, inc, rev}`.
+    Page { id: PageId, inc: Inc, rev: u32 },
+    /// An incarnation deleted, or removed for good: `{id, inc, gone:true}`.
+    Gone { id: PageId, inc: Inc },
 }
 
-impl Feed {
-    pub fn new(_: &Store) -> Feed {
-        let mut b = [0u8; Boot::HEX / 2];
-        sys::random(&mut b);
-        Feed { boot: Boot::mint(b), seq: 0 }
+impl Change {
+    fn json(&self) -> Value {
+        match self {
+            Change::Page { id, inc, rev } => json!({ "id": id, "inc": inc, "rev": rev }),
+            Change::Gone { id, inc } => json!({ "id": id, "inc": inc, "gone": true }),
+        }
     }
 }
 
-#[derive(Default)]
-pub struct Hub;
+/// What a page looked like to the feed, last time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Seen {
+    id: PageId,
+    rev: u32,
+    state: State,
+    sgen: u64,
+}
 
+/// The owner's changes since its start: `boot`, `seq`, the last
+/// [`CHANGES_KEPT`], and what the store looked like when last counted.
+/// Kept with the store, under the one lock both lanes write by.
+pub struct Feed {
+    pub boot: Boot,
+    pub seq: u64,
+    changes: VecDeque<(u64, Change)>,
+    live: BTreeMap<Inc, Seen>,
+    gone: BTreeMap<Inc, (PageId, bool)>,
+}
+
+impl Feed {
+    /// A new owner's: a new `boot`, and the store as it is now.
+    pub fn new(store: &Store) -> Feed {
+        let mut b = [0u8; Boot::HEX / 2];
+        sys::random(&mut b);
+        let mut f = Feed { boot: Boot::mint(b), seq: 0, changes: VecDeque::new(), live: BTreeMap::new(), gone: BTreeMap::new() };
+        f.live = Self::live_of(store);
+        f.gone = Self::gone_of(store);
+        f
+    }
+
+    fn live_of(store: &Store) -> BTreeMap<Inc, Seen> {
+        store
+            .entries()
+            .map(|e| {
+                let (rev, sgen) = e.summary.as_ref().map_or((0, 0), |s| (s.rev, s.sgen));
+                (e.inc, Seen { id: e.id.clone(), rev, state: e.state.clone(), sgen })
+            })
+            .collect()
+    }
+
+    /// Deletion records and markers: whether each is a marker.
+    fn gone_of(store: &Store) -> BTreeMap<Inc, (PageId, bool)> {
+        store.gone().map(|g| (g.inc, (g.id.clone(), g.content.is_none()))).collect()
+    }
+
+    /// Count what changed since last time. Whether anything did.
+    pub fn observe(&mut self, store: &Store) -> bool {
+        let live = Self::live_of(store);
+        let gone = Self::gone_of(store);
+        let mut out = Vec::new();
+        for (inc, s) in &live {
+            if self.live.get(inc) != Some(s) {
+                out.push(Change::Page { id: s.id.clone(), inc: *inc, rev: s.rev });
+            }
+        }
+        let mut went: BTreeSet<&Inc> = self.live.keys().filter(|i| !live.contains_key(*i)).collect();
+        for (inc, g) in &gone {
+            if self.gone.get(inc) != Some(g) {
+                went.insert(inc);
+            }
+        }
+        for inc in self.gone.keys().filter(|i| !gone.contains_key(*i) && !live.contains_key(*i)) {
+            went.insert(inc);
+        }
+        for inc in went {
+            let id = self.live.get(inc).map(|s| &s.id).or_else(|| gone.get(inc).map(|g| &g.0)).or_else(|| self.gone.get(inc).map(|g| &g.0));
+            if let Some(id) = id {
+                out.push(Change::Gone { id: id.clone(), inc: *inc });
+            }
+        }
+        self.live = live;
+        self.gone = gone;
+        for c in out.iter() {
+            self.seq += 1;
+            self.changes.push_back((self.seq, c.clone()));
+            if self.changes.len() > CHANGES_KEPT {
+                self.changes.pop_front();
+            }
+        }
+        !out.is_empty()
+    }
+
+    /// The changes after `seq`, or `None` when some of them aren't kept.
+    pub fn since(&self, seq: u64) -> Option<Vec<&Change>> {
+        if seq > self.seq {
+            return None;
+        }
+        let oldest = self.changes.front().map_or(self.seq + 1, |c| c.0);
+        if seq + 1 < oldest {
+            return None;
+        }
+        Some(self.changes.iter().filter(|c| c.0 > seq).map(|c| &c.1).collect())
+    }
+}
+
+// ── Waking what waits ─────────────────────────────────────────────────────
+
+/// Each parked `pages.wait`, and the accept loop, wait on a socket pair's
+/// far end; a change or a stop writes a byte to every near end.
+#[derive(Default)]
+pub struct Hub {
+    wakers: Mutex<Vec<(u64, UnixStream)>>,
+    next: AtomicU64,
+    stop: AtomicBool,
+}
+
+impl Hub {
+    /// A new waker: its id and the end to poll.
+    fn waker(&self) -> io::Result<(u64, UnixStream)> {
+        let (near, far) = UnixStream::pair()?;
+        near.set_nonblocking(true)?;
+        far.set_nonblocking(true)?;
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        self.wakers.lock().expect("wakers").push((id, near));
+        Ok((id, far))
+    }
+
+    fn drop_waker(&self, id: u64) {
+        self.wakers.lock().expect("wakers").retain(|w| w.0 != id);
+    }
+
+    /// Wake every waiter.
+    pub fn wake(&self) {
+        for (_, w) in self.wakers.lock().expect("wakers").iter_mut() {
+            let _ = w.write(&[1]);
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+}
+
+/// Drain a waker's far end.
+fn drain(far: &mut UnixStream) {
+    let mut b = [0u8; 64];
+    while matches!(io::Read::read(far, &mut b), Ok(n) if n > 0) {}
+}
+
+// ── Binding ───────────────────────────────────────────────────────────────
+
+/// What the lane serves with: the store's process state, the proof, the
+/// limits, who "this user" is, and this host's name.
 pub struct Cfg {
     pub limits: Limits,
     pub me: u32,
     pub host: String,
     pub pid: u32,
     pub profile: Option<String>,
+    /// A test's "this user" for the accept check alone, so every real
+    /// peer is another.
     #[cfg(test)]
     pub peers_as: Option<u32>,
 }
@@ -190,30 +348,220 @@ impl Cfg {
             peers_as: None,
         }
     }
+
+    /// Who a peer must be.
+    fn peer_uid(&self) -> u32 {
+        #[cfg(test)]
+        if let Some(u) = self.peers_as {
+            return u;
+        }
+        self.me
+    }
 }
 
+/// A lane being served.
 pub struct Lane {
     pub path: PathBuf,
+    ours: (u64, u64),
+    hub: Arc<Hub>,
+    accept: Option<std::thread::JoinHandle<()>>,
+    _lock: File,
     #[cfg(test)]
     pub counts: Arc<Counts>,
 }
 
+/// A test's view of what the lane did.
 #[cfg(test)]
 #[derive(Default)]
 pub struct Counts {
+    /// Bytes read from every connection.
     pub read: AtomicUsize,
+    /// Peers refused on accept.
     pub refused: AtomicUsize,
 }
 
+#[cfg(not(test))]
+pub struct Counts;
+
+/// Why nothing was bound: said in the extension's log, and to a test.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Dormant(pub String);
 
-pub(super) fn bind(_: &std::sync::Arc<Shared>, _: &Path, _: Cfg) -> Result<Lane, Dormant> {
-    Err(Dormant("not served yet".into()))
+fn same(m: &std::fs::Metadata) -> (u64, u64) {
+    (m.dev(), m.ino())
+}
+
+/// Bind the lane under the dash's rules, and serve it on its own thread.
+pub(super) fn bind(s: &Arc<Shared>, run: &Path, cfg: Cfg) -> Result<Lane, Dormant> {
+    let sock = path(run, cfg.profile.as_deref());
+    let shown = sock.display().to_string();
+    let dormant = |why: String| Dormant(why);
+    // The run folder: a real folder of this user's, private.
+    let m = std::fs::symlink_metadata(run).map_err(|e| dormant(format!("{e} on {}", run.display())))?;
+    if !m.is_dir() || m.uid() != cfg.me || m.mode() & 0o077 != 0 {
+        return Err(dormant(format!(
+            "{} isn't a private folder of this user's (uid {}, mode {:o}); the pages lane isn't served",
+            run.display(),
+            m.uid(),
+            m.mode() & 0o777
+        )));
+    }
+    // The lock, from before the path is looked at until the lane stops.
+    let lock = sys::open_lock(&lock_path(&sock)).map_err(|e| dormant(format!("{e} on {shown}.lock")))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Err(dormant(format!("another instance holds {shown}.lock"))),
+        Err(std::fs::TryLockError::Error(e)) => return Err(dormant(format!("{e} on {shown}.lock"))),
+    }
+    // What is at the path: nothing, a stale socket, or something left alone.
+    let stale = match std::fs::symlink_metadata(&sock) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(dormant(format!("{e} on {shown}"))),
+        Ok(m) if m.file_type().is_socket() => match sys::connect(&sock, Duration::from_secs(1)) {
+            Ok(_) => return Err(dormant(format!("another live process answers on {shown}; left alone"))),
+            Err(e) if e.raw_os_error() == Some(libc::ECONNREFUSED) => Some(same(&m)),
+            Err(e) => return Err(dormant(format!("{e} on {shown}; left alone"))),
+        },
+        Ok(_) => return Err(dormant(format!("{shown} isn't a socket; left alone"))),
+    };
+    // Bound at a private name, set to 0600, then moved into place.
+    let mut r = [0u8; 8];
+    sys::random(&mut r);
+    let tmp = run.join(format!(".{SERVICE}-{}-{}.tmp", sys::pid(), r.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+    sys::mkdir(&tmp).map_err(|e| dormant(format!("{e} on {}", tmp.display())))?;
+    let at = tmp.join("s");
+    let placed = (|| -> io::Result<UnixListener> {
+        let l = UnixListener::bind(&at)?;
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o600))?;
+        match stale {
+            None => sys::rename_noreplace(&at, &sock)?,
+            Some(id) => {
+                // Replaced only if the path still names that same socket.
+                let now = std::fs::symlink_metadata(&sock)?;
+                if same(&now) != id {
+                    return Err(io::Error::other("the path changed while it was looked at; left alone"));
+                }
+                std::fs::rename(&at, &sock)?;
+            }
+        }
+        Ok(l)
+    })();
+    let _ = std::fs::remove_file(&at);
+    let _ = std::fs::remove_dir(&tmp);
+    let listener = placed.map_err(|e| dormant(format!("{e} on {shown}")))?;
+    let ours = std::fs::symlink_metadata(&sock).map(|m| same(&m)).map_err(|e| dormant(format!("{e} on {shown}")))?;
+    let hub = s.hub.clone();
+    hub.stop.store(false, Ordering::SeqCst);
+    let (stop_id, stop_far) = hub.waker().map_err(|e| dormant(format!("{e}: no waker")))?;
+    #[cfg(test)]
+    let counts = Arc::new(Counts::default());
+    #[cfg(not(test))]
+    let counts = Arc::new(Counts);
+    let cfg = Arc::new(cfg);
+    let accept = {
+        let s = s.clone();
+        let counts = counts.clone();
+        std::thread::Builder::new()
+            .name("pages-lane".into())
+            .spawn(move || accept_loop(&s, listener, stop_far, stop_id, &cfg, &counts))
+            .map_err(|e| dormant(format!("{e}: no thread")))?
+    };
+    #[cfg(not(test))]
+    let _ = counts;
+    Ok(Lane {
+        path: sock,
+        ours,
+        hub,
+        accept: Some(accept),
+        _lock: lock,
+        #[cfg(test)]
+        counts,
+    })
 }
 
 impl Lane {
-    pub fn stop(self) {}
+    /// Stop serving: every connection closed, and the path removed only if
+    /// it is still this instance's socket. The lock file stays.
+    pub fn stop(mut self) {
+        self.hub.stop.store(true, Ordering::SeqCst);
+        self.hub.wake();
+        if let Some(t) = self.accept.take() {
+            let _ = t.join();
+        }
+        if std::fs::symlink_metadata(&self.path).is_ok_and(|m| same(&m) == self.ours) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
-pub(super) fn changed(_: &Shared, _: &mut Own) {}
+fn poll2(a: i32, b: i32, timeout_ms: i32) -> (bool, bool) {
+    let mut p = [libc::pollfd { fd: a, events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: b, events: libc::POLLIN, revents: 0 }];
+    // SAFETY: two pollfds.
+    let n = unsafe { libc::poll(p.as_mut_ptr(), 2, timeout_ms) };
+    if n <= 0 {
+        return (false, false);
+    }
+    (p[0].revents != 0, p[1].revents != 0)
+}
+
+fn accept_loop(s: &Arc<Shared>, listener: UnixListener, mut stop: UnixStream, stop_id: u64, cfg: &Arc<Cfg>, counts: &Arc<Counts>) {
+    let _ = listener.set_nonblocking(true);
+    let live = Arc::new(AtomicUsize::new(0));
+    let mut threads = Vec::new();
+    loop {
+        let (ready, woken) = poll2(listener.as_raw_fd(), stop.as_raw_fd(), -1);
+        if woken {
+            drain(&mut stop);
+        }
+        if s.hub.stopped() {
+            break;
+        }
+        if !ready {
+            continue;
+        }
+        let Ok((stream, _)) = listener.accept() else { continue };
+        // The peer, before a byte is read: this user, or closed.
+        match sys::peer(&stream) {
+            Ok(p) if p.uid == cfg.peer_uid() => {}
+            _ => {
+                #[cfg(test)]
+                counts.refused.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+                continue;
+            }
+        }
+        if live.load(Ordering::SeqCst) >= cfg.limits.connections {
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+            let _ = (&stream).write_all(conn::error_line(&Value::Null, "overloaded", "too many connections; closed", None).as_bytes());
+            continue;
+        }
+        live.fetch_add(1, Ordering::SeqCst);
+        let (s2, cfg2, live2, counts2) = (s.clone(), cfg.clone(), live.clone(), counts.clone());
+        let t = std::thread::Builder::new().name("pages-conn".into()).spawn(move || {
+            conn::serve(&s2, stream, &cfg2, &counts2);
+            live2.fetch_sub(1, Ordering::SeqCst);
+        });
+        if let Ok(t) = t {
+            threads.push(t);
+        } else {
+            live.fetch_sub(1, Ordering::SeqCst);
+        }
+        threads.retain(|t| !t.is_finished());
+    }
+    s.hub.drop_waker(stop_id);
+    for t in threads {
+        let _ = t.join();
+    }
+    #[cfg(not(test))]
+    let _ = counts;
+}
+
+/// Count what changed, and wake what waits.
+pub(super) fn changed(s: &Shared, own: &mut Own) {
+    if let (Some(store), Some(feed)) = (own.store.as_ref(), own.feed.as_mut())
+        && feed.observe(store)
+    {
+        s.hub.wake();
+    }
+}

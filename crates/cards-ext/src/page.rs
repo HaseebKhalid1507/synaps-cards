@@ -32,7 +32,6 @@
 
 pub mod clock;
 pub mod folder;
-#[allow(dead_code)]
 pub mod lane;
 pub mod proof;
 pub mod roots;
