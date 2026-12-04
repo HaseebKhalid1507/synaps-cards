@@ -1224,6 +1224,7 @@ fn acc_of_a_cut_input_gives_its_first_totals() {
         ("s|acc|acc|head:2", got(json!([1, 2]), Some((1, 2)))),
         ("s|acc|head:2|sum", got(json!(2), Some((1, 2)))),
         ("s|acc|head:4|last", got(json!(3), Some((2, 4)))),
+        ("s|acc|head:4|tail:3|first", got(json!(1), Some((2, 4)))),
     ] {
         assert_eq!(answer(&text, sel), want, "{sel}, cut");
         assert_eq!(whole_answer(&whole, sel), want, "{sel}, whole");
@@ -1237,6 +1238,10 @@ fn acc_of_a_cut_input_gives_its_first_totals() {
     assert_eq!(whole_answer(&json!([null, 1]), "s|acc|first"), Answer::Miss(Miss::NoNumber));
     assert_eq!(whole_answer(&json!([null, 1]), "s|acc|.1"), got(json!(1), Some((1, 2))));
     assert_eq!(whole_answer(&json!([]), "s|acc|head:2"), got(json!([]), None));
+    // A step that moves the totals from their places takes all of theirs:
+    // `tail:3|first` is the total at 1, and says what all four left out.
+    assert_eq!(whole_answer(&json!([1, null, 2, 3]), "s|acc|tail:3|first"), got(json!(1), Some((3, 4))));
+    assert_eq!(whole_answer(&json!([1, null, 2, 3]), "s|acc|tail:3|.2"), got(json!(6), Some((3, 4))));
     // Over an incomplete prefix: the matches it holds.
     let objs =
         Value::Array((0..10_000).map(|i| json!({"k": if i == 7 || i == 4_000 || i >= 6_000 { "v" } else { "w" }, "n": i})).collect());
@@ -1552,4 +1557,33 @@ fn any_pages_fitted_values_are_inside_their_budget() {
     }
     println!("any_pages_fitted_values_are_inside_their_budget: {over} pages over the budget, {inside} inside");
     assert!(over > cases(60) && inside > cases(60), "{over} {inside}");
+}
+
+#[test]
+fn the_budget_cuts_no_more_than_it_must() {
+    // At the boundary: a text and 16,382 numbers, sized so the page is
+    // exactly full when each keeps 16,381 parts of 16 bytes. Synthetic
+    // fits: no page's numbers are this long, so this is where an end path's
+    // numbers are cut at all.
+    use cards_spec::page::FITTED_MAX;
+    let m = (FITTED_MAX - 2 * NODE_CHARGE) / 32;
+    assert_eq!(m * 32, FITTED_MAX - 2 * NODE_CHARGE);
+    let text = (Fitted::Text("t".repeat(16 * m + 1)), None);
+    let nums = (Fitted::Numbers { xs: (0..m + 1).map(|i| Some(i as f64)).collect(), earlier: 7 }, Some(Omitted { n: 1, m: 2 }));
+    let mut goods = vec![text.clone(), nums.clone()];
+    assert_eq!(budgeted(&mut goods), FITTED_MAX, "full, and no further cut");
+    let Fitted::Numbers { xs, earlier } = &goods[1].0 else { panic!() };
+    assert_eq!((xs.len(), *earlier, xs[0]), (m, 8, Some(1.0)), "the newest kept, the earlier counted");
+    let Fitted::Text(t) = &goods[0].0 else { panic!() };
+    assert_eq!(t.len(), 16 * m);
+    trimmed_from(&goods[0], &text);
+    trimmed_from(&goods[1], &nums);
+    // Texts, cut from their start too.
+    let lines = (Fitted::Texts { xs: (0..40_000).map(|i| format!("{i:05}")).collect(), earlier: 3 }, None);
+    let mut goods = vec![lines.clone()];
+    let total = budgeted(&mut goods);
+    assert!(total <= FITTED_MAX && total > FITTED_MAX - 21);
+    let Fitted::Texts { xs, earlier } = &goods[0].0 else { panic!() };
+    assert_eq!((xs.last().unwrap().as_str(), xs.len() + *earlier), ("39999", 40_003));
+    trimmed_from(&goods[0], &lines);
 }
