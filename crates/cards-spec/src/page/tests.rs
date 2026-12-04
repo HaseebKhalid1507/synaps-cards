@@ -333,20 +333,8 @@ fn a_marker_keeps_what_answers_a_retry_and_no_content() {
     assert_eq!(Gone::parse(&m).unwrap(), marker);
     let (rec, mark) = (serde_json::to_vec(&gone).unwrap().len(), serde_json::to_vec(&marker).unwrap().len());
     assert!(mark < rec);
-    // Beside its folder, a marker of the most receipts fits its bound
-    // (§1.10): with the longest conversation ids.
-    let long = Conv::parse(&"c".repeat(ids::CONV_MAX)).unwrap();
-    let worst = Gone {
-        receipts: (2..=10)
-            .map(|r| super::model::Receipt { conv: long.clone(), base: u32::MAX - 1, rev: u32::MAX, at_ms: u64::MAX, ..receipt(r) })
-            .collect(),
-        created: Created::Kept { digest: crate::digest::Digest::parse("0123456789abcdef").unwrap(), conv: long.clone(), at_ms: u64::MAX },
-        id: PageId::parse(&"p".repeat(PAGE_ID_MAX)).unwrap(),
-        at_ms: u64::MAX,
-        ..marker.clone()
-    };
-    let n = serde_json::to_vec(&worst).unwrap().len() - CWD.len();
-    assert!(n <= record::MARKER_MAX_BESIDE_CWD, "{n}");
+    // Its bound beside its folder at its widest: in
+    // a_marker_is_inside_its_bound_whatever_its_ids_and_folder.
     // A marker with content, or content missing from a record, is refused.
     let mut bad = m.clone();
     bad["title"] = json!("T");

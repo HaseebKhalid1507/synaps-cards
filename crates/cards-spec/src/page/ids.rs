@@ -192,9 +192,10 @@ fn first8(data: &[u8]) -> [u8; 8] {
 
 /// A conversation: the journal id the host gives in `tool.call` (§1.1). It
 /// changes at a compaction. **Reading:** the host gives no grammar; this
-/// takes 1 to [`CONV_MAX`] bytes of printable ASCII with no space, which
-/// every journal id the daemon writes is (`20261203-212004-9f3a`, 20
-/// bytes). 64 keeps §1.10's bound true: a marker with ten receipts, each
+/// takes 1 to [`CONV_MAX`] bytes of printable ASCII with no space, no `"`
+/// and no `\`, which every journal id the daemon writes is
+/// (`20261203-212004-9f3a`, 20 bytes). So JSON writes it as it is, byte for
+/// byte, and 64 keeps §1.10's bound true: a marker with ten receipts, each
 /// conversation at its longest, is at most 2 KiB beside its folder.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Conv(String);
@@ -203,7 +204,7 @@ pub const CONV_MAX: usize = 64;
 
 impl Conv {
     pub fn parse(s: &str) -> Option<Self> {
-        let ok = !s.is_empty() && s.len() <= CONV_MAX && s.bytes().all(|b| b.is_ascii_graphic());
+        let ok = !s.is_empty() && s.len() <= CONV_MAX && s.bytes().all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\');
         ok.then(|| Conv(s.to_string()))
     }
 

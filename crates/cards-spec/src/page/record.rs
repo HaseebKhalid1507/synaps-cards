@@ -40,7 +40,9 @@ use crate::sanitize::Lines;
 pub const CWD_MAX: usize = 4096;
 /// Receipts in a deletion record: the page's 8 and the delete's own.
 pub const GONE_RECEIPTS_MAX: usize = RECEIPTS_MAX + 1;
-/// A replay marker beside its `cwd` (§1.10, Revision 3.2).
+/// A replay marker beside its `cwd` (§1.10, Revision 3.2): its compact
+/// bytes, less its `cwd` as JSON writes it. A conversation's id is never
+/// escaped ([`Conv`]), so this holds for every marker that reads.
 pub const MARKER_MAX_BESIDE_CWD: usize = 2048;
 
 /// A record whose `format` is newer than this build's (§1.4).
