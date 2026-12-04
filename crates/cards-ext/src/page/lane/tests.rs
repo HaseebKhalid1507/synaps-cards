@@ -1098,6 +1098,8 @@ fn past_the_cap_the_first_request_not_kept_names_the_error() {
         (format!("{one}{}", "x".repeat(150)), 1, "too_large"),
         // Three requests, and a partial line of 90: 171 bytes.
         (format!("{}{}", one.repeat(3), "x".repeat(90)), 3, "overloaded"),
+        // Three requests, and a whole line of exactly the limit: 176 bytes.
+        (format!("{}{}\n", one.repeat(3), "x".repeat(100)), 3, "overloaded"),
     ] {
         let l = served_with(limits, None);
         let mut c = l.conn();
