@@ -291,7 +291,8 @@ fn a_peer_that_isnt_this_user_is_refused_before_a_byte() {
     c.peers_as = Some(sys::uid() + 1);
     l.lane = Some(l.bind(c).unwrap());
     let mut cl = l.conn();
-    cl.send("{\"id\":1,\"method\":\"info\"}\n");
+    // Closed at once, the write may find the far end gone.
+    let _ = cl.w.write_all(b"{\"id\":1,\"method\":\"info\"}\n");
     assert!(cl.closed(), "a reply to a peer that isn't this user");
     let counts = &l.lane.as_ref().unwrap().counts;
     assert_eq!(counts.refused.load(Ordering::SeqCst), 1);
