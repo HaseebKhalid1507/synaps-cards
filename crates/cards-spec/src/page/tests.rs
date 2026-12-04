@@ -1218,3 +1218,41 @@ fn records_refuse_what_they_never_hold() {
     odd["created"] = json!({"lost": true, "conv": CONV});
     assert_eq!(Gone::parse(&odd).unwrap_err().to_string(), "created.lost: unknown key; a create receipt is digest, conv and at_ms");
 }
+
+#[test]
+fn names_keys_and_indexes_at_their_edges() {
+    use super::select::{Selector, index, key, source_name};
+    for ok in ["a", "a_1", "z9", "abcdefghijklmnop"] {
+        assert!(source_name(ok), "{ok}");
+    }
+    for bad in ["", "A", "1a", "_a", "a-b", "aB", "a.b", "abcdefghijklmnopq", "é"] {
+        assert!(!source_name(bad), "{bad}");
+    }
+    assert!(key("A-z_0") && key(&"k".repeat(40)));
+    assert!(!key("") && !key(&"k".repeat(41)) && !key("a.b") && !key("a b"));
+    assert_eq!([index("0"), index("7"), index("10"), index("123")], [Some(0), Some(7), Some(10), Some(123)]);
+    for bad in ["", "01", "00", "1a", "a1", "-1", "+1", " 1"] {
+        assert_eq!(index(bad), None, "{bad}");
+    }
+    // saved is a head of its own: saved.<form>.<field>, and nothing else.
+    let s = Selector::parse("saved.f.x", "b").unwrap();
+    assert_eq!((s.source.as_str(), s.saved()), ("saved", Some(("f", "x"))));
+    assert_eq!(Selector::parse("saved.f", "b").unwrap().saved(), None);
+    assert_eq!(Selector::parse("saved.f.x.y", "b").unwrap().saved(), None);
+    assert_eq!(Selector::parse("ci.f.x", "b").unwrap().saved(), None);
+    assert_eq!(Selector::parse("ci", "b").unwrap().saved(), None);
+    for bad in ["Saved.f.x", "1ci.a", "ci-x.a", "abcdefghijklmnopq.a"] {
+        let e = Selector::parse(bad, "b").unwrap_err().to_string();
+        assert!(e.ends_with("must start with a source's name (^[a-z][a-z0-9_]{0,15}$, or saved)"), "{bad}: {e}");
+    }
+}
+
+#[test]
+fn a_file_is_fresh_for_at_most_a_week() {
+    use super::source::{FROMS, Source};
+    let src = |fresh: Value| Source::parse("a", &json!({"from": "file", "path": "data/a.json", "fresh": fresh}), "sources.a", &FROMS).map_err(|e| e.to_string());
+    assert!(src(json!(1)).is_ok());
+    assert!(src(json!(604_800)).is_ok());
+    assert_eq!(src(json!(604_801)).unwrap_err(), "sources.a.fresh: must be a whole number from 1 to 604800 (got 604801)");
+    assert!(src(json!(0)).is_err());
+}
