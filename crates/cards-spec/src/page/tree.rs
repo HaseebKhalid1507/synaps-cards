@@ -365,8 +365,9 @@ impl<'de> Visitor<'de> for Skip<'_> {
     fn visit_u64<E>(self, _: u64) -> Result<(), E> {
         Ok(())
     }
-    fn visit_f64<E: serde::de::Error>(self, n: f64) -> Result<(), E> {
-        if n.is_finite() { Ok(()) } else { Err(E::custom("number out of range")) }
+    // serde_json refuses a number out of f64's range itself (`1e999`).
+    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+        Ok(())
     }
     fn visit_str<E>(self, _: &str) -> Result<(), E> {
         Ok(())
