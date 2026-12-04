@@ -240,11 +240,12 @@ fn try_one(run: &Path, name: &str, r: &Record, parent: u32, ppid: &dyn Fn() -> u
     if let Some(pid) = peer.pid.filter(|p| *p != parent) {
         return Err(Found::Other { sock: sock_name, pid, parent });
     }
-    let left = |start: Instant| ATTEMPT.checked_sub(start.elapsed()).filter(|d| !d.is_zero());
+    // What is left of the attempt's 2 s; a socket's timeout can't be 0.
+    let left = |start: Instant| ATTEMPT.saturating_sub(start.elapsed()).max(Duration::from_millis(1));
     let not_welcome = |what: String| Found::NotWelcome { sock: sock_name.clone(), what };
     let mut line = hello(&uuid(), version);
     line.push('\n');
-    s.set_write_timeout(left(start).or(Some(Duration::from_millis(1)))).map_err(|_| dead())?;
+    s.set_write_timeout(Some(left(start))).map_err(|_| dead())?;
     s.write_all(line.as_bytes()).map_err(|_| dead())?;
     let frame = read_welcome(&s, start + ATTEMPT, FRAME_MAX);
     drop(s);

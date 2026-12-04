@@ -328,6 +328,9 @@ fn attempt(s: &Arc<Shared>) {
     };
     if let Some(p) = proven {
         let mut own = s.own.lock().expect("own");
+        // Only the first proof gets here (no attempt starts once proven, and
+        // `running` keeps them to one); before it nothing opens the store or
+        // closes it for good. The test is for safety, not a state that occurs.
         if own.store.is_none() && !own.gone {
             open(s, &p, &mut own);
         }
