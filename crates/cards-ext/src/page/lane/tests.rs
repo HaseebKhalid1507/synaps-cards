@@ -883,6 +883,10 @@ fn each_change_is_counted_once() {
     assert_eq!(next(&mut c), json!([{ "id": "a", "inc": a, "rev": 2 }]));
     l.call(json!({ "page": "a", "base": v2, "delete": true })).unwrap();
     assert_eq!(next(&mut c), json!([{ "id": "a", "inc": a, "gone": true }]));
+    // Another page's change: a deletion record that stayed isn't one.
+    l.make("b");
+    let b = l.inc("b");
+    assert_eq!(next(&mut c), json!([{ "id": "b", "inc": b, "rev": 1 }]));
     c.ok("pages.restore", json!({ "inc": a }));
     assert_eq!(next(&mut c), json!([{ "id": "a", "inc": a, "rev": 3 }]));
     c.ok("pages.trash", json!({ "inc": a }));
@@ -977,4 +981,377 @@ fn a_socket_that_refuses_a_connect_is_left_alone() {
     assert!(matches!(&r, Err(Dormant(w)) if w.contains("left alone")), "{:?}", r.err());
     assert_eq!(std::fs::symlink_metadata(l.sock()).unwrap().ino(), ino);
     drop(theirs);
+}
+
+/// `stop` returns only once every connection has ended: one held inside a
+/// write (the user's trash, at its move) is waited for, and the write
+/// finishes.
+#[test]
+fn stop_waits_for_a_connection_inside_a_write() {
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let (at_tx, at_rx) = mpsc::channel::<()>();
+    let go_rx = Mutex::new(go_rx);
+    let hook: Hook = Box::new(move |step, p| {
+        if step == Step::Rename && p.to_string_lossy().contains("/.trash/") {
+            at_tx.send(()).unwrap();
+            go_rx.lock().unwrap().recv().unwrap();
+        }
+        None
+    });
+    let mut l = served_with(LIMITS, Some(hook));
+    l.make("a");
+    let inc = l.inc("a");
+    let mut c = l.conn();
+    c.send(&format!("{}\n", json!({ "id": 1, "method": "pages.trash", "params": { "inc": inc } })));
+    at_rx.recv_timeout(Duration::from_secs(5)).expect("the trash reached its move");
+    let lane = l.lane.take().unwrap();
+    let counts = lane.counts.clone();
+    let (done_tx, done_rx) = mpsc::channel();
+    let stopper = std::thread::spawn(move || {
+        lane.stop();
+        done_tx.send(()).unwrap();
+    });
+    assert!(done_rx.recv_timeout(Duration::from_millis(400)).is_err(), "stop returned with a connection inside a write");
+    go_tx.send(()).unwrap();
+    done_rx.recv_timeout(Duration::from_secs(5)).expect("stop returned");
+    stopper.join().unwrap();
+    assert_eq!(counts.conns.load(Ordering::SeqCst), 0);
+    let st = l.pages.as_ref().unwrap().with_store(|s| s.gone_of(&Inc::parse(&inc).unwrap()).map(|g| g.state)).unwrap();
+    assert_eq!(st, Some(cards_spec::page::record::GoneState::Gone), "the write didn't finish");
+}
+
+// ── Reading paused at its limits, exactly ────────────────────────────────
+
+/// `n` requests of one length, ids 100 up; the length.
+fn same_length_requests(n: usize) -> (String, usize) {
+    let lines: Vec<String> = (100..100 + n).map(|i| format!("{{\"id\":{i},\"method\":\"info\"}}\n")).collect();
+    let len = lines[0].len();
+    assert!(lines.iter().all(|l| l.len() == len) && n <= 900);
+    (lines.concat(), len)
+}
+
+/// Sends `n` requests in one write, then reads: every one answered, in
+/// order, or the first error and the end.
+fn burst(l: &L, n: usize) -> Result<(), Value> {
+    let (all, _) = same_length_requests(n);
+    let mut c = l.conn();
+    c.send(&all);
+    for i in 100..100 + n {
+        let r = c.reply();
+        if r.get("error").is_some() {
+            assert!(c.closed());
+            return Err(r);
+        }
+        assert_eq!(r["id"], i);
+    }
+    Ok(())
+}
+
+/// Reading pauses once `pause_requests` whole requests are read and not
+/// answered, not one later: with each read taking 3 requests, at most 5
+/// are ever held, and a connection that may hold 6 less a byte is never
+/// overloaded. (Reading at 3 held would hold 6.)
+#[test]
+fn reading_pauses_at_its_count_of_requests() {
+    let (_, len) = same_length_requests(1);
+    let limits = Limits { pause_requests: 3, pause_bytes: 1 << 20, chunk: 3 * len, pending: 6 * len - 1, ..LIMITS };
+    let l = served_with(limits, None);
+    assert_eq!(burst(&l, 300), Ok(()));
+}
+
+/// Reading pauses once `pause_bytes` are read and not answered, not one
+/// byte later: the same, by bytes.
+#[test]
+fn reading_pauses_at_its_bytes() {
+    let (_, len) = same_length_requests(1);
+    let limits = Limits { pause_requests: 1000, pause_bytes: 3 * len, chunk: 3 * len, pending: 6 * len - 1, ..LIMITS };
+    let l = served_with(limits, None);
+    assert_eq!(burst(&l, 300), Ok(()));
+}
+
+/// Once a request line is over its limit, nothing more is read: the
+/// requests before it are answered, then `too_large`, though the rest of
+/// the line and another request came in the same write.
+#[test]
+fn nothing_after_too_large_is_answered() {
+    let limits = Limits { request: 100, chunk: 64, ..LIMITS };
+    let l = served_with(limits, None);
+    let mut c = l.conn();
+    c.send(&format!("{{\"id\":1,\"method\":\"info\"}}\n{}\n{{\"id\":3,\"method\":\"info\"}}\n", "x".repeat(101)));
+    assert_eq!(c.reply()["id"], 1);
+    let r = c.reply();
+    assert_eq!((r["id"].clone(), code(&r["error"]).to_string()), (Value::Null, "too_large".to_string()), "{r}");
+    assert!(c.closed());
+}
+
+/// Past the bytes a connection may hold, the error names the first request
+/// not kept: `too_large` when it is over the request limit (whole, or a
+/// partial line already over), else `overloaded`.
+#[test]
+fn past_the_cap_the_first_request_not_kept_names_the_error() {
+    let one = "{\"id\":1,\"method\":\"info\"}\n";
+    let limits = Limits { request: 100, pending: 160, pause_bytes: 160, chunk: 400, ..LIMITS };
+    for (sent, kept, want) in [
+        // A whole line of 150 after one request: 205 bytes.
+        (format!("{one}{}\n{one}", "x".repeat(150)), 1, "too_large"),
+        // A partial line of 150: 177 bytes.
+        (format!("{one}{}", "x".repeat(150)), 1, "too_large"),
+        // Three requests, and a partial line of 90: 171 bytes.
+        (format!("{}{}", one.repeat(3), "x".repeat(90)), 3, "overloaded"),
+    ] {
+        let l = served_with(limits, None);
+        let mut c = l.conn();
+        c.send(&sent);
+        for _ in 0..kept {
+            assert!(c.reply().get("result").is_some());
+        }
+        let r = c.reply();
+        assert_eq!((r["id"].clone(), code(&r["error"]).to_string()), (Value::Null, want.to_string()), "{} bytes: {r}", sent.len());
+        assert!(c.closed());
+    }
+}
+
+/// A partial line exactly at the request limit is waited on, and answered
+/// once its end comes; one byte over is `too_large` before its end.
+#[test]
+fn a_partial_line_at_the_limit_waits_for_its_end() {
+    let limits = Limits { request: 100, chunk: 400, ..LIMITS };
+    let l = served_with(limits, None);
+    for n in [100, 101] {
+        let mut c = l.conn();
+        let pad = n - "{\"id\":1,\"method\":\"info\",\"params\":{\"x\":\"\"}}".len();
+        let line = format!("{{\"id\":1,\"method\":\"info\",\"params\":{{\"x\":\"{}\"}}}}", "a".repeat(pad));
+        assert_eq!(line.len(), n);
+        c.send(&line);
+        if n == 100 {
+            std::thread::sleep(Duration::from_millis(200));
+            c.send("\n");
+            let r = c.reply();
+            assert_eq!((r["id"].clone(), code(&r["error"]).to_string()), (json!(1), "bad_params".to_string()), "{r}");
+        } else {
+            let r = c.reply();
+            assert_eq!((r["id"].clone(), code(&r["error"]).to_string()), (Value::Null, "too_large".to_string()), "{r}");
+            assert!(c.closed());
+        }
+    }
+}
+
+// ── Writes its client doesn't take ───────────────────────────────────────
+
+/// Requests whose replies fill the socket: `n` `info`s in one write.
+fn infos(n: usize) -> String {
+    "{\"id\":1,\"method\":\"info\"}\n".repeat(n)
+}
+
+fn conns(l: &L) -> usize {
+    l.lane.as_ref().unwrap().counts.conns.load(Ordering::SeqCst)
+}
+
+fn until(what: &str, f: impl Fn() -> bool) {
+    let t = Instant::now();
+    while !f() {
+        assert!(t.elapsed() < Duration::from_secs(5), "{what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A reply its client doesn't take is waited on for the stall, not given
+/// up at once, and the connection is then closed.
+#[test]
+fn a_reply_its_client_doesnt_take_is_closed_after_the_stall() {
+    let l = served_with(Limits { stall: Duration::from_millis(600), ..LIMITS }, None);
+    let mut c = l.conn();
+    c.send(&infos(1000));
+    until("served", || conns(&l) == 1);
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(conns(&l), 1, "closed before the stall");
+    until("closed for its stall", || conns(&l) == 0);
+}
+
+/// A client that closes with replies unwritten: the connection ends at
+/// once, not after the stall.
+#[test]
+fn a_client_gone_with_replies_unwritten_ends_at_once() {
+    let l = served();
+    {
+        let mut c = l.conn();
+        c.send(&infos(1000));
+        until("served", || conns(&l) == 1);
+    }
+    until("ended", || conns(&l) == 0);
+}
+
+/// A reply of exactly the reply limit is sent; one byte over is
+/// `too_large`, with the request's id. (Measured: an empty store's index.)
+#[test]
+fn a_reply_at_its_limit_is_sent_and_one_over_is_too_large() {
+    let size = {
+        let l = served();
+        let mut c = l.conn();
+        c.send("{\"id\":1,\"method\":\"pages.index\"}\n");
+        let mut s = String::new();
+        c.r.read_line(&mut s).unwrap();
+        s.len() - 1
+    };
+    for (reply, ok) in [(size, true), (size - 1, false)] {
+        let l = served_with(Limits { reply, ..LIMITS }, None);
+        let mut c = l.conn();
+        let r = c.ask("pages.index", Value::Null);
+        if ok {
+            assert!(r.get("result").is_some(), "{reply}: {r}");
+        } else {
+            assert_eq!(code(&r["error"]), "too_large", "{reply}: {r}");
+        }
+    }
+}
+
+// ── A parked wait, answered ──────────────────────────────────────────────
+
+/// A wait with another request already read behind it is answered at once
+/// (then the other), not at its timeout.
+#[test]
+fn a_wait_with_a_request_behind_it_is_answered_at_once() {
+    let l = served();
+    let mut c = l.conn();
+    let ix = c.ok("pages.index", Value::Null);
+    let wait =
+        json!({ "id": 7, "method": "pages.wait", "params": { "since": { "boot": ix["boot"], "seq": ix["seq"] }, "timeout_ms": 20_000 } });
+    let t = Instant::now();
+    c.send(&format!("{wait}\n{{\"id\":8,\"method\":\"info\"}}\n"));
+    let w = c.reply();
+    assert_eq!((w["id"].clone(), w["result"]["pages"].clone()), (json!(7), json!([])), "{w}");
+    assert_eq!(c.reply()["id"], 8);
+    assert!(t.elapsed() < Duration::from_secs(5), "answered at its timeout");
+}
+
+/// Stopping the lane answers a parked wait at once, and `stop` doesn't
+/// wait out its timeout.
+#[test]
+fn stop_answers_a_parked_wait() {
+    let mut l = served();
+    let mut c = l.conn();
+    let ix = c.ok("pages.index", Value::Null);
+    c.send(&format!(
+        "{}\n",
+        json!({ "id": 7, "method": "pages.wait", "params": { "since": { "boot": ix["boot"], "seq": ix["seq"] }, "timeout_ms": 20_000 } })
+    ));
+    until("parked", || l.shared().hub.waiters() == 2);
+    std::thread::sleep(Duration::from_millis(100));
+    let t = Instant::now();
+    l.lane.take().unwrap().stop();
+    assert!(t.elapsed() < Duration::from_secs(5), "stop waited out the wait");
+    let w = c.reply();
+    assert_eq!((w["id"].clone(), w["result"]["pages"].clone()), (json!(7), json!([])), "{w}");
+}
+
+// ── Ids, cursors and grants ──────────────────────────────────────────────
+
+/// An integer id may be negative, or past the largest signed one.
+#[test]
+fn integer_ids_of_either_sign_are_ids() {
+    let l = served();
+    let mut c = l.conn();
+    for id in ["-1", "18446744073709551615"] {
+        c.send(&format!("{{\"id\":{id},\"method\":\"info\"}}\n"));
+        let r = c.reply();
+        assert_eq!(r["id"].to_string(), id, "{r}");
+        assert!(r.get("result").is_some(), "{r}");
+    }
+}
+
+/// `pages.gone`'s `after` must be a `next` it gave; one page that holds
+/// every row has no `next`.
+#[test]
+fn a_page_of_deleted_rows_and_its_cursor() {
+    let mut l = served();
+    for i in 0..3 {
+        let id = format!("p{i}");
+        let v = l.make(&id);
+        l.call(json!({ "page": id, "base": v, "delete": true })).unwrap();
+    }
+    let mut c = l.conn();
+    let all = c.ok("pages.gone", json!({ "limit": 64 }));
+    assert_eq!(all["gone"].as_array().unwrap().len(), 3);
+    assert!(all.get("next").is_none(), "{all}");
+    for after in ["", "x", "12", "12.pg-nope", ".pg-000000000000000000000000"] {
+        assert_eq!(code(&c.err("pages.gone", json!({ "limit": 64, "after": after }))), "bad_params", "{after:?}");
+    }
+}
+
+/// A grant whose page still has the source as it was granted (the same
+/// `def`) passes both checks: no lease, `unsupported`, since this build
+/// reads no file. The same name with another `def` is `changed`.
+#[test]
+fn a_grant_that_passes_both_checks_is_unsupported() {
+    use cards_spec::page::model::Sourced;
+    use cards_spec::page::source::FROMS;
+    let mut l = served();
+    l.make("a");
+    let inc = l.inc("a");
+    let src = cards_spec::page::Source::parse("x", &json!({ "from": "file", "path": "data/a.json" }), "sources.x", &FROMS).unwrap();
+    let other = cards_spec::page::Source::parse("x", &json!({ "from": "file", "path": "data/b.json" }), "sources.x", &FROMS).unwrap();
+    l.pages
+        .as_ref()
+        .unwrap()
+        .with_store(|s| {
+            let mut p = s.read_page(&PageId::parse("a").unwrap()).unwrap().unwrap();
+            p.sources
+                .insert("x".into(), Sourced { source: src.clone(), by: cards_spec::page::Conv::parse("20261203-212004-9f3a").unwrap() });
+            s.write_page(&p).unwrap();
+        })
+        .unwrap();
+    let mut c = l.conn();
+    let grant = |def: String| json!({ "grants": [{ "inc": inc, "source": "x", "def": def, "tgt": "/t" }] });
+    let why = |c: &mut Client, def: String| c.ok("pages.watch", grant(def))["leases"][0]["why"].clone();
+    assert_eq!(why(&mut c, src.def("x").to_string()), "unsupported");
+    assert_eq!(why(&mut c, other.def("x").to_string()), "changed");
+}
+
+// ── The user's trash at the cap ──────────────────────────────────────────
+
+/// The user's trash at the cap of deleted pages: with a place free, the
+/// oldest record is removed for good and the trash goes on; with every
+/// place held, `overloaded` with `in_ms`, the span until the soonest
+/// marker's horizon ends (the markers', not a deleted page's: each call
+/// here is 1 s on), and nothing moves.
+#[test]
+fn the_users_trash_at_the_cap() {
+    use cards_spec::page::{GONE_MAX, MARKERS_MAX, REPLAY_HORIZON_MS};
+    let mut l = served();
+    let mut c = l.conn();
+    let mut n = 0;
+    let mut first = 0;
+    let mut trash_one = |l: &mut L, c: &mut Client| -> Result<String, Value> {
+        let id = format!("t{n}");
+        n += 1;
+        l.make(&id);
+        let inc = l.inc(&id);
+        let r = c.ask("pages.trash", json!({ "inc": inc }));
+        r.get("error").cloned().map_or(Ok(inc), Err)
+    };
+    let now = |l: &L| l.pages.as_ref().unwrap().with_store(|s| s.now().0).unwrap();
+    let mut incs = Vec::new();
+    for _ in 0..GONE_MAX {
+        incs.push(trash_one(&mut l, &mut c).unwrap());
+        if incs.len() == 1 {
+            // The first page's horizon, the soonest marker's.
+            first = now(&l);
+        }
+    }
+    assert_eq!(c.ok("pages.index", Value::Null)["gone_n"], GONE_MAX);
+    // A place free: the trash goes on; the oldest is removed for good.
+    incs.push(trash_one(&mut l, &mut c).unwrap());
+    assert_eq!(l.pages.as_ref().unwrap().with_store(|s| s.places()).unwrap(), 1);
+    // Every place held: the rest of the first ones removed for good.
+    for inc in &incs[1..MARKERS_MAX] {
+        c.ok("pages.purge", json!({ "inc": inc }));
+    }
+    assert_eq!(l.pages.as_ref().unwrap().with_store(|s| s.places()).unwrap(), MARKERS_MAX);
+    while c.ok("pages.index", Value::Null)["gone_n"].as_u64().unwrap() < GONE_MAX as u64 {
+        trash_one(&mut l, &mut c).unwrap();
+    }
+    let e = trash_one(&mut l, &mut c).unwrap_err();
+    assert_eq!(code(&e), "overloaded", "{e}");
+    assert_eq!(e["in_ms"], first + REPLAY_HORIZON_MS - now(&l), "{e}");
+    assert_eq!(c.ok("pages.index", Value::Null)["gone_n"], GONE_MAX);
 }

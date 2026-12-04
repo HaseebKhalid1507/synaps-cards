@@ -11,7 +11,7 @@ use cards_spec::page::{CATALOG, FORMAT, GONE_MAX, MARKERS_MAX};
 use serde_json::{Map, Value, json};
 
 use super::conn::{Answer, Error};
-use super::{CHANGES_KEPT, Cfg, GONE_PAGE_MAX, PROTOCOL, SERVICE, Shared, WAIT_MAX_MS, changed};
+use super::{Cfg, GONE_PAGE_MAX, PROTOCOL, SERVICE, Shared, WAIT_MAX_MS, changed};
 use crate::page::store::{Entry, Purged, State, Store, StoreError};
 use crate::page::{OFFER, Own};
 
@@ -85,6 +85,8 @@ pub fn call(s: &Arc<Shared>, cfg: &Cfg, watch: &mut Watch, method: &str, params:
     Answer::Now(r)
 }
 
+/// The store and its feed are set together, and cleared together, under
+/// `own` (page.rs).
 fn owned(s: &Shared) -> Result<MutexGuard<'_, Own>, Error> {
     let own = s.own.lock().expect("own");
     if own.store.is_none() || own.feed.is_none() {
@@ -306,6 +308,7 @@ fn watch_params(p: &mut P) -> Result<Watch, Error> {
 fn leases(store: &mut Store, w: &Watch) -> Result<Value, Error> {
     let mut out = Vec::new();
     for (inc, source, def, _) in &w.grants {
+        // (A record that isn't live doesn't read as a page either.)
         let page = match entry_of(store, inc) {
             Some(e) if e.state == State::Live => store.read_page(&e.id).ok().flatten(),
             _ => None,
@@ -353,7 +356,6 @@ pub fn waited(s: &Shared, boot: &str, seq: u64, force: bool) -> Result<Option<Va
     }
     match feed.since(seq) {
         None => Ok(Some(head(true, Vec::new()))),
-        Some(c) if c.len() > CHANGES_KEPT => Ok(Some(head(true, Vec::new()))),
         Some(c) if c.is_empty() => Ok(force.then(|| head(false, Vec::new()))),
         Some(c) => Ok(Some(head(false, c.iter().map(|c| c.json()).collect()))),
     }

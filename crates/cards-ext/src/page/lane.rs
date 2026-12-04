@@ -424,6 +424,8 @@ pub(super) fn bind(s: &Arc<Shared>, run: &Path, cfg: Cfg) -> Result<Lane, Dorman
         Err(std::fs::TryLockError::Error(e)) => return Err(dormant(format!("{e} on {shown}.lock"))),
     }
     // What is at the path: nothing, a stale socket, or something left alone.
+    // (The lock, a longer name in the same folder, was opened first: a name
+    // or a permission that fails here failed there.)
     let stale = match std::fs::symlink_metadata(&sock) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(dormant(format!("{e} on {shown}"))),

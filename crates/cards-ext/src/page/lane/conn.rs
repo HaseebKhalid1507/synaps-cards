@@ -147,6 +147,8 @@ impl Conn<'_> {
             }
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::Interrupted => return Ok(()),
+            // A reset (the client closed with replies unread) ends it here;
+            // the next read would see the end anyway.
             Err(e) => return Err(e),
         };
         self.counts.read.fetch_add(n, Ordering::SeqCst);
