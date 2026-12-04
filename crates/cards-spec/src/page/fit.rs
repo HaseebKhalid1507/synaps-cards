@@ -161,7 +161,8 @@ impl Fitted {
                 xs.drain(..gone);
                 *earlier += gone;
             }
-            Fitted::Text(s) if s.len() > room => *s = cut_bytes(s, room),
+            // `cut_bytes` keeps a text inside `room` as it is.
+            Fitted::Text(s) => *s = cut_bytes(s, room),
             _ => {}
         }
     }
