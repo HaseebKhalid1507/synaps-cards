@@ -12,17 +12,21 @@
 //! **The charge** ([`charge`]) of a decoded value is the bytes of every
 //! string in it, object keys included, plus [`NODE_CHARGE`] for every node:
 //! each object, array, string, number, boolean and null. A key is a string,
-//! not a node. The decode charges as it builds and stops at its cap.
+//! not a node. The decode charges as it builds and stops at its cap. The
+//! keys it holds while it skips an object are charged too, until the object
+//! ends ([`HELD_KEY_CHARGE`]).
 //!
 //! **Readings:** depth counts scalars as a level (as cards count it), and
 //! applies to the elements that aren't built too; a repeated key is refused,
-//! as at the crate's ingress ([`crate::decode_json`]); a number is an `f64`.
+//! as at the crate's ingress ([`crate::decode_json`]), in the elements that
+//! aren't built too, so where the cut lands never decides whether a value
+//! reads; a number is an `f64`.
 
 use std::collections::BTreeMap;
 
-use serde::de::{DeserializeSeed, Deserializer, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use super::NODE_CHARGE;
+use super::{HELD_KEY_CHARGE, NODE_CHARGE};
 
 /// A decoded value. Objects are maps (order is never meaning here).
 #[derive(Clone, Debug, PartialEq)]
@@ -127,7 +131,7 @@ pub fn decode(text: &str, caps: &Caps) -> Result<Decoded, DecodeError> {
     if text.len() > caps.bytes {
         return Err(DecodeError::TooLarge("bytes", caps.bytes));
     }
-    let mut st = St { caps: *caps, nodes: 0, charge: 0, err: None };
+    let mut st = St { caps: *caps, nodes: 0, charge: 0, err: None, keys: Vec::new(), names: String::new() };
     // serde_json stops at 128 levels on its own; every cap here is below.
     let mut de = serde_json::Deserializer::from_str(text);
     let r = Seed { st: &mut st, depth: 1 }.deserialize(&mut de).and_then(|t| de.end().map(|()| t));
@@ -217,6 +221,10 @@ struct St {
     nodes: usize,
     charge: usize,
     err: Option<DecodeError>,
+    /// The keys of the skipped objects still open, innermost last: each a
+    /// span of `names`, which holds them decoded (`"\u0061"` is `a`).
+    keys: Vec<(usize, usize)>,
+    names: String,
 }
 
 impl St {
@@ -239,6 +247,15 @@ impl St {
 
     fn deep<E: serde::de::Error>(&mut self, depth: usize) -> Result<(), E> {
         if depth > self.caps.depth { self.fail(DecodeError::TooDeep(self.caps.depth)) } else { Ok(()) }
+    }
+
+    /// A key given twice among the skipped keys from `from` on, if one is.
+    fn repeated(&mut self, from: usize) -> Option<String> {
+        let St { keys, names, .. } = self;
+        let name = |&(at, len): &(usize, usize)| &names[at..at + len];
+        let open = &mut keys[from..];
+        open.sort_unstable_by(|a, b| name(a).cmp(name(b)));
+        open.windows(2).find(|w| name(&w[0]) == name(&w[1])).map(|w| name(&w[0]).to_string())
     }
 
     fn fail<E: serde::de::Error>(&mut self, e: DecodeError) -> Result<(), E> {
@@ -323,7 +340,7 @@ impl<'de> Visitor<'de> for Seed<'_> {
         let mut out = BTreeMap::new();
         while let Some(k) = map.next_key::<String>()? {
             if out.contains_key(&k) {
-                return Err(A::Error::custom(format!("the key {} is given twice", crate::key_path(&k))));
+                return Err(twice(&k));
             }
             self.st.take(k.len(), false)?;
             let v = map.next_value_seed(Seed { st: &mut *self.st, depth: self.depth + 1 })?;
@@ -376,10 +393,50 @@ impl<'de> Visitor<'de> for Skip<'_> {
         while seq.next_element_seed(Skip { st: &mut *self.st, depth: self.depth + 1 })?.is_some() {}
         Ok(())
     }
+    /// Its keys are held until it ends, so a repeated one is refused here
+    /// as where it is built. A held key is charged [`HELD_KEY_CHARGE`] and
+    /// its bytes, and released when its object ends: what the decode holds
+    /// stays inside its charge cap, skipped objects included.
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        while map.next_key::<IgnoredAny>()?.is_some() {
+        let (k0, n0) = (self.st.keys.len(), self.st.names.len());
+        while map.next_key_seed(Name { st: &mut *self.st })?.is_some() {
             map.next_value_seed(Skip { st: &mut *self.st, depth: self.depth + 1 })?;
         }
+        let repeated = self.st.repeated(k0);
+        let held = (self.st.keys.len() - k0) * HELD_KEY_CHARGE + (self.st.names.len() - n0);
+        self.st.keys.truncate(k0);
+        self.st.names.truncate(n0);
+        self.st.charge -= held;
+        repeated.map_or(Ok(()), |k| Err(twice(&k)))
+    }
+}
+
+/// A skipped object's key: held, decoded, until its object ends.
+struct Name<'s> {
+    st: &'s mut St,
+}
+
+impl<'de> DeserializeSeed<'de> for Name<'_> {
+    type Value = ();
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        d.deserialize_str(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Name<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a key")
+    }
+    fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<(), E> {
+        self.st.take(HELD_KEY_CHARGE + s.len(), false)?;
+        self.st.keys.push((self.st.names.len(), s.len()));
+        self.st.names.push_str(s);
         Ok(())
     }
+}
+
+fn twice<E: serde::de::Error>(k: &str) -> E {
+    E::custom(format!("the key {} is given twice", crate::key_path(k)))
 }

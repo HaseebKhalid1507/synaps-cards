@@ -123,6 +123,10 @@ pub const NODE_CHARGE: usize = 48;
 // 48 and every byte of a string or key once, so the charge is at most its
 // bytes and 48 a node. A cap raised past the charge doesn't build.
 const _: () = assert!(PAGE_MAX_BYTES + PAGE_MAX_NODES * NODE_CHARGE <= PAGE_CHARGE_MAX);
+/// What a decode charges a key it holds while it skips an object (a span of
+/// its scratch), beside the key's bytes: released when the object ends.
+/// To be measured in R3, as [`NODE_CHARGE`] is.
+pub const HELD_KEY_CHARGE: usize = 16;
 /// What the fitter charges an element it makes (§8.4).
 pub const FIT_ELEMENT_CHARGE: usize = 16;
 /// A page's fitted values, all slots (§8.4).

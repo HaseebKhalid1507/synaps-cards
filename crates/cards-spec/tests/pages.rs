@@ -934,6 +934,22 @@ fn a_repeated_key_is_refused_wherever_the_cut_lands() {
         assert!(decode(text, &one).is_ok(), "{text}, cut");
         assert!(decode(text, &Caps::NONE).is_ok(), "{text}, whole");
     }
+    // The keys held are charged until their object ends: 16 bytes and
+    // the key's own. A charge cap they pass refuses the decode; the value's
+    // charge is what was built.
+    let built = 2 * NODE_CHARGE;
+    // At its most: the outer object's two keys, and the inner one's.
+    let held = 2 * 16 + "ab".len() + "c".len() + 16 + "z".len();
+    let text = r#"[0,{"ab":{"c":1},"\u0063":[{"z":0}]}]"#;
+    assert_eq!(decode(text, &one).unwrap().charge, built);
+    assert_eq!(decode(text, &Caps { charge: built + held, ..one }).unwrap().charge, built);
+    assert_eq!(decode(text, &Caps { charge: built + held - 1, ..one }), Err(DecodeError::TooLarge("bytes charged", built + held - 1)));
+    let deep = r#"[0,{"ab":{"cd":{"e":1}}}]"#;
+    let nested = 3 * 16 + 5;
+    assert!(decode(deep, &Caps { charge: built + nested, ..one }).is_ok());
+    assert!(decode(deep, &Caps { charge: built + nested - 1, ..one }).is_err());
+    let after = r#"[0,{"ab":1},{"cd":1}]"#;
+    assert!(decode(after, &Caps { charge: built + 16 + 2, ..one }).is_ok(), "released at each object's end");
     // Under a source's caps: 5,000 zeroes, then the object. It is no
     // value, not a healthy count of 5,001.
     let text = format!("[{}{{\"a\":1,\"a\":2}}]", "0,".repeat(5_000));
