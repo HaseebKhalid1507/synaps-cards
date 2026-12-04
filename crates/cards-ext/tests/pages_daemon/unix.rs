@@ -968,7 +968,8 @@ impl Log {
 fn welcome(pid: u32, profile: Option<&str>, generation: u64, sessions: u64) -> String {
     let raw = fixture("daemon/welcome.json");
     let mut s = raw.trim_end().to_string();
-    s = s.replacen("\"pid\":1793052", &format!("\"pid\":{pid}"), 1);
+    let theirs = serde_json::from_str::<Value>(&raw).unwrap()["pid"].as_u64().unwrap();
+    s = s.replacen(&format!("\"pid\":{theirs}"), &format!("\"pid\":{pid}"), 1);
     s = s.replacen("\"profile\":null", &format!("\"profile\":{}", json!(profile)), 1);
     s = s.replacen("\"generation\":1", &format!("\"generation\":{generation}"), 1);
     if sessions > 0 {

@@ -63,9 +63,11 @@ test -p cards-spec --test pages_corpus`, for review.
 `hello.json` is the `hello` cards sends a daemon in §1.3's proof, with its
 uuid and version written as `00000000-0000-4000-8000-000000000000` and
 `cards VERSION`; the bytes are pinned, keys in the daemon's order.
-`welcome.json` is a 0.13.0 daemon's own answer to it, byte for byte (build
-`d67df38d`, protocol 3, run in a home of its own); its fields are the pinned
-SynapsCLI `013d1c47`'s `Welcome` (`ae/session/wire.rs:700-725`).
+`welcome.json` is the pinned daemon's own answer to it, byte for byte:
+SynapsCLI `013d1c47` (0.13.0, protocol 3; `daemon_build` `013d1c47`), a
+release build of that commit, run in a home of its own by `pages_daemon`'s
+`pinned_daemon` (`CARDS_PINNED_WELCOME_OUT`). Its fields are that commit's
+`Welcome` (`ae/session/wire.rs:700-725`).
 `tests/pages_daemon.rs` answers with it, its `pid`, `profile` and
 `generation` made the test's.
 

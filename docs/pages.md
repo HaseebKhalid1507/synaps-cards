@@ -124,9 +124,10 @@
 >   next check, which finishes what the record says; the answer is `ok`.
 > - On Linux the parent's argv (§1.3's courtesy) only changes what a refusal
 >   says, and that no proof is attempted for a parent that isn't a daemon.
-> - The `hello` and `welcome` fixtures (`fixtures/pages/daemon/`) are a 0.13.0
->   daemon's own bytes (build `d67df38d`, protocol 3); their fields are the
->   pinned `013d1c47`'s `Welcome`.
+> - The `welcome` fixture (`fixtures/pages/daemon/`) is the pinned daemon's own
+>   bytes: a release build of SynapsCLI `013d1c47` (0.13.0, protocol 3,
+>   `daemon_build` `013d1c47`). The `hello` is cards' bytes, its keys in that
+>   commit's order.
 
 ---
 
