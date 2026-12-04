@@ -87,7 +87,7 @@ fn row_charge(r: &BTreeMap<String, Cell>) -> usize {
     FIT_ELEMENT_CHARGE + r.iter().map(|(k, c)| k.len() + cell_charge(c) + FIT_ELEMENT_CHARGE).sum::<usize>()
 }
 
-fn text_charge(s: &String) -> usize {
+fn text_charge(s: &str) -> usize {
     s.len() + FIT_ELEMENT_CHARGE
 }
 
@@ -116,7 +116,7 @@ impl Fitted {
                 Fitted::Num(_) | Fitted::Word(_) => 0,
                 Fitted::Rows { rows, .. } => rows.iter().map(row_charge).sum(),
                 Fitted::Numbers { xs, .. } => xs.len() * FIT_ELEMENT_CHARGE,
-                Fitted::Texts { xs, .. } => xs.iter().map(text_charge).sum(),
+                Fitted::Texts { xs, .. } => xs.iter().map(String::as_str).map(text_charge).sum(),
             }
     }
 
@@ -128,7 +128,7 @@ impl Fitted {
             + match self {
                 Fitted::Rows { rows, .. } => fill(rows.iter().map(row_charge), room).1,
                 Fitted::Numbers { xs, .. } => fill(xs.iter().map(|_| FIT_ELEMENT_CHARGE), room).1,
-                Fitted::Texts { xs, .. } => fill(xs.iter().rev().map(text_charge), room).1,
+                Fitted::Texts { xs, .. } => fill(xs.iter().rev().map(String::as_str).map(text_charge), room).1,
                 Fitted::Text(s) => s.len().min(room),
                 _ => return self.charge(),
             }
@@ -157,7 +157,7 @@ impl Fitted {
                 *earlier += gone;
             }
             Fitted::Texts { xs, earlier } => {
-                let gone = xs.len() - fill(xs.iter().rev().map(text_charge), room).0;
+                let gone = xs.len() - fill(xs.iter().rev().map(String::as_str).map(text_charge), room).0;
                 xs.drain(..gone);
                 *earlier += gone;
             }

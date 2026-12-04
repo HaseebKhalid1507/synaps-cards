@@ -1516,7 +1516,7 @@ fn any_pages_fitted_values_are_inside_their_budget() {
         ("st", "tiles.t.value", "s|pick:n|sum"),
         ("st", "tiles.t.state", "s.0.v"),
     ];
-    let mut r = Rng(0xb0d9_e7);
+    let mut r = Rng(0xb0_d9e7);
     let (mut over, mut inside) = (0, 0);
     for _ in 0..cases(400) {
         let n = 1 + r.below(600);
