@@ -389,7 +389,7 @@ fn ten_thousand_numbers_whose_second_half_changes_the_sum() {
     // The sum over the half built is 5,000; the whole's is 20,000. Neither
     // is given: no value.
     assert_eq!(whole_answer(&v, "s|sum"), Answer::Got(Got { value: Tree::Num(20_000.0), extent: Extent::Whole, omitted: None }));
-    for sel in ["s|sum", "s|avg", "s|min", "s|max", "s|last", "s|tail:3", "s|.5000", "s|.9999", "s|acc|first", "s|acc|.3"] {
+    for sel in ["s|sum", "s|avg", "s|min", "s|max", "s|last", "s|tail:3", "s|.5000", "s|.9999", "s|acc", "s|acc|last", "s|acc|.5000"] {
         assert!(exceeds(&answer(&text, sel)), "{sel}: {:?}", answer(&text, sel));
     }
     assert_eq!(
@@ -404,10 +404,14 @@ fn ten_thousand_numbers_whose_second_half_changes_the_sum() {
     assert_eq!(answer(&text, "s|first"), num(1.0));
     assert_eq!(answer(&text, "s|.4999"), num(1.0));
     assert_eq!(answer(&text, "s|head:3|sum"), num(3.0));
-    match answer(&text, "s|acc") {
-        Answer::Miss(Miss::Exceeds { .. }) => {}
-        other => panic!("acc of a cut input has an unknown n of m: {other:?}"),
-    }
+    // acc's first totals read only the start (R1a-P3-1).
+    assert_eq!(answer(&text, "s|acc|first"), num(1.0));
+    assert_eq!(answer(&text, "s|acc|.3"), num(4.0));
+    assert_eq!(answer(&text, "s|acc|.4999"), num(5_000.0));
+    assert_eq!(
+        answer(&text, "s|acc|head:3"),
+        Answer::Got(Got { value: from_value(&json!([1, 2, 3])), extent: Extent::Whole, omitted: None })
+    );
 }
 
 /// "10,000 objects whose first 5,000 hold two matches and whose rest hold
@@ -1085,4 +1089,50 @@ fn a_pages_fitted_values_stay_inside_512_kib() {
         charges(&(0..24).map(|_| big.clone()).chain(whole.iter().cloned()).collect::<Vec<_>>()).1,
         t.len()
     );
+}
+
+#[test]
+fn acc_of_a_cut_input_gives_its_first_totals() {
+    // R1a-P3-1: §3.4's table gives acc of a cut array "the same, still
+    // cut". Its n of m is over the elements its totals read: a step that
+    // keeps the first totals keeps theirs, known from the start.
+    let v: Vec<Value> = [json!(1), Value::Null, json!(2), json!("x")].into_iter().chain((0..9_996).map(|i| json!(i % 5))).collect();
+    let whole = Value::Array(v);
+    let text = whole.to_string();
+    assert!(text.len() < 256 * 1024);
+    let got = |x: Value, om: Option<(usize, usize)>| {
+        Answer::Got(Got { value: from_value(&x), extent: Extent::Whole, omitted: om.map(|(n, m)| Omitted { n, m }) })
+    };
+    for (sel, want) in [
+        ("s|acc|first", got(json!(1), None)),
+        ("s|acc|.0", got(json!(1), None)),
+        ("s|acc|.1", got(json!(1), Some((1, 2)))),
+        ("s|acc|.3", got(json!(3), Some((2, 4)))),
+        ("s|acc|head:3", got(json!([1, 1, 3]), Some((2, 3)))),
+        ("s|acc|acc|head:2", got(json!([1, 2]), Some((1, 2)))),
+        ("s|acc|head:2|sum", got(json!(2), Some((1, 2)))),
+        ("s|acc|head:4|last", got(json!(3), Some((2, 4)))),
+    ] {
+        assert_eq!(answer(&text, sel), want, "{sel}, cut");
+        assert_eq!(whole_answer(&whole, sel), want, "{sel}, whole");
+    }
+    // What needs the whole's n of m, or its end: no value from the cut.
+    for sel in ["s|acc", "s|acc|last", "s|acc|count", "s|acc|.5000", "s|acc|tail:2", "s|acc|sum", "s|acc|head:5001", "s|acc|where:k=v"] {
+        assert!(exceeds(&answer(&text, sel)), "{sel}: {:?}", answer(&text, sel));
+    }
+    assert_eq!(whole_answer(&whole, "s|acc|last"), got(json!(19_993), Some((9_998, 10_000))));
+    // A total that read no number is no value, as an aggregate's.
+    assert_eq!(whole_answer(&json!([null, 1]), "s|acc|first"), Answer::Miss(Miss::NoNumber));
+    assert_eq!(whole_answer(&json!([null, 1]), "s|acc|.1"), got(json!(1), Some((1, 2))));
+    // Over an incomplete prefix: the matches it holds.
+    let objs =
+        Value::Array((0..10_000).map(|i| json!({"k": if i == 7 || i == 4_000 || i >= 6_000 { "v" } else { "w" }, "n": i})).collect());
+    let text = objs.to_string();
+    for (sel, want) in
+        [("s|where:k=v|pick:n|acc|first", got(json!(7), None)), ("s|where:k=v|pick:n|acc|head:2", got(json!([7, 4_007]), None))]
+    {
+        assert_eq!(answer(&text, sel), want, "{sel}, cut");
+        assert_eq!(whole_answer(&objs, sel), want, "{sel}, whole");
+    }
+    assert!(exceeds(&answer(&text, "s|where:k=v|pick:n|acc|head:3")));
 }
