@@ -347,6 +347,10 @@ case(
     record=[["/blocks/0/body/tiles/0/value", "41"]],
 )
 case("a record with markdown over 16 KiB", None, None, setup=[create(md("m", rep("x", 16000)))], record=[["/blocks/0/body/text", rep("é", 8193)]])
+EIGHT = {f"s{i}": A for i in range(8)}
+NINTH = {"from": "file", "path": "data/a.json", "by": "20261203-212004-9f3a"}
+case("a record with 9 sources", None, None, setup=[create(sources=EIGHT)], record=[["/sources/s8", NINTH]])
+case("a record whose block is past its page", None, None, setup=[create(md("a"))], record=[["/blocks/0/rev", 2]])
 
 # ── Kinds ─────────────────────────────────────────────────────────────────
 

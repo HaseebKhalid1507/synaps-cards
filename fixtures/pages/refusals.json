@@ -4224,6 +4224,90 @@
    "error": "blocks[0].body.text: at most 16384 bytes (got 16386); split it over blocks"
   },
   {
+   "about": "a record with 9 sources",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "s0": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s1": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s2": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s3": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s4": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s5": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s6": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s7": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     }
+    }
+   ],
+   "record": [
+    [
+     "/sources/s8",
+     {
+      "from": "file",
+      "path": "data/a.json",
+      "by": "20261203-212004-9f3a"
+     }
+    ]
+   ],
+   "refused": null,
+   "followed": null,
+   "error": "sources: at most 8 a page (got 9); remove one"
+  },
+  {
+   "about": "a record whose block is past its page",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "a",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      }
+     ]
+    }
+   ],
+   "record": [
+    [
+     "/blocks/0/rev",
+     2
+    ]
+   ],
+   "refused": null,
+   "followed": null,
+   "error": "blocks.a.rev: r2 is past the page's r1; a block's revision is at most its page's"
+  },
+  {
    "about": "a put typing what it binds",
    "setup": [
     {

@@ -166,8 +166,13 @@ fn every_refusal_has_its_followed_case() {
     println!("every_refusal_has_its_followed_case: {} cases", cases.len());
 }
 
-/// The advice of every refusal in the page module's sources: the text
-/// after "; " in a refusal's literal, its `{…}` holes left open.
+/// Every refusal with advice in the page module's sources: each string
+/// literal that holds "; " (its advice after it), whole, its `{…}` holes
+/// left open. **What it proves, and not:** each such literal has a case
+/// whose refusal holds all of it, so two refusals sharing their advice each
+/// need their own. A refusal written without "; " in one literal (advice in
+/// a variable, or none) isn't found: the scan is a net, not a proof that no
+/// refusal lands without its pair.
 fn advice() -> Vec<(&'static str, String)> {
     let files: [(&str, &str); 6] = [
         ("call.rs", include_str!("../src/page/call.rs")),
@@ -180,7 +185,7 @@ fn advice() -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     for (file, text) in files {
         for line in text.lines().map(str::trim) {
-            if line.starts_with("//") || !(line.contains("Error::new") || line.contains("\"; ") || line.contains("required while")) {
+            if line.starts_with("//") || !line.contains("; ") {
                 continue;
             }
             let mut rest = line;
@@ -192,8 +197,8 @@ fn advice() -> Vec<(&'static str, String)> {
                     end += 1;
                 }
                 let s = lit[..end].replace("\\\"", "\"").replace("{{", "\u{1}").replace("}}", "\u{2}");
-                if let Some((_, adv)) = s.split_once("; ") {
-                    out.push((file, adv.replace('\u{1}', "{").replace('\u{2}', "}")));
+                if s.contains("; ") {
+                    out.push((file, s.replace('\u{1}', "{").replace('\u{2}', "}")));
                 }
                 rest = &lit[(end + 1).min(lit.len())..];
             }

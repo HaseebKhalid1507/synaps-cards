@@ -20,9 +20,13 @@ and reads it back: refused as edited, and read as it was. `offer` narrows
 the kinds this cards makes. A case from the design's own text has a
 `section`, and its `design` text must be the refusal, byte for byte.
 
-**Every advice in the sources has a case.** A test reads the page module's
-sources, takes each refusal's advice (the text after `; `), and fails if no
-pinned refusal holds it. So a new refusal can't land without its pair.
+**Every refusal literal with advice has its own case.** A test reads the
+page module's sources, takes each string literal that holds `; ` (a
+refusal and its advice), and fails if no pinned refusal holds all of it, so
+two refusals that share their advice each need a case. What it proves is
+that much: a refusal written without `; ` in one literal (its advice in a
+variable, or none) isn't found. It is a net for the usual spelling, not a
+proof that no refusal can land without its pair.
 
 `scripts/pages_refusals.py` writes the inputs. The refusal texts are pinned
 by review: a new case has none, `CARDS_BLESS=/tmp/b.jsonl cargo test -p
