@@ -762,10 +762,10 @@ impl std::fmt::Display for Envelope {
 impl Envelope {
     /// The envelope on a result's first line, if it is exactly one.
     pub fn parse(result: &str) -> Option<Self> {
+        // At most 160 bytes by construction: the longest that parses (a
+        // 32-character id, 9-digit rev and catalog, `already applied`) is
+        // 138, and a test pins it.
         let line = result.split('\n').next().unwrap_or_default();
-        if line.len() > super::RESULT_MAX_BYTES {
-            return None;
-        }
         let rest = line.strip_prefix("ok ")?;
         let (head, tail) = rest.split_once(" (pages/")?;
         let (catalog, tail) = decimal(tail)?;
