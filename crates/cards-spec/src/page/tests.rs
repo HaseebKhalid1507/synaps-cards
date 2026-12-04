@@ -1372,3 +1372,47 @@ fn counts_group_by_thousands_and_a_cap_is_inclusive() {
     assert!(decode("[1,2,3]", &caps).is_ok());
     assert_eq!(decode("[1,2,34]", &caps).unwrap_err(), DecodeError::TooLarge("bytes", 7));
 }
+
+#[test]
+fn the_decoder_at_each_cap() {
+    use super::tree::{Caps, DecodeError, Tree, decode};
+    let none = Caps::NONE;
+    let with = |f: &dyn Fn(&mut Caps)| {
+        let mut c = none;
+        f(&mut c);
+        c
+    };
+    // Nodes: [1,2,3] is four.
+    assert_eq!(decode("[1,2,3]", &none).unwrap().nodes, 4);
+    assert!(decode("[1,2,3]", &with(&|c| c.nodes = 4)).is_ok());
+    assert_eq!(decode("[1,2,3]", &with(&|c| c.nodes = 3)).unwrap_err(), DecodeError::TooLarge("values", 3));
+    // The charge: a node each and a string's or a key's bytes.
+    let two = 2 * NODE_CHARGE + 2;
+    for text in [r#"["ab"]"#, r#"{"ab":1}"#] {
+        assert_eq!(decode(text, &none).unwrap().charge, two, "{text}");
+        assert!(decode(text, &with(&|c| c.charge = two)).is_ok());
+        assert_eq!(decode(text, &with(&|c| c.charge = two - 1)).unwrap_err(), DecodeError::TooLarge("bytes charged", two - 1));
+    }
+    // Depth, scalars counted, through arrays and objects alike.
+    for (text, d) in [("1", 1), ("[1]", 2), ("[[1]]", 3), (r#"{"a":{"b":1}}"#, 3), (r#"[{"a":[1]}]"#, 4)] {
+        assert!(decode(text, &with(&|c| c.depth = d)).is_ok(), "{text}");
+        assert_eq!(decode(text, &with(&|c| c.depth = d - 1)).unwrap_err(), DecodeError::TooDeep(d - 1), "{text}");
+    }
+    // Past an array's element cap nothing is built, and the depth still holds.
+    let cut = with(&|c| {
+        c.elements = 1;
+        c.depth = 3
+    });
+    assert!(matches!(decode("[0,[1],{\"a\":1}]", &cut).unwrap().tree, Tree::Arr(ref a) if a.items.len() == 1 && a.len == 3));
+    assert_eq!(decode("[0,[[1]]]", &cut).unwrap_err(), DecodeError::TooDeep(3));
+    assert_eq!(decode("[0,{\"a\":{\"b\":1}}]", &cut).unwrap_err(), DecodeError::TooDeep(3));
+    assert_eq!(decode("[0,[1],[2]]", &cut).unwrap().nodes, 2, "a skipped element is no node");
+    // A number out of range is not JSON, built or skipped.
+    for text in ["1e999", "[0,1e999]", "[0,[-1e999]]"] {
+        assert!(matches!(decode(text, &cut), Err(DecodeError::NotJson(_))), "{text}");
+    }
+    // An integer reads back as an integer below 10^16, and as a float from it.
+    assert!(Tree::Num(9_999_999_999_999_998.0).to_value().is_i64());
+    assert!(Tree::Num(1e16).to_value().is_f64());
+    assert!(Tree::Num(-3.0).to_value().is_i64() && Tree::Num(2.5).to_value().is_f64());
+}
