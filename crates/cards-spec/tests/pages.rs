@@ -1498,3 +1498,58 @@ fn a_cut_never_decides_whether_raw_text_reads() {
     println!("a_cut_never_decides_whether_raw_text_reads: {read} read, {refused} refused ({past_the_cut} with a sound start)");
     assert!(read > cases(10_000) && refused > cases(10_000) && past_the_cut > cases(1_000));
 }
+
+#[test]
+fn any_pages_fitted_values_are_inside_their_budget() {
+    // R1a-P2-2, as a property: up to 32 slots of a page, each fitted from
+    // a random source by its own shape.
+    use cards_spec::page::FITTED_MAX;
+    let page = a_page_of_every_bindable_kind();
+    let slots = [
+        ("tb", "rows", "s"),
+        ("ls", "items", "s"),
+        ("lg", "lines", "s|pick:v"),
+        ("ch", "x", "s|pick:v"),
+        ("ch", "series.s.points", "s|pick:n"),
+        ("st", "tiles.t.series", "s|pick:n"),
+        ("md", "text", "s.0.v"),
+        ("st", "tiles.t.value", "s|pick:n|sum"),
+        ("st", "tiles.t.state", "s.0.v"),
+    ];
+    let mut r = Rng(0xb0d9_e7);
+    let (mut over, mut inside) = (0, 0);
+    for _ in 0..cases(400) {
+        let n = 1 + r.below(600);
+        let long = 1 + r.below(300);
+        let rows: Vec<Value> = (0..n)
+            .map(|i| json!({"id": format!("r{i}"), "v": r.pick(&["x", "é", "😀"]).repeat(r.below(long)), "n": if r.chance(5) { Value::Null } else { json!(i) }}))
+            .collect();
+        let text = Value::Array(rows).to_string();
+        let Ok(d) = decode(&text, &Caps::SOURCE) else { continue };
+        let tree = d.tree;
+        let goods: Vec<(Fitted, Option<Omitted>)> = (0..1 + r.below(32))
+            .filter_map(|_| {
+                let (b, p, sel) = *r.pick(&slots);
+                fit(&eval(&Selector::parse(sel, "b").unwrap(), &tree, &Ctx::default()).answer, &shape_of(&page, b, p)).ok()
+            })
+            .collect();
+        let mut cut = goods.clone();
+        let before = charges(&goods).1;
+        let total = budgeted(&mut cut);
+        assert!(total <= FITTED_MAX && total == charges(&cut).1, "{total}");
+        for (c, g) in cut.iter().zip(&goods) {
+            trimmed_from(c, g);
+        }
+        if before <= FITTED_MAX {
+            assert_eq!(cut, goods);
+            inside += 1;
+        } else {
+            over += 1;
+        }
+        let again = cut.clone();
+        budgeted(&mut cut);
+        assert_eq!(cut, again, "idempotent");
+    }
+    println!("any_pages_fitted_values_are_inside_their_budget: {over} pages over the budget, {inside} inside");
+    assert!(over > cases(60) && inside > cases(60), "{over} {inside}");
+}
