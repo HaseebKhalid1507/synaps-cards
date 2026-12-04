@@ -46,7 +46,7 @@ use crate::sanitize::{Lines, char_len, refused_char};
 
 pub const MARKDOWN_MAX_BYTES: usize = 16 * 1024;
 pub const MARKDOWN_LINES_MAX: usize = 400;
-/// A bound markdown's drawn text, in characters.
+/// A bound markdown's drawn text, in bytes of UTF-8 (§2.3).
 pub const MARKDOWN_DRAWN_MAX: usize = 64 * 1024;
 pub const MARKDOWN_ROWS: (u32, u32) = (4, 24);
 pub const TILES_MIN: usize = 1;
@@ -320,6 +320,12 @@ pub enum Shape {
     Text {
         max: usize,
         lines: Lines,
+    },
+    /// A markdown's text: sanitized, its lines kept, and cut on a
+    /// character's boundary to `bytes` bytes of UTF-8, its `…` counted.
+    /// Every other text is capped in characters.
+    Markdown {
+        bytes: usize,
     },
     /// A tile's value or `was`: a number, or text cut to `max`.
     Value {
@@ -776,7 +782,7 @@ impl Body {
         let segs: Vec<&str> = p.split('.').collect();
         let text = |max| Some(Shape::Text { max, lines: Lines::Single });
         match (self, segs.as_slice()) {
-            (Body::Markdown(_), ["text"]) => Some(Shape::Text { max: MARKDOWN_DRAWN_MAX, lines: Lines::Multi }),
+            (Body::Markdown(_), ["text"]) => Some(Shape::Markdown { bytes: MARKDOWN_DRAWN_MAX }),
             (Body::Stats(s), ["tiles", id, field]) if s.tiles.iter().any(|t| t.id.as_str() == *id) => match *field {
                 "value" | "was" => Some(Shape::Value { max: TILE_VALUE_MAX }),
                 "state" => Some(Shape::State { words: TileState::ALL, neutral: "neutral", map: BTreeMap::new() }),

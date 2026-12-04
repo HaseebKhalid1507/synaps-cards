@@ -1,6 +1,7 @@
 //! A value fitted to its path (§3.4): what a slot draws.
 //!
-//! - A string is sanitized and cut to the field's cap.
+//! - A string is sanitized and cut to the field's cap: a markdown's in bytes
+//!   of UTF-8 (§2.3's 64 KiB drawn), every other in characters.
 //! - **A path that shows the start** (a list's items, a table's rows) takes
 //!   an array's first elements up to its drawn cap, and says `+N more`, with
 //!   the true `N` where the length is known and `+ more` where it isn't. A
@@ -25,7 +26,7 @@ use super::kind::{Elem, RowShape, Shape};
 use super::tree::Tree;
 use super::{FIT_ELEMENT_CHARGE, NODE_CHARGE};
 use crate::block::Num;
-use crate::sanitize::{Lines, cut_chars, ui_sanitize};
+use crate::sanitize::{Lines, cut_bytes, cut_chars, ui_sanitize};
 
 /// What a start path says after its rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +118,10 @@ pub fn fit(answer: &Answer, shape: &Shape) -> Fit {
     };
     let f = match shape {
         Shape::Text { max, lines } => Fitted::Text(text(&got.value, *lines, *max).ok_or(NoFit::Wrong(wrong_text(&got.value)))?),
+        Shape::Markdown { bytes } => {
+            let t = scalar(&got.value).ok_or(NoFit::Wrong(wrong_text(&got.value)))?;
+            Fitted::Text(cut_bytes(&ui_sanitize(&t, Lines::Multi), *bytes))
+        }
         Shape::Value { max } => match &got.value {
             Tree::Num(x) => Fitted::Cell(Cell::Num(*x)),
             t => Fitted::Cell(Cell::Text(text(t, Lines::Single, *max).ok_or(NoFit::Wrong(wrong_text(t)))?)),
@@ -187,16 +192,21 @@ fn wrong_text(t: &Tree) -> &'static str {
     }
 }
 
-/// A scalar as drawn text, sanitized and cut; `None` for null and
-/// containers.
+/// A scalar as drawn text, sanitized and cut to `max` characters; `None`
+/// for null and containers.
 fn text(t: &Tree, lines: Lines, max: usize) -> Option<String> {
-    let s = match t {
-        Tree::Str(s) => s.clone(),
-        Tree::Num(x) => num_text(*x),
-        Tree::Bool(b) => b.to_string(),
-        _ => return None,
-    };
-    Some(cut_chars(&ui_sanitize(&s, lines), max))
+    scalar(t).map(|s| cut_chars(&ui_sanitize(&s, lines), max))
+}
+
+/// A scalar as text: a string, a number's canonical JSON, `true` or
+/// `false`; `None` for null and containers.
+fn scalar(t: &Tree) -> Option<String> {
+    match t {
+        Tree::Str(s) => Some(s.clone()),
+        Tree::Num(x) => Some(num_text(*x)),
+        Tree::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
 }
 
 fn num_text(x: f64) -> String {

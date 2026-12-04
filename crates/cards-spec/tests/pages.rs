@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 use cards_spec::page::call::{Call, Offer, parse_call};
 use cards_spec::page::eval::{Answer, Ctx, Extent, Got, Miss, Omitted, eval};
-use cards_spec::page::fit::{Fitted, More, fit};
+use cards_spec::page::fit::{Fitted, More, NoFit, fit};
 use cards_spec::page::ids::{Conv, Inc};
 use cards_spec::page::kind::{Elem, ListState, RowShape, Shape};
 use cards_spec::page::model::{Actor, Owner, Page, charge, nodes, page_caps};
@@ -288,6 +288,7 @@ fn shapes() -> Vec<Shape> {
         Shape::End { cap: 4, elem: Elem::Line { max: 30 } },
         Shape::Number,
         Shape::Text { max: 20, lines: Lines::Single },
+        Shape::Markdown { bytes: 20 },
         Shape::Value { max: 24 },
         Shape::State { words: ListState::ALL, neutral: "neutral", map: BTreeMap::new() },
     ]
@@ -867,4 +868,9 @@ fn bound_markdown_is_drawn_inside_64_kib_of_utf8() {
     assert!(drawn("é".repeat(40_000)).len() <= MAX);
     // Lines are kept; the cut is after sanitizing.
     assert_eq!(drawn("a\nb\u{0}c".into()), "a\nbc");
+    // A scalar reads as text; null and containers don't fit.
+    assert_eq!(fit(&answer("2.50", "s"), &shape), Ok((Fitted::Text("2.5".into()), None)));
+    assert_eq!(fit(&answer("true", "s"), &shape), Ok((Fitted::Text("true".into()), None)));
+    assert_eq!(fit(&answer("null", "s"), &shape), Err(NoFit::Wrong("null")));
+    assert_eq!(fit(&answer("[1]", "s"), &shape), Err(NoFit::Wrong("not text")));
 }

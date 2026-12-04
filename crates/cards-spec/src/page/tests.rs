@@ -878,7 +878,7 @@ fn each_bindable_path_has_its_shape() {
         {"op":"put","id":"c","kind":"chart","body":{"plot":"line","series":[{"id":"a","label":"A","points":[1]}],"marks":[{"id":"k","y":1,"label":"K"}]}},
         {"op":"put","id":"g","kind":"log","body":{"lines":["x"]}}]}));
     let shape = |b: usize, path: &str| p.blocks[b].body.shape(path);
-    assert_eq!(shape(0, "text"), Some(Shape::Text { max: 64 * 1024, lines: Lines::Multi }));
+    assert_eq!(shape(0, "text"), Some(Shape::Markdown { bytes: 64 * 1024 }));
     assert_eq!(shape(1, "tiles.t.value"), Some(Shape::Value { max: 24 }));
     assert_eq!(shape(1, "tiles.t.was"), Some(Shape::Value { max: 24 }));
     assert!(matches!(shape(1, "tiles.t.state"), Some(Shape::State { neutral: "neutral", .. })));
