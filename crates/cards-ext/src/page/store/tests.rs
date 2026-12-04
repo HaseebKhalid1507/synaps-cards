@@ -1255,3 +1255,279 @@ fn a_failed_observation_at_any_step_of_the_check_keeps_every_fence() {
     println!("a failed observation at each step of the check: {seen:?}");
     assert!(["List", "Stat", "Read"].iter().all(|s| seen.contains_key(*s)), "{seen:?}");
 }
+
+// ── Round 2's mutation pass: each test names what it pins ─────────────────
+
+fn rewrite_gone(root: &Path, inc: &Inc, state: GoneState) {
+    let g = gone_record(root, inc);
+    std::fs::write(root.join(GONE).join(format!("{inc}.json")), serde_json::to_vec(&Gone { state, ..g }).unwrap()).unwrap();
+}
+
+fn index_of(root: &Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(root.join(INDEX)).unwrap()).unwrap()
+}
+
+/// A deletion record that went (by hand, or a lost write) is a change: the
+/// check says so and the index's count follows.
+#[test]
+fn the_check_counts_a_deletion_record_that_went() {
+    let t = Tmp::new("gone-went");
+    let h = hand();
+    let b = setup(&t, &h);
+    let root = t.0.join("pages");
+    let mut s = open(&t, &h);
+    assert_eq!(index_of(&root)["gone_n"], 1);
+    std::fs::remove_file(root.join(GONE).join(format!("{b}.json"))).unwrap();
+    assert!(s.check().unwrap(), "a deletion record went and the check saw no change");
+    assert_eq!(index_of(&root)["gone_n"], 0);
+}
+
+/// A record changed by hand is read and projected again, and the index
+/// follows.
+#[test]
+fn a_changed_record_is_projected_again() {
+    let t = Tmp::new("projected");
+    let h = hand();
+    setup(&t, &h);
+    let root = t.0.join("pages");
+    let mut s = open(&t, &h);
+    let p = changed(&s.read_page(&pid("a")).unwrap(), "Retitled");
+    std::fs::write(root.join("a").join(PAGE), p.to_vec()).unwrap();
+    assert!(s.check().unwrap());
+    let rows = index_of(&root)["pages"].clone();
+    assert!(rows.as_array().unwrap().iter().any(|r| r["id"] == "a" && r["title"] == "Retitled"), "{rows}");
+}
+
+/// A page record of another incarnation, valid and of the same id, isn't
+/// the page: the page is damaged, its identity's `inc` kept, the record
+/// set aside.
+#[test]
+fn a_page_record_of_another_incarnation_is_damaged() {
+    let t = Tmp::new("other-inc");
+    let h = hand();
+    setup(&t, &h);
+    let root = t.0.join("pages");
+    let (_, other) = made("a", "Other", 9);
+    std::fs::write(root.join("a").join(PAGE), other.to_vec()).unwrap();
+    std::fs::remove_file(root.join(INDEX)).unwrap();
+    let s = open(&t, &h);
+    let e = s.entry(&pid("a")).unwrap();
+    assert_eq!((e.state.clone(), e.inc), (State::Damaged, Inc::mint([1; 12])));
+    assert!(tree(&root.join("a")).keys().any(|k| k.starts_with("page.json.bad.")));
+}
+
+/// The kept values' count is projected from `saved.json`, across a restart
+/// with the index lost; one of another incarnation is set aside, and counts
+/// none.
+#[test]
+fn the_kept_values_count_is_projected() {
+    let t = Tmp::new("sgen");
+    let h = hand();
+    setup(&t, &h);
+    let root = t.0.join("pages");
+    std::fs::remove_file(root.join(INDEX)).unwrap();
+    let s = open(&t, &h);
+    assert_eq!(s.entry(&pid("a")).unwrap().summary.as_ref().unwrap().sgen, 7);
+    drop(s);
+    std::fs::write(root.join("a").join(SAVED), serde_json::to_vec(&saved(Inc::mint([9; 12]), 5)).unwrap()).unwrap();
+    let s = open(&t, &h);
+    assert_eq!(s.entry(&pid("a")).unwrap().summary.as_ref().unwrap().sgen, 0);
+    assert!(tree(&root.join("a")).keys().any(|k| k.starts_with("saved.json.bad.")));
+}
+
+/// A stale `deleting` record (a lost write) whose id a newer page has now:
+/// the newer page isn't moved; the record is `gone`, its own folder kept.
+#[test]
+fn a_stale_deleting_record_never_moves_a_newer_page() {
+    let t = Tmp::new("stale-deleting");
+    let h = hand();
+    let root = t.0.join("pages");
+    let mut s = open(&t, &h);
+    let (ia, pa) = made("a", "A", 1);
+    s.create(&ia, &pa).unwrap();
+    s.delete(&pid("a"), By::Agent, None).unwrap();
+    let (ib, pb) = made("a", "B", 2);
+    s.create(&ib, &pb).unwrap();
+    drop(s);
+    rewrite_gone(&root, &ia.inc, GoneState::Deleting);
+    let s = open(&t, &h);
+    assert_eq!(s.entry(&pid("a")).map(|e| e.inc), Some(ib.inc));
+    assert_eq!(s.read_page(&pid("a")).unwrap().title, "B");
+    assert_eq!(s.gone_of(&ia.inc).unwrap().state, GoneState::Gone);
+    assert!(root.join(TRASH).join(ia.inc.to_string()).join(IDENT).is_file());
+}
+
+/// A stale `restoring` record whose id a newer page has: the restore didn't
+/// happen. The record goes back to `gone`, keeping its folder in the trash,
+/// and the newer page is untouched.
+#[test]
+fn a_restoring_record_beside_a_newer_page_goes_back_to_gone() {
+    let t = Tmp::new("stale-restoring");
+    let h = hand();
+    let root = t.0.join("pages");
+    let mut s = open(&t, &h);
+    let (ia, pa) = made("a", "A", 1);
+    s.create(&ia, &pa).unwrap();
+    s.delete(&pid("a"), By::User, None).unwrap();
+    let (ib, pb) = made("a", "B", 2);
+    s.create(&ib, &pb).unwrap();
+    drop(s);
+    rewrite_gone(&root, &ia.inc, GoneState::Restoring);
+    let page_b = std::fs::read(root.join("a").join(PAGE)).unwrap();
+    let s = open(&t, &h);
+    assert_eq!(s.gone_of(&ia.inc).map(|g| g.state), Some(GoneState::Gone));
+    assert!(root.join(TRASH).join(ia.inc.to_string()).join(IDENT).is_file());
+    assert_eq!(std::fs::read(root.join("a").join(PAGE)).unwrap(), page_b);
+    assert_eq!(s.entry(&pid("a")).map(|e| e.inc), Some(ib.inc));
+}
+
+/// A `restoring` record with nothing left to restore (its trash folder
+/// gone): back to `gone`, its receipts kept for a retry; and a restore
+/// then is refused, nothing written.
+#[test]
+fn a_restore_with_nothing_left_in_the_trash() {
+    let t = Tmp::new("restore-nothing");
+    let h = hand();
+    let b = setup(&t, &h);
+    let root = t.0.join("pages");
+    std::fs::remove_dir_all(root.join(TRASH).join(b.to_string())).unwrap();
+    let mut s = open(&t, &h);
+    let before = files(&root);
+    assert!(matches!(s.restore(&b), Err(StoreError::Refused(m)) if m.contains("nothing of page b is left")));
+    assert_eq!(files(&root), before);
+    drop(s);
+    rewrite_gone(&root, &b, GoneState::Restoring);
+    let s = open(&t, &h);
+    assert_eq!(s.gone_of(&b).map(|g| g.state), Some(GoneState::Gone), "its receipts went with the record");
+    assert!(s.entry(&pid("b")).is_none());
+}
+
+/// A `restoring` record at the last revision, its folder already back, or
+/// back and in the trash both (no build writes either): the folder goes
+/// back to the trash, or stays where it is; the record is `gone`; the check
+/// doesn't fail.
+#[test]
+fn a_restoring_record_at_the_last_revision_in_each_place() {
+    for both in [false, true] {
+        let t = Tmp::new("revmax-places");
+        let h = hand();
+        let root = t.0.join("pages");
+        let mut s = open(&t, &h);
+        let (i, mut p) = made("a", "A", 1);
+        p.rev = REV_MAX;
+        s.create(&i, &p).unwrap();
+        s.delete(&pid("a"), By::User, None).unwrap();
+        drop(s);
+        let trashed = root.join(TRASH).join(i.inc.to_string());
+        if both {
+            std::fs::create_dir(root.join("a")).unwrap();
+            for f in [IDENT, PAGE] {
+                std::fs::copy(trashed.join(f), root.join("a").join(f)).unwrap();
+            }
+        } else {
+            std::fs::rename(&trashed, root.join("a")).unwrap();
+        }
+        rewrite_gone(&root, &i.inc, GoneState::Restoring);
+        let s = Store::open(&t.0, None, Arc::new(h.clone()), None).unwrap_or_else(|e| panic!("both: {both}: {e:?}"));
+        assert_eq!(s.gone_of(&i.inc).map(|g| g.state), Some(GoneState::Gone), "both: {both}");
+        assert!(trashed.join(IDENT).is_file(), "both: {both}");
+        assert_eq!(root.join("a").exists(), both);
+    }
+}
+
+/// A restore's recovery after its page record was written: the revision
+/// moves once, the delete's receipt is in it once, and the time is the
+/// first write's.
+#[test]
+fn a_restores_recovery_never_moves_the_revision_twice() {
+    let t = Tmp::new("restore-twice");
+    let h = hand();
+    let root = t.0.join("pages");
+    let mut s = open(&t, &h);
+    let (i, p) = made("a", "A", 1);
+    s.create(&i, &p).unwrap();
+    let own =
+        Receipt { digest: Digest::parse("0123456789abcdef").unwrap(), conv: conv("s1"), base: 1, rev: 1, did: Did::Delete, at_ms: WALL0 };
+    s.delete(&pid("a"), By::Agent, Some(own)).unwrap();
+    // Crash as the record is removed: the page is written, one revision on.
+    let gone = root.join(GONE).join(format!("{}.json", i.inc));
+    s.set_hook(Box::new(move |step, p| (step == Step::Remove && p == gone).then_some(Fault::Crash)));
+    assert!(matches!(s.restore(&i.inc), Err(StoreError::Crashed)));
+    drop(s);
+    let first = s_page(&root);
+    assert_eq!(first.rev, 2);
+    h.pass(60_000);
+    let s = open(&t, &h);
+    let back = s.read_page(&pid("a")).unwrap();
+    assert_eq!((back.rev, back.updated_ms), (2, first.updated_ms));
+    assert_eq!(back.receipts.iter().filter(|r| r.did == Did::Delete).count(), 1);
+    assert!(s.gone_of(&i.inc).is_none());
+}
+
+fn s_page(root: &Path) -> Page {
+    cards_spec::page::record::page(&serde_json::from_slice(&std::fs::read(root.join("a").join(PAGE)).unwrap()).unwrap()).unwrap()
+}
+
+/// An agent's delete at the cap: a page exactly at its horizon's deadline
+/// is past it, and is the one removed.
+#[test]
+fn the_horizon_ends_at_its_deadline() {
+    let t = Tmp::new("deadline-edge");
+    let h = hand();
+    let mut s = open(&t, &h);
+    for n in 0..GONE_MAX {
+        let (i, p) = made(&format!("p{n}"), "P", 0);
+        let i = Ident { inc: Inc::mint(inc_bytes(n)), ..i };
+        s.create(&i, &Page { inc: i.inc, ..p.clone() }).unwrap();
+        s.delete(&pid(&format!("p{n}")), By::Agent, None).unwrap();
+    }
+    let i0 = Inc::mint(inc_bytes(0));
+    let at = s.deadline(&i0);
+    h.pass(at - h.mono_ms());
+    assert!(!s.inside(&i0, &s.gone_of(&i0).unwrap().created.clone()));
+    let (i, p) = made("last", "L", 0);
+    let i = Ident { inc: Inc::mint(inc_bytes(GONE_MAX)), ..i };
+    s.create(&i, &Page { inc: i.inc, ..p }).unwrap();
+    let d = s.delete(&pid("last"), By::Agent, None).unwrap_or_else(|e| panic!("at the deadline: {e:?}"));
+    assert_eq!(d.made_room.map(|(id, _)| id), Some(pid("p0")));
+}
+
+/// Removing for good at the cap of places (§1.10): a record already
+/// `purging` goes on in the place it holds; a marker asked again is
+/// removed already; and the wait is the soonest marker's, not another
+/// record's.
+#[test]
+fn removing_for_good_at_the_cap_of_places() {
+    let t = Tmp::new("places-cap");
+    let h = hand();
+    let mut s = open(&t, &h);
+    let make = |s: &mut Store, n: usize| {
+        let (i, p) = made(&format!("p{n}"), "P", 0);
+        let i = Ident { inc: Inc::mint(inc_bytes(n)), ..i };
+        s.create(&i, &Page { inc: i.inc, ..p }).unwrap();
+        s.delete(&pid(&format!("p{n}")), By::User, None).unwrap();
+        i.inc
+    };
+    let mut incs = Vec::new();
+    for n in 0..MARKERS_MAX - 1 {
+        let inc = make(&mut s, n);
+        assert!(matches!(s.purge(&inc).unwrap(), Purged::Removed { marker: true, .. }));
+        incs.push(inc);
+    }
+    // The 256th: its files fail to go, so it stays `purging`, in its place.
+    let x = make(&mut s, MARKERS_MAX - 1);
+    s.set_hook(Box::new(|step, p| (step == Step::Remove && p.to_string_lossy().contains("/.trash/")).then_some(Fault::Errno(5))));
+    assert!(matches!(s.purge(&x).unwrap(), Purged::Removed { .. }));
+    assert_eq!(s.gone_of(&x).unwrap().state, GoneState::Purging);
+    assert_eq!(s.places(), MARKERS_MAX);
+    s.set_hook(Box::new(|_, _| None));
+    assert!(matches!(s.purge(&x).unwrap(), Purged::Removed { marker: true, .. }), "a purging record waited for its own place");
+    assert_eq!(s.gone_of(&x).unwrap().state, GoneState::Purged);
+    // A marker asked again: removed already, at the cap.
+    assert!(matches!(s.purge(&incs[0]).unwrap(), Purged::Removed { marker: true, .. }));
+    // A minute on, one more: it waits for the soonest marker's horizon.
+    h.pass(60_000);
+    let y = make(&mut s, MARKERS_MAX);
+    assert_eq!(s.purge(&y).unwrap(), Purged::Wait { in_ms: REPLAY_HORIZON_MS - 60_000 });
+    assert_eq!(s.places(), MARKERS_MAX);
+}

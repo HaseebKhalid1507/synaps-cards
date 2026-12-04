@@ -260,6 +260,7 @@ const CASES: &[(&str, fn())] = &[
     ("parents_record_late_70s", parents_record_late_70s),
     ("late_proof_then_the_parent_gone", late_proof_then_the_parent_gone),
     ("late_proof_then_the_lock_freed", late_proof_then_the_lock_freed),
+    ("the_owner_takes_the_store_at_the_proof", the_owner_takes_the_store_at_the_proof),
     ("moved_run_folder_dead_record_closed_for_good", moved_run_folder_dead_record_closed_for_good),
     ("another_daemon_answers", another_daemon_answers),
     ("welcome_a_generation_on_then_next_attempt", welcome_a_generation_on_then_next_attempt),
@@ -599,6 +600,21 @@ fn late_proof_then_the_lock_freed() {
     let pid = ev.iter().find(|e| e["ev"] == "pid").unwrap()["pid"].as_u64().unwrap();
     let read = ev.iter().find(|e| e["ev"] == "read").unwrap()["text"].as_str().unwrap().trim().to_string();
     assert_eq!(read, pid.to_string(), "the store's lock wasn't taken once it was free");
+}
+
+/// The proof held, the store is this process's at once (§1.3), with no
+/// call to prompt it and before the keeper's first round.
+fn the_owner_takes_the_store_at_the_proof() {
+    let home = Home::new("ownsatproof");
+    let lock = home.base().join("pages/.lock");
+    let ev = run(&plan(
+        &home,
+        vec![record(&home.run(), "daemon", None, "welcome")],
+        vec![json!({ "init": 0 }), json!({ "sleep": 1500 }), json!({ "read": lock })],
+    ));
+    let pid = ev.iter().find(|e| e["ev"] == "pid").unwrap()["pid"].as_u64().unwrap();
+    let read = ev.iter().find(|e| e["ev"] == "read").unwrap()["text"].as_str().unwrap().trim().to_string();
+    assert_eq!(read, pid.to_string(), "the store wasn't taken at the proof");
 }
 
 /// Proof case 3: the parent keeps its record elsewhere; only the dead one
