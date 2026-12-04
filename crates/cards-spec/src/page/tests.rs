@@ -1263,3 +1263,112 @@ fn a_file_is_fresh_for_at_most_a_week() {
     assert_eq!(src(json!(604_801)).unwrap_err(), "sources.a.fresh: must be a whole number from 1 to 604800 (got 604801)");
     assert!(src(json!(0)).is_err());
 }
+
+#[test]
+fn sources_at_their_edges() {
+    use super::source::{FROMS, PathKind, Source};
+    let src = |v: Value| Source::parse("a", &v, "sources.a", &FROMS).map_err(|e| e.to_string());
+    // A file's path kind decides its root and whether it asks.
+    let kind = |p: &str| src(json!({"from": "file", "path": p})).unwrap().path_kind();
+    assert_eq!(kind("data/a.json"), Some(PathKind::Data));
+    assert_eq!(kind("a.json"), Some(PathKind::Folder));
+    assert_eq!(kind("out/data/a.json"), Some(PathKind::Folder));
+    assert_eq!(kind("/var/a.json"), Some(PathKind::Outside));
+    assert_eq!(kind("~/a.json"), Some(PathKind::Outside));
+    assert_eq!(src(json!({"from": "daemon", "what": "sessions"})).unwrap().path_kind(), None);
+    let p = format!("data/{}", "p".repeat(507));
+    assert!(src(json!({"from": "file", "path": p})).is_ok());
+    assert_eq!(src(json!({"from": "file", "path": format!("{p}p")})).unwrap_err(), "sources.a.path: at most 512 bytes (got 513)");
+    // A daemon's session and workers read the page's own chat.
+    for what in ["session", "workers"] {
+        assert_eq!(src(json!({"from": "daemon", "what": what})).unwrap_err(), "sources.a.session: required: \"self\", the page's chat");
+        assert!(src(json!({"from": "daemon", "what": what, "session": "self"})).is_ok());
+    }
+    // every: from the floor to a day.
+    assert!(src(json!({"from": "file", "path": "a.json", "every": 86_400})).is_ok());
+    assert_eq!(
+        src(json!({"from": "file", "path": "a.json", "every": 86_401})).unwrap_err(),
+        "sources.a.every: must be whole seconds from 2 to 86400 (got 86401)"
+    );
+    // Telemetry: its methods, never its config; params by name and kind.
+    let tel = |m: &str, params: Value| src(json!({"from": "telemetry", "method": m, "params": params}));
+    for m in ["config.get", "telemetry.config", "telemetry.config.set"] {
+        assert_eq!(
+            tel(m, json!({})).unwrap_err(),
+            "sources.a.method: telemetry's config is never a source; read a telemetry.* method",
+            "{m}"
+        );
+    }
+    assert!(
+        tel("telemetry.nope", json!({})).unwrap_err().starts_with("sources.a.method: \"telemetry.nope\" is not a method a page reads (")
+    );
+    let eight: serde_json::Map<String, Value> = (0..8).map(|i| (format!("p{}", "x".repeat(i)), json!(true))).collect();
+    let ok = tel("telemetry.summary", Value::Object(eight.clone())).unwrap();
+    assert_eq!(serde_json::to_value(&ok).unwrap()["params"]["p"], json!(true));
+    let mut nine = eight;
+    nine.insert("q".into(), json!(1));
+    assert_eq!(tel("telemetry.summary", Value::Object(nine)).unwrap_err(), "sources.a.params: at most 8 params (got 9)");
+    assert!(tel("telemetry.summary", json!({"a_b": 1, &"k".repeat(16): "x"})).is_ok());
+    for bad in ["", "A", "a-b", "a1", &"k".repeat(17)] {
+        assert_eq!(
+            tel("telemetry.summary", json!({bad: 1})).unwrap_err(),
+            format!("{}: a param's name is [a-z_]{{1,16}}", super::key_at("sources.a.params", bad)),
+            "{bad}"
+        );
+    }
+    assert!(tel("telemetry.summary", json!({"k": "v".repeat(64)})).is_ok());
+    assert_eq!(tel("telemetry.summary", json!({"k": "v".repeat(65)})).unwrap_err(), "sources.a.params.k: 1 to 64 characters (got 65)");
+    assert_eq!(tel("telemetry.summary", json!({"k": ""})).unwrap_err(), "sources.a.params.k: 1 to 64 characters (got 0)");
+    assert!(tel("telemetry.summary", json!({"k": 1.5})).is_err() && tel("telemetry.summary", json!({"k": null})).is_err());
+    // from and to: milliseconds, or a span back from now.
+    for ok in [json!(1_700_000_000_000u64), json!("-7d"), json!("-12h"), json!("-1d")] {
+        assert!(tel("telemetry.spend", json!({"from": ok.clone(), "to": ok.clone()})).is_ok(), "{ok}");
+    }
+    for bad in ["7d", "-d", "-7x", "-07d", "-7", "yesterday", "-7dd"] {
+        assert_eq!(
+            tel("telemetry.spend", json!({"from": bad})).unwrap_err(),
+            format!("sources.a.params.from: \"{bad}\" isn't a time: milliseconds, or -<N>d or -<N>h back from now"),
+        );
+    }
+    assert!(tel("telemetry.spend", json!({"since": "7d"})).is_ok(), "only from and to are times");
+}
+
+#[test]
+fn kept_values_and_profiles_at_their_edges() {
+    use super::record::{Saved, StoreRecord};
+    let store = |profile: Value| {
+        StoreRecord::parse(&json!({"format": 1, "store": format!("st-{}", "0".repeat(32)), "profile": profile, "created_ms": 1}))
+            .map(|s| s.profile)
+            .map_err(|e| e.to_string())
+    };
+    assert_eq!(store(json!(null)), Ok(None));
+    assert_eq!(store(json!("work")), Ok(Some("work".into())));
+    assert_eq!(store(json!("p".repeat(64))), Ok(Some("p".repeat(64))));
+    for bad in [json!(""), json!("p".repeat(65)), json!("a/b"), json!("a b"), json!("é"), json!(3)] {
+        assert_eq!(store(bad.clone()), Err("profile: must be a profile's name, or null for the default".into()), "{bad}");
+    }
+    let saved = |values: Value| {
+        Saved::parse(&json!({"format": 1, "inc": "pg-5b1e0c9a77d24f08a3c61e2d", "sgen": 1,
+            "forms": {"f": {"schema": "3f9a1c2e4b5d6f70", "n": 1, "values": values, "at_ms": 1}}}))
+        .map_err(|e| e.to_string())
+    };
+    assert!(saved(json!({"a": "x".repeat(2000), "b": true})).is_ok());
+    assert_eq!(saved(json!({"a": "x".repeat(2001)})).unwrap_err(), "forms.f.values.a: must be a field's text or true/false");
+    assert_eq!(saved(json!({"a": 3})).unwrap_err(), "forms.f.values.a: must be a field's text or true/false");
+    // The kept values are at most 4 KiB: exactly at it is taken.
+    let fill = |n: usize| json!({"a": "x".repeat(2000), "b": "y".repeat(1000), "c": "z".repeat(n)});
+    let base = serde_json::to_vec(&json!({"f": {"schema": "3f9a1c2e4b5d6f70", "n": 1, "values": fill(0), "at_ms": 1}})).unwrap().len();
+    let at = 4096 - base;
+    assert!(saved(fill(at)).is_ok(), "{base}: {:?}", saved(fill(at)));
+    assert!(at > 0 && at < 2000);
+    assert_eq!(saved(fill(at + 1)).unwrap_err(), "forms: over 4096 bytes of kept values (got 4097)");
+}
+
+#[test]
+fn counts_group_by_thousands_and_a_cap_is_inclusive() {
+    use super::tree::{Caps, DecodeError, decode, group};
+    assert_eq!([0, 7, 123, 1_234, 123_456, 1_234_567].map(group), ["0", "7", "123", "1,234", "123,456", "1,234,567"]);
+    let caps = Caps { bytes: 7, ..Caps::SOURCE };
+    assert!(decode("[1,2,3]", &caps).is_ok());
+    assert_eq!(decode("[1,2,34]", &caps).unwrap_err(), DecodeError::TooLarge("bytes", 7));
+}
