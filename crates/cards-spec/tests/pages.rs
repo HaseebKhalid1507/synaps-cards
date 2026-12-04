@@ -822,3 +822,49 @@ fn random_pages_inside_their_caps_are_inside_their_charge() {
     println!("random_pages_inside_their_caps_are_inside_their_charge: {checked} pages");
     assert!(checked > cases(1_000));
 }
+
+// ── Round 2: regressions at the public boundaries (Shady, R1a) ────────────
+
+/// A page with one block of each kind a slot can be bound in, typed.
+fn a_page_of_every_bindable_kind() -> Page {
+    create(&json!({"page":"p","title":"P","sources":{"a":{"from":"file","path":"data/a.json"}},"ops":[
+        {"op":"put","id":"md","kind":"markdown","body":{"text":"x"}},
+        {"op":"put","id":"st","kind":"stats","body":{"tiles":[{"id":"t","label":"T","value":"1"}]}},
+        {"op":"put","id":"ls","kind":"list","body":{"items":[]}},
+        {"op":"put","id":"tb","kind":"table","body":{"columns":(0..8).map(|i| json!({"id":format!("c{i}"),"label":"C","key":"v"})).collect::<Vec<_>>(),"rows":[]}},
+        {"op":"put","id":"ch","kind":"chart","body":{"plot":"line","series":[{"id":"s","label":"S","points":[]}]}},
+        {"op":"put","id":"lg","kind":"log","body":{"lines":[]}}]}))
+    .unwrap()
+}
+
+/// The shape of `path` on block `id`, as the page says it.
+fn shape_of(page: &Page, id: &str, path: &str) -> Shape {
+    page.blocks.iter().find(|b| b.id.as_str() == id).unwrap().body.shape(path).unwrap()
+}
+
+#[test]
+fn bound_markdown_is_drawn_inside_64_kib_of_utf8() {
+    // R1a-P2-3: the drawn cap counted characters.
+    let page = a_page_of_every_bindable_kind();
+    let shape = shape_of(&page, "md", "text");
+    let drawn = |s: String| {
+        let text = serde_json::to_string(&s).unwrap();
+        match fit(&answer(&text, "s"), &shape) {
+            Ok((Fitted::Text(t), None)) => t,
+            other => panic!("{other:?}"),
+        }
+    };
+    const MAX: usize = 64 * 1024;
+    for c in ['a', 'é', '€', '😀'] {
+        let at = MAX / c.len_utf8();
+        let whole = c.to_string().repeat(at);
+        assert_eq!(drawn(whole.clone()), whole, "{c} at the bound");
+        let over = drawn(c.to_string().repeat(at + 1));
+        assert!(over.len() <= MAX && over.ends_with('…'), "{c} past it: {} bytes", over.len());
+        assert!(over.len() + c.len_utf8() + '…'.len_utf8() > MAX, "{c}: cut no shorter than it must be");
+    }
+    // Shady's: 40,000 é is a legal source, 80,000 bytes.
+    assert!(drawn("é".repeat(40_000)).len() <= MAX);
+    // Lines are kept; the cut is after sanitizing.
+    assert_eq!(drawn("a\nb\u{0}c".into()), "a\nbc");
+}
