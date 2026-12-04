@@ -7,15 +7,27 @@
 > for R1–R3 in Shady's review, Round 3.2). The workspace copy changes first; this
 > one follows it.
 >
-> **What is built: R1a only, the contract.** `cards_spec::page`
+> **What is built: R1a, the contract, and R1b, the tool and its store.**
+> `cards_spec::page`
 > (`crates/cards-spec/src/page.rs`) holds the model and its identities, `ver`
 > among them (§1.1); the records and their formats (§1.2–§1.5, §1.10, §2.5); the
 > kinds (§2.3) and sources (§3.2); the call, its normal form, its digest and its
 > refusals (§5.1–§5.3); the selector grammar, its evaluator and fitting, with cut
 > inputs and what an aggregate left out (§3.4); the charge (§8.4); provenance and
 > health (§2.2, §3.6); and the page message (§7.3). The fixtures are
-> `fixtures/pages/`. **Nothing is switched on:** no tool, no store, no socket and
-> no desk code. Those are R1b onward (§10).
+> `fixtures/pages/`.
+>
+> **R1b** is `cards-ext`'s `page` tool (`crates/cards-ext/src/page.rs`), behind
+> `extension.cards.pages`, off by default: off, `initialize` is main's byte for
+> byte (`fixtures/pages/initialize-off.json`). On, it is declared where `HOME`
+> names the roots, and served only once the parent has proven itself the daemon
+> of the default roots (§1.3: `page/roots.rs` for checks 1 and 2 at
+> `initialize`, `page/proof.rs` for check 3 after it). Then the process owns the
+> profile's store (§1.3, §1.4, §1.10: `page/store.rs`). It makes `markdown`,
+> `stats` and `status`, typed, and reads no source; its schema
+> (`schema-page.json`) and description say only that. No socket and no desk code
+> yet: those are R2 and R3. **Its caps are provisional** until R3's memory
+> calibration (§8.4).
 >
 > **Readings R1a took** where the design leaves the choice (each module's docs
 > list its own):
@@ -56,6 +68,35 @@
 >   draw (§3.4). With the source's caps (5,000 elements read, 200 rows shown)
 >   this can't happen; under a test's small caps it gives no value.
 > - A form's `tell` is filled in one pass: a value is never read as a template.
+>
+> **Readings R1b took** (`page.rs`, `page/store.rs` and `page/text.rs` list
+> them with their reasons):
+> - A call's result line is always exactly an envelope (§5.3), which the desk
+>   binds; `already applied · that page was deleted 01:02`, `… and removed for
+>   good`, `restored since` and a delete's `already applied` are its second
+>   line. A replay of a deleted page's create names the version it had.
+> - A call that parses counts toward the rate, whatever the store answers;
+>   reads and lists count.
+> - Times are shown in UTC: the host passes the extension no `TZ`.
+> - A new page's result says `New page.` and `No desk is showing pages now.`:
+>   this build reads no source, so it names no folder for one, and no desk
+>   connects before R2.
+> - At 64 pages the refusal names the caller's folder's three pages untouched
+>   longest, never another folder's.
+> - A named profile's folder is made (0700) if its first session hasn't made
+>   it yet. Only that folder.
+> - Every folder under `pages/` counts toward the 64, damaged and unsupported
+>   ones too. A bad `saved.json` is set aside as a bad `page.json` is. A
+>   rebuilt identity with no page record has the owner `recovered` in `/`.
+> - A delete makes no revision: its receipt's `base` and `rev` are the
+>   revision it deleted. A restore whose page record is damaged moves none.
+> - After a commit, a failed step (a folder's move, the index) is left to the
+>   next check, which finishes what the record says; the answer is `ok`.
+> - On Linux the parent's argv (§1.3's courtesy) only changes what a refusal
+>   says, and that no proof is attempted for a parent that isn't a daemon.
+> - The `hello` and `welcome` fixtures (`fixtures/pages/daemon/`) are a 0.13.0
+>   daemon's own bytes (build `d67df38d`, protocol 3); their fields are the
+>   pinned `013d1c47`'s `Welcome`.
 
 ---
 

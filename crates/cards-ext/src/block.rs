@@ -56,19 +56,25 @@ const MINUTE: Duration = Duration::from_secs(60);
 /// environment (`SYNAPS_EXTENSION_CARDS_BLOCKS`) or a config file as a
 /// string; a string is read as the host reads its own switches.
 pub fn gate(config: Option<&Value>) -> bool {
-    match config.and_then(|c| c.get(GATE)) {
+    gate_of(config, GATE, "blocks")
+}
+
+/// A config switch `key`, read as the host reads its own: JSON `true`, or
+/// a string that is on (`what` names it in the log line).
+pub fn gate_of(config: Option<&Value>, key: &str, what: &str) -> bool {
+    match config.and_then(|c| c.get(key)) {
         None | Some(Value::Null) => false,
         Some(Value::Bool(on)) => *on,
         Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
             "1" | "true" | "yes" | "on" => true,
             "0" | "false" | "no" | "off" | "" => false,
             _ => {
-                eprintln!("cards: extension.cards.{GATE} is {s:?}, neither on nor off; blocks stay off");
+                eprintln!("cards: extension.cards.{key} is {s:?}, neither on nor off; {what} stay off");
                 false
             }
         },
         Some(other) => {
-            eprintln!("cards: extension.cards.{GATE} is {other}, neither on nor off; blocks stay off");
+            eprintln!("cards: extension.cards.{key} is {other}, neither on nor off; {what} stay off");
             false
         }
     }

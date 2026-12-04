@@ -114,6 +114,11 @@ pub fn serve(r: &mut impl BufRead, w: &mut impl Write, cards: &mut Cards, mut no
         let (reply, stop) = handle(&body, cards, now());
         if let Some(reply) = reply {
             write_frame(w, reply.to_string().as_bytes())?;
+            // Pages' discovery runs after `initialize` is answered, never
+            // inside it (docs/pages.md §1.3).
+            if reply.get("result").and_then(|r| r.get("capabilities")).is_some() {
+                cards.answered();
+            }
         }
         if stop {
             return Ok(());

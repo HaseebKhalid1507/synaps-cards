@@ -17,6 +17,12 @@
         "type": "bool",
         "description": "Offer the agent cards_block: living blocks (a plan, a status, a diff, a note, a metric, a file) that synaps-desk draws in the transcript and the right rail. Off by default; keep it off where only the TUI runs, which shows each call as JSON. Takes effect at synaps daemon reload-extension cards.",
         "default": false
+      },
+      {
+        "key": "pages",
+        "type": "bool",
+        "description": "Offer the agent cards_page: pages of blocks that stay after a chat ends, for synaps-desk to show as tabs. Off by default, and served only under the Synaps daemon on its default folders. This build makes markdown, stats and status blocks. Takes effect at synaps daemon reload-extension cards.",
+        "default": false
       }
     ]
   }
