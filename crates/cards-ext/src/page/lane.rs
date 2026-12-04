@@ -118,15 +118,18 @@ pub struct Limits {
     pub chunk: usize,
 }
 
+/// A request line's limit, which is also one read's most.
+const REQUEST: usize = 64 * 1024;
+
 pub const LIMITS: Limits = Limits {
-    request: 64 * 1024,
+    request: REQUEST,
     reply: 1024 * 1024,
     pause_requests: 16,
     pause_bytes: 256 * 1024,
     pending: 1024 * 1024,
     connections: 8,
     stall: Duration::from_secs(30),
-    chunk: 64 * 1024,
+    chunk: REQUEST,
 };
 
 impl Limits {
@@ -263,16 +266,16 @@ impl Feed {
         !out.is_empty()
     }
 
-    /// The changes after `seq`, or `None` when some of them aren't kept.
+    /// The changes after `seq`, or `None` when some of them aren't kept
+    /// (or `seq` is ahead of this owner's).
     pub fn since(&self, seq: u64) -> Option<Vec<&Change>> {
         if seq > self.seq {
             return None;
         }
-        let oldest = self.changes.front().map_or(self.seq + 1, |c| c.0);
-        if seq + 1 < oldest {
-            return None;
+        match self.changes.front() {
+            Some(c) if seq + 1 < c.0 => None,
+            _ => Some(self.changes.iter().filter(|c| c.0 > seq).map(|c| &c.1).collect()),
         }
-        Some(self.changes.iter().filter(|c| c.0 > seq).map(|c| &c.1).collect())
     }
 }
 
@@ -300,6 +303,12 @@ impl Hub {
 
     fn drop_waker(&self, id: u64) {
         self.wakers.lock().expect("wakers").retain(|w| w.0 != id);
+    }
+
+    /// How many wait on it now.
+    #[cfg(test)]
+    pub fn waiters(&self) -> usize {
+        self.wakers.lock().expect("wakers").len()
     }
 
     /// Wake every waiter.
@@ -366,22 +375,23 @@ pub struct Lane {
     hub: Arc<Hub>,
     accept: Option<std::thread::JoinHandle<()>>,
     _lock: File,
-    #[cfg(test)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub counts: Arc<Counts>,
 }
 
-/// A test's view of what the lane did.
-#[cfg(test)]
-#[derive(Default)]
+/// What the lane did, counted.
+#[derive(Default, Debug)]
 pub struct Counts {
     /// Bytes read from every connection.
     pub read: AtomicUsize,
     /// Peers refused on accept.
     pub refused: AtomicUsize,
+    /// Connections served now.
+    pub conns: AtomicUsize,
+    /// Times a loop of the lane woke from its `poll`: an idle lane wakes
+    /// only for a change, a byte or a stop.
+    pub polls: AtomicUsize,
 }
-
-#[cfg(not(test))]
-pub struct Counts;
 
 /// Why nothing was bound: said in the extension's log, and to a test.
 #[derive(Debug, PartialEq, Eq)]
@@ -453,10 +463,7 @@ pub(super) fn bind(s: &Arc<Shared>, run: &Path, cfg: Cfg) -> Result<Lane, Dorman
     let hub = s.hub.clone();
     hub.stop.store(false, Ordering::SeqCst);
     let (stop_id, stop_far) = hub.waker().map_err(|e| dormant(format!("{e}: no waker")))?;
-    #[cfg(test)]
     let counts = Arc::new(Counts::default());
-    #[cfg(not(test))]
-    let counts = Arc::new(Counts);
     let cfg = Arc::new(cfg);
     let accept = {
         let s = s.clone();
@@ -466,17 +473,7 @@ pub(super) fn bind(s: &Arc<Shared>, run: &Path, cfg: Cfg) -> Result<Lane, Dorman
             .spawn(move || accept_loop(&s, listener, stop_far, stop_id, &cfg, &counts))
             .map_err(|e| dormant(format!("{e}: no thread")))?
     };
-    #[cfg(not(test))]
-    let _ = counts;
-    Ok(Lane {
-        path: sock,
-        ours,
-        hub,
-        accept: Some(accept),
-        _lock: lock,
-        #[cfg(test)]
-        counts,
-    })
+    Ok(Lane { path: sock, ours, hub, accept: Some(accept), _lock: lock, counts })
 }
 
 impl Lane {
@@ -506,10 +503,10 @@ fn poll2(a: i32, b: i32, timeout_ms: i32) -> (bool, bool) {
 
 fn accept_loop(s: &Arc<Shared>, listener: UnixListener, mut stop: UnixStream, stop_id: u64, cfg: &Arc<Cfg>, counts: &Arc<Counts>) {
     let _ = listener.set_nonblocking(true);
-    let live = Arc::new(AtomicUsize::new(0));
     let mut threads = Vec::new();
     loop {
         let (ready, woken) = poll2(listener.as_raw_fd(), stop.as_raw_fd(), -1);
+        counts.polls.fetch_add(1, Ordering::SeqCst);
         if woken {
             drain(&mut stop);
         }
@@ -524,28 +521,27 @@ fn accept_loop(s: &Arc<Shared>, listener: UnixListener, mut stop: UnixStream, st
         match sys::peer(&stream) {
             Ok(p) if p.uid == cfg.peer_uid() => {}
             _ => {
-                #[cfg(test)]
                 counts.refused.fetch_add(1, Ordering::SeqCst);
                 drop(stream);
                 continue;
             }
         }
-        if live.load(Ordering::SeqCst) >= cfg.limits.connections {
+        if counts.conns.load(Ordering::SeqCst) >= cfg.limits.connections {
             let _ = stream.set_nonblocking(false);
             let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
             let _ = (&stream).write_all(conn::error_line(&Value::Null, "overloaded", "too many connections; closed", None).as_bytes());
             continue;
         }
-        live.fetch_add(1, Ordering::SeqCst);
-        let (s2, cfg2, live2, counts2) = (s.clone(), cfg.clone(), live.clone(), counts.clone());
+        counts.conns.fetch_add(1, Ordering::SeqCst);
+        let (s2, cfg2, counts2) = (s.clone(), cfg.clone(), counts.clone());
         let t = std::thread::Builder::new().name("pages-conn".into()).spawn(move || {
             conn::serve(&s2, stream, &cfg2, &counts2);
-            live2.fetch_sub(1, Ordering::SeqCst);
+            counts2.conns.fetch_sub(1, Ordering::SeqCst);
         });
         if let Ok(t) = t {
             threads.push(t);
         } else {
-            live.fetch_sub(1, Ordering::SeqCst);
+            counts.conns.fetch_sub(1, Ordering::SeqCst);
         }
         threads.retain(|t| !t.is_finished());
     }
@@ -553,8 +549,6 @@ fn accept_loop(s: &Arc<Shared>, listener: UnixListener, mut stop: UnixStream, st
     for t in threads {
         let _ = t.join();
     }
-    #[cfg(not(test))]
-    let _ = counts;
 }
 
 /// Count what changed, and wake what waits.

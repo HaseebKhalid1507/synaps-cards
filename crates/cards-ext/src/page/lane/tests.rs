@@ -443,27 +443,39 @@ fn a_client_that_pipelines_and_never_reads() {
 }
 
 /// Past the bytes a connection may hold: the whole requests that fit are
-/// answered, then `overloaded` (id null), and it is closed. (A chunk
-/// larger than the cap: with the real limits, reading pauses well before.)
+/// answered, then `overloaded` (id null), and it is closed; exactly at the
+/// cap, all are answered. (A chunk larger than the cap: with the real
+/// limits, reading pauses well before.)
 #[test]
 fn bytes_past_the_cap_are_overloaded() {
-    let limits = Limits { pending: 200, pause_bytes: 200, chunk: 8192, ..LIMITS };
-    let l = served_with(limits, None);
-    let mut c = l.conn();
     let one = "{\"id\":1,\"method\":\"info\"}\n";
-    c.send(&one.repeat(20));
-    let mut ids = 0;
-    loop {
-        let r = c.reply();
-        if r.get("result").is_some() {
-            ids += 1;
-            continue;
-        }
-        assert_eq!((r["id"].clone(), code(&r["error"]).to_string()), (Value::Null, "overloaded".to_string()), "{r}");
-        break;
+    // At the cap: 8 whole requests, all answered, and the connection goes on.
+    let l = served_with(Limits { pending: 8 * one.len(), pause_bytes: 8 * one.len(), chunk: 8192, ..LIMITS }, None);
+    let mut c = l.conn();
+    c.send(&one.repeat(8));
+    for _ in 0..8 {
+        assert!(c.reply().get("result").is_some());
     }
-    assert_eq!(ids, 200 / one.len());
-    assert!(c.closed());
+    assert_eq!(c.ok("info", Value::Null)["protocol"], 1);
+    drop(l);
+    // Past it, by 20 requests in one write: those that fit, then overloaded.
+    for (pending, kept) in [(8 * one.len(), 8), (8 * one.len() - 1, 7)] {
+        let l = served_with(Limits { pending, pause_bytes: pending, chunk: 8192, ..LIMITS }, None);
+        let mut c = l.conn();
+        c.send(&one.repeat(20));
+        let mut ids = 0;
+        loop {
+            let r = c.reply();
+            if r.get("result").is_some() {
+                ids += 1;
+                continue;
+            }
+            assert_eq!((r["id"].clone(), code(&r["error"]).to_string()), (Value::Null, "overloaded".to_string()), "{r}");
+            break;
+        }
+        assert_eq!(ids, kept, "a cap of {pending} bytes");
+        assert!(c.closed());
+    }
 }
 
 /// A partial line held with no progress for the stall is closed with no
@@ -844,4 +856,125 @@ fn every_reply_at_its_largest_is_under_its_bound() {
         assert!(n < LIMITS.reply);
     }
     println!("largest replies: index {ix}, get {get}, gone {gone}, wait {wait}, info {info} bytes");
+}
+
+// ── Each change once, and a lane that rests ──────────────────────────────
+
+/// Each change is counted once, with what it is (§7.2's `seq`): a page
+/// made, changed, deleted by the agent and by the user, restored, and
+/// removed for good (its record becoming a marker). A restore is the page
+/// back, not also a record gone.
+#[test]
+fn each_change_is_counted_once() {
+    let mut l = served();
+    let mut c = l.conn();
+    let ix = c.ok("pages.index", Value::Null);
+    let boot = ix["boot"].clone();
+    let mut seq = ix["seq"].as_u64().unwrap();
+    let mut next = |c: &mut Client| -> Value {
+        let w = c.ok("pages.wait", json!({ "since": { "boot": boot, "seq": seq }, "timeout_ms": 0 }));
+        seq = w["seq"].as_u64().unwrap();
+        w["pages"].clone()
+    };
+    let v1 = l.make("a");
+    let a = l.inc("a");
+    assert_eq!(next(&mut c), json!([{ "id": "a", "inc": a, "rev": 1 }]));
+    let v2 = base(&l.call(json!({ "page": "a", "base": v1, "title": "A2" })).unwrap());
+    assert_eq!(next(&mut c), json!([{ "id": "a", "inc": a, "rev": 2 }]));
+    l.call(json!({ "page": "a", "base": v2, "delete": true })).unwrap();
+    assert_eq!(next(&mut c), json!([{ "id": "a", "inc": a, "gone": true }]));
+    c.ok("pages.restore", json!({ "inc": a }));
+    assert_eq!(next(&mut c), json!([{ "id": "a", "inc": a, "rev": 3 }]));
+    c.ok("pages.trash", json!({ "inc": a }));
+    assert_eq!(next(&mut c), json!([{ "id": "a", "inc": a, "gone": true }]));
+    c.ok("pages.purge", json!({ "inc": a }));
+    assert_eq!(next(&mut c), json!([{ "id": "a", "inc": a, "gone": true }]));
+    // Nothing else moved.
+    assert_eq!(next(&mut c), json!([]));
+}
+
+/// A lane at rest wakes for nothing: after a change has woken it, an idle
+/// connection and the accept loop sleep in their `poll` (not a spin, and
+/// not a short timeout); a wait parked on one connection is woken by a
+/// change though another connection came and went.
+#[test]
+fn a_lane_at_rest_wakes_for_nothing() {
+    let mut l = served();
+    let mut idle = l.conn();
+    assert_eq!(idle.ok("info", Value::Null)["protocol"], 1);
+    let mut parked = l.conn();
+    let ix = parked.ok("pages.index", Value::Null);
+    parked.send(&format!(
+        "{}\n",
+        json!({ "id": 7, "method": "pages.wait", "params": { "since": { "boot": ix["boot"], "seq": ix["seq"] }, "timeout_ms": 20_000 } })
+    ));
+    // Another connection comes and goes.
+    {
+        let mut other = l.conn();
+        assert_eq!(other.ok("info", Value::Null)["protocol"], 1);
+    }
+    let lane = l.lane.as_ref().unwrap();
+    let t = Instant::now();
+    while lane.counts.conns.load(Ordering::SeqCst) != 2 {
+        assert!(t.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // One waiter each: the accept loop and the two connections.
+    assert_eq!(l.shared().hub.waiters(), 3);
+    let t = Instant::now();
+    l.make("a");
+    let w = parked.reply();
+    assert_eq!(w["id"], 7);
+    assert_eq!(w["result"]["pages"].as_array().unwrap().len(), 1, "{w}");
+    assert!(t.elapsed() < Duration::from_secs(2), "the parked wait wasn't woken");
+    std::thread::sleep(Duration::from_millis(100));
+    let lane = l.lane.as_ref().unwrap();
+    let before = lane.counts.polls.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(400));
+    let woke = lane.counts.polls.load(Ordering::SeqCst) - before;
+    assert!(woke <= 2, "an idle lane woke {woke} times in 400 ms");
+    drop(idle);
+}
+
+/// A connection its client resets (it closed with a reply unread) ends;
+/// and when the lane stops, every connection has ended by the time `stop`
+/// returns.
+#[test]
+fn a_reset_connection_ends_and_stop_ends_them_all() {
+    let mut l = served();
+    {
+        let mut c = l.conn();
+        c.send("{\"id\":1,\"method\":\"info\"}\n");
+        std::thread::sleep(Duration::from_millis(100));
+        // Dropped, its reply unread.
+    }
+    let lane = l.lane.as_ref().unwrap();
+    let t = Instant::now();
+    while lane.counts.conns.load(Ordering::SeqCst) != 0 {
+        assert!(t.elapsed() < Duration::from_secs(2), "a reset connection never ended");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut a = l.conn();
+    let mut b = l.conn();
+    assert_eq!(a.ok("info", Value::Null)["protocol"], 1);
+    assert_eq!(b.ok("info", Value::Null)["protocol"], 1);
+    let lane = l.lane.take().unwrap();
+    let counts = lane.counts.clone();
+    lane.stop();
+    assert_eq!(counts.conns.load(Ordering::SeqCst), 0, "stop returned with connections served");
+    assert!(a.closed() && b.closed());
+}
+
+/// A listener at the path that answers no one (its socket's mode refuses
+/// a connect) isn't a stale socket: it is left alone.
+#[test]
+fn a_socket_that_refuses_a_connect_is_left_alone() {
+    let l = unbound(None);
+    let theirs = UnixListener::bind(l.sock()).unwrap();
+    std::fs::set_permissions(l.sock(), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let ino = std::fs::symlink_metadata(l.sock()).unwrap().ino();
+    let r = l.bind(cfg(LIMITS));
+    assert!(matches!(&r, Err(Dormant(w)) if w.contains("left alone")), "{:?}", r.err());
+    assert_eq!(std::fs::symlink_metadata(l.sock()).unwrap().ino(), ino);
+    drop(theirs);
 }

@@ -128,12 +128,10 @@ impl Conn<'_> {
             if !self.buf.is_empty() && timeout == 0 {
                 return Ok(());
             }
-            let (ready, woken) = poll2(self.stream.as_raw_fd(), self.wake.as_raw_fd(), timeout);
+            let (_, woken) = poll2(self.stream.as_raw_fd(), self.wake.as_raw_fd(), timeout);
+            self.counts.polls.fetch_add(1, Ordering::SeqCst);
             if woken {
                 drain(&mut self.wake);
-            }
-            if !ready && !woken && !self.buf.is_empty() && self.progress.elapsed() >= l.stall {
-                return Ok(());
             }
         }
     }
@@ -151,10 +149,7 @@ impl Conn<'_> {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::Interrupted => return Ok(()),
             Err(e) => return Err(e),
         };
-        #[cfg(test)]
         self.counts.read.fetch_add(n, Ordering::SeqCst);
-        #[cfg(not(test))]
-        let _ = (self.counts, Ordering::SeqCst);
         self.progress = Instant::now();
         self.buf.extend_from_slice(&b[..n]);
         // Past what a connection may hold: the whole requests that fit are
@@ -272,6 +267,7 @@ impl Conn<'_> {
                 return methods::waited(self.s, boot, seq, true).map(|v| v.expect("forced"));
             }
             let (ready, woken) = poll2(self.stream.as_raw_fd(), self.wake.as_raw_fd(), ms(left).max(1));
+            self.counts.polls.fetch_add(1, Ordering::SeqCst);
             if woken {
                 drain(&mut self.wake);
             }
