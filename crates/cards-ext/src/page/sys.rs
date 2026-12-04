@@ -13,9 +13,19 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// The horizon's clock (§5.4): one that stands still while the machine is
-/// suspended, as the host's own timers do. Rust's `Instant` reads the same
-/// one on each platform (std's `sys/pal/unix/time.rs`); this reads it by
-/// name, so a change in std changes nothing here, and a test pins the id.
+/// suspended, as the host's own timers do. Checked for R1b (Shady, Round
+/// 3.2), not taken from the design:
+/// - Linux: `CLOCK_MONOTONIC` "does not count time that the system is
+///   suspended" (`clock_gettime(2)`); `CLOCK_BOOTTIME` is the one that does.
+/// - macOS: `CLOCK_UPTIME_RAW` "does not increment while the system is
+///   asleep" (`clock_gettime(3)`, quoted in std).
+/// - Rust 1.100.0's `Instant` reads the same two
+///   (`library/std/src/sys/time/unix.rs:54-74`: `CLOCK_UPTIME_RAW` where
+///   `target_vendor = "apple"`, else `CLOCK_MONOTONIC`), so the host's 120 s
+///   and this horizon count the same time.
+///
+/// This reads its clock by name, so a change in std changes nothing here,
+/// and a test pins the id.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub const HORIZON_CLOCK: (libc::clockid_t, &str) = (libc::CLOCK_MONOTONIC, "CLOCK_MONOTONIC");
 #[cfg(target_vendor = "apple")]
