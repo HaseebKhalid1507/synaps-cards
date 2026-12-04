@@ -127,6 +127,33 @@ pub enum Fault {
 
 pub type Hook = Box<dyn FnMut(Step, &Path) -> Option<Fault> + Send>;
 
+/// A test's hand in the first open, before the lock (Shady R3-P3-1): it
+/// sees each step before it runs (each stat, each `mkdir`, the listing
+/// and each name in it), and can fail it, or make what a competing process
+/// would at that moment. Kept apart from [`Hook`], so a write's steps are
+/// counted as before. Outside tests it is [`no_boot`].
+pub(crate) type Boot<'a> = &'a mut dyn FnMut(Step, &Path) -> Option<Fault>;
+
+/// Held by a test while it spawns a process. Until its exec, a spawned
+/// process holds a copy of each of this one's descriptors, so a store's
+/// lock let go in that moment would seem held still; a test's lock is
+/// tried under this, never in that moment.
+#[cfg(test)]
+pub(crate) static SPAWNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn no_boot(_: Step, _: &Path) -> Option<Fault> {
+    None
+}
+
+/// A boot step: `Ok` runs it.
+fn boot_at(boot: &mut dyn FnMut(Step, &Path) -> Option<Fault>, step: Step, p: &Path) -> io::Result<()> {
+    match boot(step, p) {
+        None => Ok(()),
+        Some(Fault::Errno(n)) => Err(io::Error::from_raw_os_error(n)),
+        Some(Fault::Crash) => Err(io::Error::other("stopped")),
+    }
+}
+
 // ── Errors ────────────────────────────────────────────────────────────────
 
 #[derive(Debug)]
@@ -299,19 +326,31 @@ impl Store {
     /// Open the store in `<dir>/pages/`, making it if there is none, take
     /// its lock, and run the check (§1.3). `profile` is the proven one.
     pub fn open(dir: &Path, profile: Option<&str>, clock: Arc<dyn Clock>, hook: Option<Hook>) -> Result<Store, OpenError> {
+        Store::open_booting(dir, profile, clock, hook, &mut no_boot)
+    }
+
+    /// [`Store::open`], each step before the lock shown to `boot` first.
+    pub(crate) fn open_booting(
+        dir: &Path,
+        profile: Option<&str>,
+        clock: Arc<dyn Clock>,
+        hook: Option<Hook>,
+        boot: Boot<'_>,
+    ) -> Result<Store, OpenError> {
         let root = dir.join("pages");
         let shown = root.display().to_string();
         let io = |e: io::Error| OpenError::Io(format!("{e} on {shown}"));
+        let stat = |boot: &mut dyn FnMut(Step, &Path) -> Option<Fault>, p: &Path| boot_at(boot, Step::Stat, p).and_then(|()| there(p));
         // A named profile's folder is made by its first session; pages may
         // come first. Only that one folder is made, privately.
-        if profile.is_some() && there(dir).map_err(io)?.is_none() {
-            match sys::mkdir(dir) {
+        if profile.is_some() && stat(boot, dir).map_err(io)?.is_none() {
+            match boot_at(boot, Step::Mkdir, dir).and_then(|()| sys::mkdir(dir)) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(io(e)),
             }
         }
-        match std::fs::symlink_metadata(&root) {
+        match boot_at(boot, Step::Stat, &root).and_then(|()| std::fs::symlink_metadata(&root)) {
             Ok(m) => {
                 if !m.is_dir() {
                     return Err(OpenError::NotPrivate(format!("{shown} isn't a folder")));
@@ -324,19 +363,22 @@ impl Store {
                     )));
                 }
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => match sys::mkdir(&root) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => match boot_at(boot, Step::Mkdir, &root).and_then(|()| sys::mkdir(&root)) {
                 Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Store::open(dir, profile, clock, hook),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Store::open_booting(dir, profile, clock, hook, boot),
                 Err(e) => return Err(io(e)),
             },
             Err(e) => return Err(io(e)),
         }
-        let has_store = there(&root.join(STORE)).map_err(io)?.is_some();
+        let has_store = stat(boot, &root.join(STORE)).map_err(io)?.is_some();
         if !has_store {
             // An entry that can't be read is an error, never one that isn't
             // there: a store is made only in a folder known empty.
             let mut others = 0;
+            boot_at(boot, Step::List, &root).map_err(io)?;
             for e in std::fs::read_dir(&root).map_err(io)? {
+                // A test's fault at a name is that entry's error.
+                let e = e.and_then(|e| boot_at(boot, Step::List, &root.join(e.file_name())).map(|()| e));
                 let n = e.map_err(io)?.file_name();
                 let n = n.to_string_lossy();
                 if n != LOCK && !n.starts_with("store.json.tmp.") {
@@ -348,7 +390,12 @@ impl Store {
             }
         }
         let mut lock = sys::open_lock(&root.join(LOCK)).map_err(io)?;
-        match lock.try_lock() {
+        #[cfg(test)]
+        let spawning = SPAWNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tried = lock.try_lock();
+        #[cfg(test)]
+        drop(spawning);
+        match tried {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
                 let pid = std::fs::read_to_string(root.join(LOCK)).ok().and_then(|s| s.trim().parse().ok());
