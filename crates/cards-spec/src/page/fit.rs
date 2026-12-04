@@ -111,7 +111,73 @@ pub type Fit = Result<(Fitted, Option<Omitted>), NoFit>;
 
 /// Fit an evaluator's answer to a path of shape `shape`.
 pub fn fit(answer: &Answer, shape: &Shape) -> Fit {
-    todo!("R1a: the tests come first")
+    let got = match answer {
+        Answer::Miss(m) => return Err(NoFit::Miss(m.clone())),
+        Answer::Got(g) => g,
+    };
+    let f = match shape {
+        Shape::Text { max, lines } => Fitted::Text(text(&got.value, *lines, *max).ok_or(NoFit::Wrong(wrong_text(&got.value)))?),
+        Shape::Value { max } => match &got.value {
+            Tree::Num(x) => Fitted::Cell(Cell::Num(*x)),
+            t => Fitted::Cell(Cell::Text(text(t, Lines::Single, *max).ok_or(NoFit::Wrong(wrong_text(t)))?)),
+        },
+        Shape::Number => match &got.value {
+            Tree::Num(x) => Fitted::Num(*x),
+            Tree::Null => return Err(NoFit::Wrong("null")),
+            _ => return Err(NoFit::Wrong("not a number")),
+        },
+        Shape::State { words, neutral, map } => match &got.value {
+            Tree::Str(s) => Fitted::Word(state(s, words, neutral, map)),
+            Tree::Null => return Err(NoFit::Wrong("null")),
+            _ => return Err(NoFit::Wrong("not a state's word")),
+        },
+        Shape::Start { cap, row } => {
+            let Tree::Arr(a) = &got.value else {
+                return Err(NoFit::Wrong("not a list"));
+            };
+            // A cut input shows the whole's first rows, or nothing: it
+            // never draws fewer than the whole would (never with the
+            // source's caps, where 5,000 are read and 200 shown).
+            if let Extent::Cut { len } = got.extent
+                && a.items.len() < (*cap).min(len)
+            {
+                return Err(NoFit::Miss(Miss::Exceeds { len, read: a.items.len() }));
+            }
+            let shown = a.items.len().min(*cap);
+            let rows = a.items[..shown].iter().map(|r| fit_row(r, row)).collect();
+            let more = match got.extent {
+                Extent::Whole if a.items.len() > shown => More::Known(a.items.len() - shown),
+                Extent::Whole => More::None,
+                Extent::Cut { len } => More::Known(len - shown),
+                Extent::Prefix { .. } => More::Unknown,
+            };
+            Fitted::Rows { rows, more }
+        }
+        Shape::End { cap, elem } => {
+            let Tree::Arr(a) = &got.value else {
+                return Err(NoFit::Wrong("not a list"));
+            };
+            match got.extent {
+                Extent::Whole => {}
+                Extent::Cut { len } => return Err(NoFit::Miss(Miss::Exceeds { len, read: a.items.len() })),
+                Extent::Prefix { len, read } => return Err(NoFit::Miss(Miss::Exceeds { len, read })),
+            }
+            let tail = &a.items[a.items.len().saturating_sub(*cap)..];
+            match elem {
+                Elem::Number => Fitted::Numbers(tail.iter().map(|t| if let Tree::Num(x) = t { Some(*x) } else { None }).collect()),
+                Elem::Label { max } => Fitted::Texts(tail.iter().map(|t| text(t, Lines::Single, *max).unwrap_or_default()).collect()),
+                Elem::Line { max } => Fitted::Texts(
+                    tail.iter()
+                        .map(|t| match t {
+                            Tree::Str(_) => text(t, Lines::Single, *max).unwrap_or_default(),
+                            other => cut_chars(&ui_sanitize(&compact(other), Lines::Single), *max),
+                        })
+                        .collect(),
+                ),
+            }
+        }
+    };
+    Ok((f, got.omitted))
 }
 
 fn wrong_text(t: &Tree) -> &'static str {

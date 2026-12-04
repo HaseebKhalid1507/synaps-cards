@@ -166,7 +166,12 @@ struct Run<'c> {
 /// Evaluate `sel` over `root`, its source's value: the key steps, then the
 /// ops. Every element a step reads counts one visit.
 pub fn eval(sel: &Selector, root: &Tree, ctx: &Ctx) -> Outcome {
-    todo!("R1a: the tests come first")
+    let mut run = Run { ctx: *ctx, om: None, visited: 0 };
+    let answer = match run.all(sel, root) {
+        Ok(v) => run.finish(v),
+        Err(m) => Answer::Miss(m),
+    };
+    Outcome { answer, visited: run.visited }
 }
 
 impl<'c> Run<'c> {

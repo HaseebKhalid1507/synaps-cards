@@ -345,7 +345,74 @@ const SHAPE: &str = "{page, base?, title?, sub?, sources?, ops?} or {page, read}
 /// makes and reads (§7.4). Checks run cheapest first: depth, bytes, then the
 /// keys in schema order; the first failure is the refusal.
 pub fn parse_call(input: &Value, offer: &Offer) -> Result<Call, Error> {
-    todo!("R1a: the tests come first")
+    if deeper_than(input, CALL_MAX_DEPTH) {
+        return Err(Error::new("input", format!("nested too deep: a call nests at most {CALL_MAX_DEPTH} levels")));
+    }
+    if json_len_within(input, CALL_MAX_BYTES).is_none() {
+        return Err(Error::new("input", format!("over {CALL_MAX_BYTES} bytes; split the ops over calls")));
+    }
+    let Some(o) = input.as_object() else {
+        return Err(Error::new("input", format!("must be a JSON object {SHAPE}")));
+    };
+    let keys = ["page", "base", "title", "sub", "sources", "ops", "read", "list", "delete"];
+    if let Some(k) = first_key(o, |k, _| !keys.contains(&k)) {
+        return Err(Error::new(
+            key_at("", k),
+            "unknown parameter; a call takes page, base, title, sub, sources, ops, read, list and delete",
+        ));
+    }
+    let only = |allowed: &[&str], what: &str| -> Result<(), Error> {
+        match first_key(o, |k, _| !allowed.contains(&k)) {
+            Some(k) => Err(Error::new(key_at("", k), format!("{what}; leave it out"))),
+            None => Ok(()),
+        }
+    };
+    if let Some(l) = o.get("list") {
+        only(&["list"], "list lists your folder's pages and takes nothing else")?;
+        return list(l);
+    }
+    let page = super::page_id(o.get("page"), "page")?;
+    if let Some(r) = o.get("read") {
+        only(&["page", "read"], "read takes the page alone")?;
+        return Ok(Call::Read { page, what: read(r)? });
+    }
+    let base = o.get("base").map(base).transpose()?;
+    if let Some(d) = o.get("delete") {
+        if d != true {
+            return Err(Error::new("delete", "must be true"));
+        }
+        only(&["page", "base", "delete"], "delete takes page and base alone")?;
+        let Some(base) = base else {
+            return Err(Error::new("base", "required to delete: the base= token of the last result for this page, or read it"));
+        };
+        return Ok(Call::Delete { page, base });
+    }
+    let title =
+        o.get("title").map(|v| string(v, "title", Lines::Single, 1, TITLE_MAX, "; shorten it (the sub holds up to 120)")).transpose()?;
+    if base.is_none() && title.is_none() {
+        return Err(Error::new("title", "a new page needs a title; give one, or send the base= token to change a page that exists"));
+    }
+    let sub = o.get("sub").map(|v| string(v, "sub", Lines::Single, 0, SUB_MAX, "; shorten it")).transpose()?;
+    let sources = match o.get("sources") {
+        Some(v) => parse_map(v, "sources", offer.froms, true)?,
+        None => BTreeMap::new(),
+    };
+    let ops = match o.get("ops") {
+        Some(v) => {
+            let Some(items) = v.as_array() else {
+                return Err(Error::new("ops", format!("must be a list of 0 to {OPS_MAX} ops")));
+            };
+            if items.len() > OPS_MAX {
+                return Err(Error::new("ops", format!("at most {OPS_MAX} (got {}); split them over calls", items.len())));
+            }
+            items.iter().enumerate().map(|(i, v)| op(v, &format!("ops[{i}]"), offer)).collect::<Result<Vec<_>, _>>()?
+        }
+        None => Vec::new(),
+    };
+    if title.is_none() && sub.is_none() && sources.is_empty() && ops.is_empty() {
+        return Err(Error::new("input", "this call changes nothing; give ops, title, sub or sources, or read:true"));
+    }
+    Ok(Call::Change(Change { page, base, title, sub, sources, ops }))
 }
 
 fn base(v: &Value) -> Result<Ver, Error> {

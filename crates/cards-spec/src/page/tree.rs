@@ -124,7 +124,18 @@ pub struct Decoded {
 
 /// Decode `text` under `caps`.
 pub fn decode(text: &str, caps: &Caps) -> Result<Decoded, DecodeError> {
-    todo!("R1a: the tests come first")
+    if text.len() > caps.bytes {
+        return Err(DecodeError::TooLarge("bytes", caps.bytes));
+    }
+    let mut st = St { caps: *caps, nodes: 0, charge: 0, err: None };
+    // serde_json stops at 128 levels on its own; every cap here is below.
+    let mut de = serde_json::Deserializer::from_str(text);
+    let r = Seed { st: &mut st, depth: 1 }.deserialize(&mut de).and_then(|t| de.end().map(|()| t));
+    match (r, st.err) {
+        (_, Some(e)) => Err(e),
+        (Ok(tree), None) => Ok(Decoded { tree, nodes: st.nodes, charge: st.charge }),
+        (Err(e), None) => Err(DecodeError::NotJson(e.to_string())),
+    }
 }
 
 /// A whole value as a tree: nothing cut (a test's whole input, a typed

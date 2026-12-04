@@ -82,7 +82,46 @@ fn cadence(s: u32) -> String {
 /// The block's header line, after its title (§2.2). A chat holds no
 /// values, and says nothing of them: its line is empty.
 pub fn header(page: &Page, block: &Block) -> String {
-    todo!("R1a: the tests come first")
+    if block.kind == super::kind::Kind::Chat {
+        return String::new();
+    }
+    let slots = slots(page, block);
+    let read: Vec<&String> =
+        slots.iter().filter_map(|(_, o)| if let Origin::Read { source, .. } = o { Some(source) } else { None }).collect();
+    let typed = slots.iter().filter(|(_, o)| *o == Origin::Typed).count();
+    let kept = slots.iter().filter(|(_, o)| *o == Origin::Kept).count();
+    let kinds = usize::from(!read.is_empty()) + usize::from(typed > 0) + usize::from(kept > 0);
+    if kinds > 1 {
+        let mut parts = vec!["mixed".to_string()];
+        if !read.is_empty() {
+            parts.push(format!("{} read", read.len()));
+        }
+        if typed > 0 {
+            parts.push(format!("{typed} typed"));
+        }
+        if kept > 0 {
+            parts.push(format!("{kept} yours"));
+        }
+        return parts.join(" · ");
+    }
+    if kept > 0 {
+        return "yours".into();
+    }
+    let mut names: Vec<&String> = read.clone();
+    names.sort();
+    names.dedup();
+    match names.as_slice() {
+        [] => format!("typed · r{}", block.rev),
+        [one] => {
+            let s = page.sources.get(*one).map(|s| &s.source);
+            match s {
+                Some(src @ Source::Daemon { .. }) => format!("{one} · {}", src.from()),
+                Some(src) => format!("{one} · {} · {}", src.from(), cadence(src.every().unwrap_or(0))),
+                None => one.to_string(),
+            }
+        }
+        many => format!("{} sources", many.len()),
+    }
 }
 
 // ── Health ────────────────────────────────────────────────────────────────
@@ -220,20 +259,47 @@ pub const BACKOFF_MAX_S: u32 = 300;
 /// No success within this is stale: `max(3 × every, every + 45 s)` for a
 /// file or telemetry, 15 s for the daemon's list, never for an attachment.
 pub fn stale_after_ms(r: Renewal) -> Option<u64> {
-    todo!("R1a: the tests come first")
+    match r {
+        Renewal::Every(e) => {
+            let e = u64::from(e) * 1000;
+            Some((3 * e).max(e + 45_000))
+        }
+        Renewal::List => Some(LIST_STALE_MS),
+        Renewal::Attached => None,
+    }
 }
 
 /// The next try after `k` failures in a row: `every × 2^k`, at most 5
 /// minutes; `every` again after a success (`k` = 0).
 pub fn backoff_s(every: u32, k: u32) -> u32 {
-    todo!("R1a: the tests come first")
+    let x = u64::from(every) << k.min(16);
+    x.min(u64::from(BACKOFF_MAX_S).max(u64::from(every))) as u32
 }
 
 /// What a source draws as: the reader's state, how long ago its last
 /// success was anchored on the desk's monotonic clock, its renewal, and
 /// whether the lane is up.
 pub fn drawn(state: State, ok_ago_ms: Option<u64>, r: Renewal, lane_up: bool) -> Drawn {
-    todo!("R1a: the tests come first")
+    if !lane_up {
+        return Drawn::Held;
+    }
+    match state {
+        State::Off => Drawn::Off,
+        State::Reading => Drawn::Reading,
+        State::Failed => Drawn::Failed,
+        State::Ok | State::Quiet => {
+            let stale = match (stale_after_ms(r), ok_ago_ms) {
+                (Some(d), Some(a)) => a > d,
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
+            match (stale, state) {
+                (true, _) => Drawn::Stale,
+                (false, State::Quiet) => Drawn::Quiet,
+                _ => Drawn::Live,
+            }
+        }
+    }
 }
 
 /// What a bound slot draws (§3.4's last table).
@@ -253,5 +319,13 @@ pub enum Slot {
 /// A bound slot, from its source's state, the fit of the last read and the
 /// last good fit of this definition.
 pub fn slot(source: Drawn, fit: Option<&Fit>, last_good: Option<&Fitted>) -> Slot {
-    todo!("R1a: the tests come first")
+    match source {
+        Drawn::Reading => Slot::Dash,
+        Drawn::Live | Drawn::Quiet => match fit {
+            Some(Ok((f, om))) => Slot::Value(f.clone(), *om),
+            Some(Err(e)) => Slot::NoFit(e.clone()),
+            None => Slot::Dash,
+        },
+        Drawn::Stale | Drawn::Failed | Drawn::Off | Drawn::Held => last_good.cloned().map_or(Slot::Dash, Slot::LastGood),
+    }
 }

@@ -71,13 +71,59 @@ struct Line2<'a> {
 impl Press {
     /// The message's text.
     pub fn build(&self) -> Result<String, TooLong> {
-    todo!("R1a: the tests come first")
-}
+        let button = match &self.pressed {
+            Pressed::Button(b) => b.as_str(),
+            Pressed::Submit => "submit",
+        };
+        let text = ui_sanitize(&self.text, Lines::Single);
+        let line = format!("[page {} r{} {}.{button}] {text}", self.page, self.rev, self.block);
+        let n = char_len(&line);
+        if n > LINE_MAX {
+            return Err(TooLong::Line(n));
+        }
+        match &self.fields {
+            None => Ok(line),
+            Some(f) => {
+                let json = serde_json::to_string(&Line2 { fields: f }).expect("values serialize");
+                if json.len() > VALUES_MAX_BYTES {
+                    return Err(TooLong::Values(json.len()));
+                }
+                Ok(format!("{line}\n{json}"))
+            }
+        }
+    }
 
     /// The press a message is, if it is exactly one.
     pub fn parse(msg: &str) -> Option<Press> {
-    todo!("R1a: the tests come first")
-}
+        let (line, rest) = match msg.split_once('\n') {
+            Some((l, r)) => (l, Some(r)),
+            None => (msg, None),
+        };
+        if char_len(line) > LINE_MAX || line.chars().any(char::is_control) {
+            return None;
+        }
+        let r = line.strip_prefix("[page ")?;
+        let (page, r) = r.split_once(' ')?;
+        let page = PageId::parse(page)?;
+        let (rev, r) = decimal(r.strip_prefix('r')?)?;
+        let (target, text) = r.strip_prefix(' ')?.split_once("] ")?;
+        let (block, button) = target.split_once('.')?;
+        let block = BlockId::parse(block)?;
+        let pressed = if button == "submit" && rest.is_some() { Pressed::Submit } else { Pressed::Button(ItemId::parse(button)?) };
+        if text.trim().is_empty() || ui_sanitize(text, Lines::Single) != text {
+            return None;
+        }
+        let fields = match rest {
+            None => None,
+            Some(r) => {
+                if r.contains('\n') || r.len() > VALUES_MAX_BYTES {
+                    return None;
+                }
+                Some(values(r)?)
+            }
+        };
+        Some(Press { page, rev, block, pressed, text: text.to_string(), fields })
+    }
 }
 
 fn values(r: &str) -> Option<BTreeMap<String, FieldValue>> {
@@ -104,5 +150,26 @@ fn values(r: &str) -> Option<BTreeMap<String, FieldValue>> {
 /// line, in one pass: a value is never read as a template. An `{id}` with
 /// no value is left as written.
 pub fn fill(template: &str, values: &BTreeMap<String, FieldValue>) -> String {
-    todo!("R1a: the tests come first")
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(i) = rest.find('{') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let named = after.find('}').map(|j| &after[..j]).filter(|n| placeholders(&format!("{{{n}}}")) == [*n]);
+        match named.and_then(|n| values.get(n).map(|v| (n, v))) {
+            Some((n, v)) => {
+                match v {
+                    FieldValue::Text(t) => out.push_str(&ui_sanitize(t, Lines::Single)),
+                    FieldValue::Check(b) => out.push_str(if *b { "true" } else { "false" }),
+                }
+                rest = &after[n.len() + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }

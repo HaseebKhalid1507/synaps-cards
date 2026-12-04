@@ -723,8 +723,46 @@ impl Body {
     /// Validate and normalize a body of `kind`, against its block's bound
     /// paths. `path` names it in a refusal.
     pub fn parse(kind: Kind, v: &Value, path: &str, b: Bound) -> Result<Body, Error> {
-    todo!("R1a: the tests come first")
-}
+        let shape = match kind {
+            Kind::Markdown => "{text, rows?}",
+            Kind::Stats => "{tiles}",
+            Kind::Status => "{text, detail?, progress?, state?}",
+            Kind::Plan => "{steps}",
+            Kind::List => "{items?, keys?, states?, rows?}",
+            Kind::Table => "{columns, rows?, rows_shown?, state_key?, states?}",
+            Kind::Chart => "{plot, x?, series, marks?, unit?, h?}",
+            Kind::Log => "{lines?, rows?}",
+            Kind::Chat => "{\"session\":\"self\"}",
+            Kind::Actions => "{buttons}",
+            Kind::Form => "{fields, submit}",
+        };
+        let o = object(v, path, shape)?;
+        let body = match kind {
+            Kind::Markdown => Body::Markdown(markdown(o, path, b)?),
+            Kind::Stats => Body::Stats(stats(o, path, b)?),
+            Kind::Status => Body::Status(status(o, path, b)?),
+            Kind::Plan => match crate::block::Body::parse(crate::block::Kind::Plan, v, path)? {
+                crate::block::Body::Plan(p) => Body::Plan(p),
+                _ => unreachable!("a plan parses as a plan"),
+            },
+            Kind::List => Body::List(list_body(o, path, b)?),
+            Kind::Table => Body::Table(table(o, path, b)?),
+            Kind::Chart => Body::Chart(chart(o, path, b)?),
+            Kind::Log => Body::Log(log(o, path, b)?),
+            Kind::Chat => Body::Chat(chat(o, path)?),
+            Kind::Actions => Body::Actions(actions(o, path)?),
+            Kind::Form => Body::Form(form(o, path)?),
+        };
+        let n = body.bytes();
+        let max = kind.max_bytes();
+        if n > max {
+            return Err(Error::new(
+                path,
+                format!("over {max} bytes for a {kind} (got {n}, normalized); shorten it or split it over blocks"),
+            ));
+        }
+        Ok(body)
+    }
 
     /// What the bindable path `p` takes in this body, if it is one: the
     /// kind binds it and its item exists.

@@ -291,14 +291,51 @@ impl Page {
 
     /// Make a page from a call with no `base` (§5.2): rev 1.
     pub fn create(id: PageId, inc: Inc, owner: Owner, change: &Change, digest: Digest, actor: &Actor) -> Result<Page, Error> {
-    todo!("R1a: the tests come first")
-}
+        let _ = digest;
+        let empty = Page {
+            id,
+            inc,
+            title: String::new(),
+            sub: None,
+            rev: 0,
+            updated_ms: actor.at_ms,
+            owner,
+            writer: Writer { who: Who::Conv(actor.conv.clone()), at_ms: actor.at_ms },
+            chat: None,
+            receipts: Vec::new(),
+            sources: BTreeMap::new(),
+            blocks: Vec::new(),
+        };
+        let mut page = empty.edit(change, actor)?;
+        page.rev = 1;
+        Ok(page)
+    }
 
     /// Apply a change to this page (§5.2). The caller has held its `base`
     /// against the page (§5.4). `digest` is the call's, for its receipt.
     pub fn apply(&self, change: &Change, digest: Digest, actor: &Actor) -> Result<Applied, Error> {
-    todo!("R1a: the tests come first")
-}
+        let mut page = self.edit(change, actor)?;
+        if page.says() == self.says() {
+            return Ok(Applied { page: self.clone(), changed: false });
+        }
+        page.rev = self.rev + 1;
+        page.updated_ms = actor.at_ms;
+        page.writer = Writer { who: Who::Conv(actor.conv.clone()), at_ms: actor.at_ms };
+        page.receipts.push(Receipt {
+            digest,
+            conv: actor.conv.clone(),
+            base: self.rev,
+            rev: page.rev,
+            did: Did::Change,
+            at_ms: actor.at_ms,
+        });
+        let n = page.receipts.len();
+        if n > RECEIPTS_MAX {
+            page.receipts.drain(..n - RECEIPTS_MAX);
+        }
+        page.check()?;
+        Ok(Applied { page, changed: true })
+    }
 
     /// What the page says: what a change compares.
     #[allow(clippy::type_complexity)]
@@ -507,8 +544,8 @@ impl Page {
 
     /// What a page always holds (see the module's docs).
     pub fn check(&self) -> Result<(), Error> {
-    todo!("R1a: the tests come first")
-}
+        self.check_with(&BTreeMap::new(), None)
+    }
 
     fn check_with(&self, touched: &BTreeMap<BlockId, usize>, chat_gone: Option<usize>) -> Result<(), Error> {
         // A refusal names the op that last touched the block, or the one

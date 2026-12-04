@@ -126,8 +126,27 @@ const OPS_TAUGHT: &str = "pick:key, where:key=text, count, sum, avg, min, max, f
 impl Selector {
     /// Parse `s`; `path` names it in a refusal.
     pub fn parse(s: &str, path: &str) -> Result<Self, Error> {
-    todo!("R1a: the tests come first")
-}
+        if let Some((c, why)) = refused_char(s) {
+            return Err(Error::new(path, format!("holds U+{:04X} ({why}); remove it", c as u32)));
+        }
+        let n = s.chars().count();
+        if n > SELECTOR_MAX {
+            return Err(Error::new(path, format!("at most {SELECTOR_MAX} characters (got {n}); bind fewer steps, or shape the file")));
+        }
+        let mut parts = s.split('|');
+        let head = parts.next().unwrap_or_default();
+        let mut segs = head.split('.');
+        let source = segs.next().unwrap_or_default();
+        if !(source_name(source) || source == SAVED) {
+            return Err(Error::new(path, format!("{} must start with a source's name (^[a-z][a-z0-9_]{{0,15}}$, or saved)", quote(s))));
+        }
+        let keys = segs.map(|k| step(k, s, path)).collect::<Result<Vec<_>, _>>()?;
+        let ops = parts.map(|o| op(o, s, path)).collect::<Result<Vec<_>, _>>()?;
+        if ops.len() > OPS_MAX {
+            return Err(Error::new(path, format!("at most {OPS_MAX} ops (got {}); shape the file instead", ops.len())));
+        }
+        Ok(Selector { source: source.to_string(), keys, ops })
+    }
 
     /// The source of `saved.<form>.<field>`'s form and field, if it is one.
     pub fn saved(&self) -> Option<(&str, &str)> {

@@ -148,7 +148,90 @@ fn receipts(v: Option<&Value>, path: &str, max: usize) -> Result<Vec<Receipt>, E
 
 /// Read a page record (format 1) and check it ([`Page::check`]).
 pub fn page(v: &Value) -> Result<Page, Error> {
-    todo!("R1a: the tests come first")
+    let o = object(v, "page", "{format, catalog, id, inc, …}")?;
+    known(
+        o,
+        &[
+            "format",
+            "catalog",
+            "id",
+            "inc",
+            "title",
+            "sub",
+            "rev",
+            "updated_ms",
+            "owner",
+            "writer",
+            "chat",
+            "receipts",
+            "sources",
+            "blocks",
+        ],
+        "page",
+        "a page record is format, catalog, id, inc, title, sub, rev, updated_ms, owner, writer, chat, receipts, sources and blocks",
+    )?;
+    format(o)?;
+    if o.get("catalog").and_then(Value::as_str) != Some("pages/1") {
+        return Err(Error::new("catalog", "must be pages/1"));
+    }
+    let id = super::page_id(o.get("id"), "id")?;
+    let inc = token(o, "inc", "", Inc::parse, "pg- and 24 hex digits")?;
+    let title = match o.get("title") {
+        Some(t) => string(t, "title", Lines::Single, 1, TITLE_MAX, "")?,
+        None => return Err(Error::new("title", "required")),
+    };
+    let sub = o.get("sub").map(|v| string(v, "sub", Lines::Single, 0, SUB_MAX, "")).transpose()?.filter(|s| !s.is_empty());
+    let writer = {
+        let w = object(o.get("writer").unwrap_or(&Value::Null), "writer", "{conv or user, at_ms}")?;
+        known(w, &["conv", "user", "at_ms"], "writer", "a writer is conv or user, and at_ms")?;
+        let who = match (w.get("conv"), w.get("user")) {
+            (Some(_), None) => Who::Conv(conv(w, "conv", "writer")?),
+            (None, Some(Value::Bool(true))) => Who::User,
+            _ => return Err(Error::new("writer", "names a conv, or user:true")),
+        };
+        Writer { who, at_ms: u64_of(w, "at_ms", "writer")? }
+    };
+    let chat = o.get("chat").map(|v| binding(v, "chat")).transpose()?;
+    let mut sources = BTreeMap::new();
+    if let Some(v) = o.get("sources") {
+        let so = object(v, "sources", "{name: source}")?;
+        for (k, sv) in so {
+            let p = key_at("sources", k);
+            let mut s = object(sv, &p, "{from, …, by}")?.clone();
+            let Some(by) = s.remove("by") else {
+                return Err(Error::new(join(&p, "by"), "required"));
+            };
+            let by = by.as_str().and_then(Conv::parse).ok_or_else(|| Error::new(join(&p, "by"), "must be a conversation's id"))?;
+            if k == super::select::SAVED || !super::select::source_name(k) {
+                return Err(Error::new(p, "a source's name must match ^[a-z][a-z0-9_]{0,15}$, and isn't saved"));
+            }
+            let source = Source::parse(k, &Value::Object(s), &p, &FROMS)?;
+            sources.insert(k.clone(), Sourced { source, by });
+        }
+    }
+    let Some(blocks) = o.get("blocks").and_then(Value::as_array) else {
+        return Err(Error::new("blocks", "required: a list of blocks"));
+    };
+    if blocks.len() > BLOCKS_MAX {
+        return Err(Error::new("blocks", format!("at most {BLOCKS_MAX} (got {})", blocks.len())));
+    }
+    let blocks = blocks.iter().enumerate().map(|(i, b)| block(b, &format!("blocks[{i}]"))).collect::<Result<Vec<_>, _>>()?;
+    let page = Page {
+        id,
+        inc,
+        title,
+        sub,
+        rev: u32_of(o, "rev", "", 1)?,
+        updated_ms: u64_of(o, "updated_ms", "")?,
+        owner: owner(o.get("owner"), "owner")?,
+        writer,
+        chat,
+        receipts: receipts(o.get("receipts"), "receipts", RECEIPTS_MAX)?,
+        sources,
+        blocks,
+    };
+    page.check()?;
+    Ok(page)
 }
 
 fn binding(v: &Value, path: &str) -> Result<ChatBinding, Error> {
