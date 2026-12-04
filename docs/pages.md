@@ -19,13 +19,32 @@
 >
 > **Readings R1a took** where the design leaves the choice (each module's docs
 > list its own):
-> - A conversation's id is 1 to 64 bytes of printable ASCII. The host gives no
->   grammar; the daemon's ids are 20. At 64, §1.10's bound holds: a marker with
->   every receipt at its longest is at most 2 KiB beside its folder.
+> - A conversation's id is 1 to 64 bytes of printable ASCII, with no space, no
+>   `"` and no `\`. The host gives no grammar; the daemon's ids are 20. JSON
+>   writes such an id as it is, so at 64 §1.10's bound holds for every id that
+>   reads: a marker with every receipt at its longest is at most 2 KiB beside
+>   its folder (its bytes less its `cwd` as JSON writes it).
 > - A block's `rev` moves once a call that changes it, whatever the number of its
 >   ops, as the page's does.
 > - A chat block holds no values, so its provenance line (§2.2) is empty.
-> - Markdown's 16 KiB is bytes.
+> - Markdown's 16 KiB is bytes, and so is a bound markdown's 64 KiB drawn: it is
+>   cut on a character's boundary after sanitizing. Every other drawn text is
+>   capped in characters.
+> - A page's revision and each block's are 1 to 999,999,999, the last a `ver`
+>   names, in a record and in the model; a block's is at most its page's. A
+>   receipt's `base` and `rev`, and a deletion record's `rev`, are too.
+> - A page holds at most 8 sources however it is read: a call, or a record.
+> - `acc`'s `n of m` is over the elements its totals read. So `acc|head:3` of a
+>   cut input is the whole's, with what those three left out, and §3.4's table
+>   holds for `acc`; every total of a cut input (`acc` alone, `acc|count`,
+>   `acc|last`) is still no value.
+> - A page's fitted values are held to 512 KiB (§8.4) by cutting the largest to
+>   one size: a list from its far end, saying `+N more` (an end path counts its
+>   earlier elements), and a bound markdown's text too, since 24 of them are
+>   past 512 KiB with no list at all.
+> - A last good value (§3.6) keeps its `n of m`.
+> - A repeated key is refused in a source's value wherever the cut lands; the
+>   keys a skipped object holds are charged until it ends.
 > - A refusal names a key that isn't plain as `bind["tiles.cost.value"]` (§5.3).
 >   A block that isn't there is named by its op: `ops[1]: no block "tests" …`.
 > - A start path never draws fewer rows from a cut input than the whole would
