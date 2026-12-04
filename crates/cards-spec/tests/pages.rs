@@ -902,3 +902,42 @@ fn a_last_good_value_keeps_what_it_left_out() {
         assert_eq!(slot(Drawn::Live, Some(&failed), Some(&good)), Slot::NoFit(failed.clone().unwrap_err()));
     }
 }
+
+#[test]
+fn a_repeated_key_is_refused_wherever_the_cut_lands() {
+    // R1a-P2-7: an object past the element cap was read with its keys
+    // unchecked.
+    use cards_spec::page::tree::DecodeError;
+    let one = Caps { elements: 1, ..Caps::NONE };
+    let twice = |r: Result<_, DecodeError>| matches!(r, Err(DecodeError::NotJson(ref e)) if e.contains("is given twice"));
+    for text in [
+        r#"[0,{"a":1,"a":2}]"#,
+        r#"[0,{"a":1,"\u0061":2}]"#,
+        r#"[0,{"\u0061":1,"a":2}]"#,
+        r#"[0,{"é":1,"\u00e9":2}]"#,
+        r#"[0,[{"b":{"a":1,"a":2}}]]"#,
+        r#"[0,{"x":{"a":1},"y":{"a":1,"b":[{"c":1,"d":2,"c":3}]}}]"#,
+        r#"[0,{"a":{"b":1},"c":2,"a":3}]"#,
+    ] {
+        assert!(twice(decode(text, &Caps::NONE)), "{text}, whole");
+        assert!(twice(decode(text, &one)), "{text}, cut");
+    }
+    // Keys that differ, or repeat only in different objects, read either
+    // way.
+    for text in [
+        r#"[0,{"a":1,"b":2}]"#,
+        r#"[0,{"a":1},{"a":2}]"#,
+        r#"[0,{"a":{"a":1}}]"#,
+        r#"[0,{"a":1,"\u0062":2,"":3}]"#,
+        r#"[0,{"x":{"a":1},"y":{"a":1}}]"#,
+    ] {
+        assert!(decode(text, &one).is_ok(), "{text}, cut");
+        assert!(decode(text, &Caps::NONE).is_ok(), "{text}, whole");
+    }
+    // Under a source's caps: 5,000 zeroes, then the object. It is no
+    // value, not a healthy count of 5,001.
+    let text = format!("[{}{{\"a\":1,\"a\":2}}]", "0,".repeat(5_000));
+    assert!(twice(decode(&text, &Caps::SOURCE)));
+    let fine = format!("[{}{{\"a\":1,\"b\":2}}]", "0,".repeat(5_000));
+    assert_eq!(answer(&fine, "s|count"), Answer::Got(Got { value: Tree::Num(5_001.0), extent: Extent::Whole, omitted: None }));
+}
