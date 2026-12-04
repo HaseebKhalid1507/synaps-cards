@@ -315,6 +315,9 @@ impl Page {
     /// against the page (§5.4). `digest` is the call's, for its receipt.
     pub fn apply(&self, change: &Change, digest: Digest, actor: &Actor) -> Result<Applied, Error> {
         let mut page = self.edit(change, actor)?;
+        if self.rev >= super::ids::REV_MAX && page.says() != self.says() {
+            return Err(Error::new("base", format!("{} is at r{}, the last a version can name: make a new page", self.id, self.rev)));
+        }
         if page.says() == self.says() {
             return Ok(Applied { page: self.clone(), changed: false });
         }
@@ -329,9 +332,9 @@ impl Page {
             did: Did::Change,
             at_ms: actor.at_ms,
         });
-        let n = page.receipts.len();
-        if n > RECEIPTS_MAX {
-            page.receipts.drain(..n - RECEIPTS_MAX);
+        // One receipt a call: past the last 8, the oldest goes.
+        if page.receipts.len() > RECEIPTS_MAX {
+            page.receipts.remove(0);
         }
         page.check()?;
         Ok(Applied { page, changed: true })
@@ -589,9 +592,10 @@ impl Page {
                 }
                 if sel.source != SAVED && !self.sources.contains_key(&sel.source) {
                     let names = listed(self.sources.keys().map(String::as_str));
-                    let path = if chat_gone.is_none() && !touched.contains_key(&b.id) { format!("sources.{}", sel.source) } else { at(b) };
+                    // An op checks its own binds as it goes, so only the
+                    // call's sources (or a record) get here: name them.
                     return Err(Error::new(
-                        path,
+                        format!("sources.{}", sel.source),
                         format!(
                             "{}.{p} is bound to {}, which isn't a source (sources: {names}); rebind it or unbind it with null",
                             b.id, sel.source
@@ -688,7 +692,7 @@ fn patch_block(b: &Block, patch: &Patch, at: &str) -> Result<(Body, BTreeMap<Str
         let rp = format!("{at}.remove[{i}]");
         let (list, item) = r.split_once('.').expect("an item path has a dot");
         if !kind.item_lists().contains(&list) {
-            return Err(Error::new(rp, format!("a {kind} has no list of items called {list}")));
+            return Err(Error::new(rp, format!("{} has no list of items called {list}", kind.a())));
         }
         let arr = v.get_mut(list).and_then(Value::as_array_mut);
         let Some(arr) = arr.filter(|a| a.iter().any(|e| id_of(e) == Some(item))) else {
@@ -715,10 +719,8 @@ fn patch_block(b: &Block, patch: &Patch, at: &str) -> Result<(Body, BTreeMap<Str
             return Err(Error::new(ap, "isn't a list; set it instead"));
         };
         arr.extend(items.as_array().expect("an append is a list").iter().cloned());
-        if let Some(cap) = kind.rolls(last)
-            && arr.len() > cap
-        {
-            let n = arr.len() - cap;
+        if let Some(cap) = kind.rolls(last) {
+            let n = arr.len().saturating_sub(cap);
             arr.drain(..n);
         }
     }

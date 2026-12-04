@@ -201,6 +201,9 @@ impl Tree {
         match self {
             Tree::Null => Value::Null,
             Tree::Bool(b) => Value::Bool(*b),
+            // An integer as an integer (`1.0` is `1`), as the crate's
+            // canonical numbers are; any other as it reads.
+            Tree::Num(n) if n.fract() == 0.0 && n.abs() < 1e16 => Value::from(*n as i64),
             Tree::Num(n) => serde_json::Number::from_f64(*n).map_or(Value::Null, Value::Number),
             Tree::Str(s) => Value::String(s.clone()),
             Tree::Arr(a) => Value::Array(a.items.iter().map(Tree::to_value).collect()),

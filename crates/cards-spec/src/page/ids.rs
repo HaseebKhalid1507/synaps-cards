@@ -89,6 +89,10 @@ token!(
     8
 );
 
+/// The last revision a version can name: a count in this crate's grammar
+/// is at most 9 digits. A change a second would reach it in 31 years.
+pub const REV_MAX: u32 = 999_999_999;
+
 /// One revision of one incarnation (§1.1): the incarnation's 24 hex, a dot,
 /// and `rev` (`5b1e0c9a77d24f08a3c61e2d.14`). The precondition of every
 /// change and delete; to the model one opaque token.

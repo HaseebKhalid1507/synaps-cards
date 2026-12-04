@@ -17,7 +17,7 @@
 //!   or `~/…`, and which it is decides its root and whether it asks
 //!   ([`PathKind`]).
 
-use super::key_at;
+use super::{key_at, known};
 use std::collections::BTreeMap;
 
 use serde::ser::SerializeMap;
@@ -28,7 +28,7 @@ use super::ids::Def;
 use super::select::{SAVED, source_name};
 use super::small;
 use crate::Error;
-use crate::block::{join, known, object};
+use crate::block::{join, object};
 use crate::doc::{json_quote, quote};
 use crate::sanitize::refused_char;
 

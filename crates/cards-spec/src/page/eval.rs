@@ -420,15 +420,8 @@ fn member<'t>(e: V<'t>, k: &str) -> Result<Option<V<'t>>, Miss> {
             Some(i) if i < a.len => Err(Miss::Exceeds { len: a.len, read: a.items.len() }),
             _ => Ok(None),
         },
-        V::List(mut items, ext) => match index(k) {
-            Some(i) if i < items.len() => Ok(Some(items.swap_remove(i))),
-            Some(i) => match ext {
-                Ext::Cut { len } if i < len => Err(Miss::Exceeds { len, read: items.len() }),
-                Ext::Prefix { len, read } => Err(Miss::Exceeds { len, read }),
-                _ => Ok(None),
-            },
-            None => Ok(None),
-        },
+        // A list's elements are nodes and numbers: no op puts a list in a
+        // list.
         _ => Ok(None),
     }
 }

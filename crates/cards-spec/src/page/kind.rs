@@ -27,7 +27,7 @@
 //!   `marks`, `keys`, `states`, `options`) is absent, as an empty optional
 //!   string is.
 
-use super::key_at;
+use super::{key_at, known};
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::ser::SerializeMap;
@@ -37,7 +37,7 @@ use serde_json::{Map, Value};
 use super::select::{self, Selector};
 use super::small;
 use crate::Error;
-use crate::block::{Author, ItemId, Num, PlanBody, item_id, join, known, list, num, object};
+use crate::block::{Author, ItemId, Num, PlanBody, item_id, join, list, num, object};
 use crate::digest::Digest;
 use crate::doc::{json_quote, quote, string};
 use crate::sanitize::{Lines, char_len, refused_char};
@@ -245,6 +245,12 @@ impl Kind {
             Kind::Form => &["fields"],
             Kind::Markdown | Kind::Status | Kind::Log | Kind::Chat => &[],
         }
+    }
+
+    /// The kind with its article, for a refusal: `a chart`, `an actions`.
+    pub fn a(self) -> String {
+        let article = if self.as_str().starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+        format!("{article} {self}")
     }
 
     /// A list that rolls (§2.3): an append past its cap keeps the newest.
@@ -484,7 +490,7 @@ pub struct Row {
 
 impl Serialize for Row {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let mut m = s.serialize_map(Some(1 + self.cells.len()))?;
+        let mut m = s.serialize_map(None)?;
         m.serialize_entry("id", &self.id)?;
         for (k, v) in &self.cells {
             m.serialize_entry(k, v)?;
@@ -758,7 +764,7 @@ impl Body {
         if n > max {
             return Err(Error::new(
                 path,
-                format!("over {max} bytes for a {kind} (got {n}, normalized); shorten it or split it over blocks"),
+                format!("over {max} bytes for {} (got {n}, normalized); shorten it or split it over blocks", kind.a()),
             ));
         }
         Ok(body)

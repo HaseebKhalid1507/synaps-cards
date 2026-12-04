@@ -17,21 +17,21 @@
 //! has `profile: null`; a lost create receipt is `{"lost":true}` and a
 //! rebuilt identity record says `"recovered":true` (§1.4's table).
 
-use super::key_at;
+use super::{key_at, known};
 use std::collections::BTreeMap;
 
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 
-use super::ids::{BindId, Conv, Inc, StoreId};
+use super::ids::{BindId, Conv, Inc, REV_MAX, StoreId};
 use super::kind::{Bound, Kind};
 use super::model::{Block, ChatBinding, Did, Owner, Page, Receipt, Sourced, WAS_MAX, Who, Writer};
 use super::select::Selector;
 use super::source::{FROMS, Source};
 use super::{BLOCK_TITLE_MAX, BLOCKS_MAX, FORMAT, PageId, RECEIPTS_MAX, SAVED_MAX_BYTES, SPAN_MAX, SPAN_MIN, SUB_MAX, TITLE_MAX, small};
 use crate::Error;
-use crate::block::{BlockId, block_id, join, known, object};
+use crate::block::{BlockId, block_id, join, object};
 use crate::digest::Digest;
 use crate::doc::{json_quote, string};
 use crate::sanitize::Lines;
@@ -221,7 +221,10 @@ pub fn page(v: &Value) -> Result<Page, Error> {
         inc,
         title,
         sub,
-        rev: u32_of(o, "rev", "", 1)?,
+        rev: match u32_of(o, "rev", "", 1)? {
+            r if r > REV_MAX => return Err(Error::new("rev", format!("at most {REV_MAX}"))),
+            r => r,
+        },
         updated_ms: u64_of(o, "updated_ms", "")?,
         owner: owner(o.get("owner"), "owner")?,
         writer,

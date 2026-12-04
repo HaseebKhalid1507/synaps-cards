@@ -203,8 +203,20 @@ fn num_text(x: f64) -> String {
     Num::parse(&serde_json::Value::from(x)).and_then(|n| serde_json::to_string(&n).ok()).unwrap_or_default()
 }
 
+/// A value as compact JSON, its numbers in canonical form (`2`, not `2.0`).
 fn compact(t: &Tree) -> String {
-    t.to_value().to_string()
+    match t {
+        Tree::Null => "null".into(),
+        Tree::Bool(b) => b.to_string(),
+        Tree::Num(x) => num_text(*x),
+        Tree::Str(s) => serde_json::to_string(s).unwrap_or_default(),
+        Tree::Arr(a) => format!("[{}]", a.items.iter().map(compact).collect::<Vec<_>>().join(",")),
+        Tree::Obj(o) => {
+            let kv: Vec<String> =
+                o.iter().map(|(k, v)| format!("{}:{}", serde_json::to_string(k).unwrap_or_default(), compact(v))).collect();
+            format!("{{{}}}", kv.join(","))
+        }
+    }
 }
 
 fn state(s: &str, words: &[&'static str], neutral: &'static str, map: &BTreeMap<String, String>) -> &'static str {

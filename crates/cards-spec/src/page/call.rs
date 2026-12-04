@@ -429,7 +429,7 @@ fn list(v: &Value) -> Result<Call, Error> {
     match v {
         Value::Bool(true) => Ok(Call::List { after: None }),
         Value::Object(o) => {
-            crate::block::known(o, &["after"], "list", "list takes after")?;
+            super::known(o, &["after"], "list", "list takes after")?;
             Ok(Call::List { after: Some(super::page_id(o.get("after"), "list.after")?) })
         }
         _ => Err(Error::new("list", "must be true, or {\"after\":<page id>} for the next 16")),
@@ -456,7 +456,7 @@ fn read(v: &Value) -> Result<ReadWhat, Error> {
             Ok(ReadWhat::Blocks(ids))
         }
         Value::Object(o) => {
-            crate::block::known(o, &["block", "after"], "read", "a part takes block and after")?;
+            super::known(o, &["block", "after"], "read", "a part takes block and after")?;
             let block = block_id(o.get("block"), "read.block")?;
             let after = match o.get("after").and_then(Value::as_str) {
                 Some(a) if !a.is_empty() && a.len() <= 24 => a.to_string(),
@@ -476,14 +476,11 @@ fn after(v: &Value, path: &str) -> Result<After, Error> {
     if v == "" { Ok(After::First) } else { block_id(Some(v), path).map(After::Block) }
 }
 
-/// A patch's or a bind's path: `seg(.seg){0,2}`.
+/// A patch's or a bind's path: `seg(.seg){0,2}`, each segment a field or
+/// an item's id. Every field of every kind is a valid item id
+/// (`[a-z0-9][a-z0-9_-]{0,23}`), so one grammar reads both.
 pub fn path_ok(p: &str) -> bool {
-    let segs: Vec<&str> = p.split('.').collect();
-    segs.len() <= 3
-        && segs.iter().all(|s| {
-            let field = !s.is_empty() && s.len() <= 16 && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
-            field || ItemId::parse(s).is_some()
-        })
+    p.split('.').count() <= 3 && p.split('.').all(|s| ItemId::parse(s).is_some())
 }
 
 fn path_key(k: &str, path: &str) -> Result<String, Error> {
@@ -505,7 +502,7 @@ fn op(v: &Value, path: &str, offer: &Offer) -> Result<Op, Error> {
         "put" => put(o, path, offer),
         "patch" => patch(o, path),
         "move" => {
-            crate::block::known(o, &["op", "id", "after"], path, "move takes id and after")?;
+            super::known(o, &["op", "id", "after"], path, "move takes id and after")?;
             let id = block_id(o.get("id"), &join(path, "id"))?;
             let Some(a) = o.get("after") else {
                 return Err(Error::new(join(path, "after"), "required: a block's id, or \"\" for first"));
@@ -513,7 +510,7 @@ fn op(v: &Value, path: &str, offer: &Offer) -> Result<Op, Error> {
             Ok(Op::Move { id, after: after(a, &join(path, "after"))? })
         }
         "remove" => {
-            crate::block::known(o, &["op", "id", "ids"], path, "remove takes id or ids")?;
+            super::known(o, &["op", "id", "ids"], path, "remove takes id or ids")?;
             match (o.get("id"), o.get("ids")) {
                 (Some(_), Some(_)) => Err(Error::new(join(path, "ids"), "give id or ids, not both")),
                 (Some(id), None) => Ok(Op::Remove { ids: vec![block_id(Some(id), &join(path, "id"))?] }),
@@ -552,7 +549,7 @@ fn binds(v: &Value, path: &str, nulls: bool) -> Result<BTreeMap<String, Option<S
 }
 
 fn put(o: &Map<String, Value>, path: &str, offer: &Offer) -> Result<Op, Error> {
-    crate::block::known(
+    super::known(
         o,
         &["op", "id", "kind", "title", "span", "after", "body", "bind"],
         path,
@@ -601,7 +598,7 @@ pub(crate) fn check_binds(body: &Body, bind: &BTreeMap<String, Selector>, path: 
             let why = if super::model::binds_pattern(kind, p) {
                 format!("{p} names no item of this {kind}; add it first, or bind an item it has")
             } else {
-                format!("a {kind} can't bind {p}; it binds {}", kind.binds())
+                format!("{} can't bind {p}; it binds {}", kind.a(), kind.binds())
             };
             return Err(Error::new(at, why));
         }
@@ -610,7 +607,7 @@ pub(crate) fn check_binds(body: &Body, bind: &BTreeMap<String, Selector>, path: 
 }
 
 fn patch(o: &Map<String, Value>, path: &str) -> Result<Op, Error> {
-    crate::block::known(
+    super::known(
         o,
         &["op", "id", "set", "append", "remove", "order", "bind", "title", "span"],
         path,
@@ -777,7 +774,12 @@ impl Envelope {
         if tail != ")" {
             return None;
         }
-        if let Some((n, word)) = decimal(head).filter(|(_, w)| *w == " pages" || *w == " page")
+        // A list counts from 0: a folder with no pages.
+        let count = match head.strip_prefix('0') {
+            Some(rest) => Some((0, rest)),
+            None => decimal(head),
+        };
+        if let Some((n, word)) = count.filter(|(_, w)| *w == " pages" || *w == " page")
             && (word == " page") == (n == 1)
         {
             return Some(Envelope::Listed { n, catalog, digest });

@@ -202,3 +202,13 @@ pub(crate) fn key_at(path: &str, k: &str) -> String {
     let q = crate::key_path(k);
     if q.starts_with('"') { format!("{path}[{q}]") } else { crate::block::join(path, &q) }
 }
+
+/// The first key of `o` (in byte order) not in `keys`, refused with what
+/// the object takes: `crate::block::known`, with the key spelled as
+/// [`key_at`] spells it.
+pub(crate) fn known(o: &serde_json::Map<String, serde_json::Value>, keys: &[&str], path: &str, teach: &str) -> Result<(), Error> {
+    match crate::first_key(o, |k, _| !keys.contains(&k)) {
+        Some(k) => Err(Error::new(key_at(path, k), format!("unknown key; {teach}"))),
+        None => Ok(()),
+    }
+}
