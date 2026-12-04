@@ -325,6 +325,16 @@ case(
     design='ops[0].kind: this cards doesn\'t make "chart" yet (it makes: markdown, stats, status)',
 )
 
+step = lambda i: {"id": f"s{i:02d}-" + "x" * 20, "label": rep("L", 100), "state": "done", "note": rep("n", 80)}
+case("a plan over 4 KiB", create(put("pl", "plan", {"steps": [step(i) for i in range(20)]})), create(put("pl", "plan", {"steps": [step(i) for i in range(12)]})))
+big_button = lambda i: {"id": f"b{i}", "label": rep("L", 40), "note": rep("n", 160), "do": {"tell": rep("t", 500)}}
+case(
+    "an actions body over 4 KiB",
+    change(put("acts", "actions", {"buttons": [big_button(i) for i in range(6)]})),
+    change(put("acts", "actions", {"buttons": [big_button(i) for i in range(4)]})),
+    setup=WITH_CHAT,
+)
+
 # ── Records ───────────────────────────────────────────────────────────────
 
 case("a newer page record", None, None, setup=[create(md("a"))], record=[["/format", 2]])

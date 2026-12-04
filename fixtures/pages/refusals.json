@@ -3448,6 +3448,642 @@
    "error": "ops[0].kind: this cards doesn't make \"chart\" yet (it makes: markdown, stats, status)"
   },
   {
+   "about": "a plan over 4 KiB",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "pl",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "s00-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s01-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s02-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s03-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s04-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s05-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s06-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s07-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s08-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s09-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s10-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s11-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s12-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s13-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s14-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s15-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s16-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s17-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s18-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s19-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "pl",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "s00-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s01-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s02-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s03-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s04-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s05-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s06-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s07-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s08-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s09-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s10-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s11-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body: over 4096 bytes for a plan (got 5011, normalized); shorten it or split it over blocks"
+  },
+  {
+   "about": "an actions body over 4 KiB",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "chat",
+       "kind": "chat",
+       "body": {
+        "session": "self"
+       }
+      }
+     ]
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "acts",
+      "kind": "actions",
+      "body": {
+       "buttons": [
+        {
+         "id": "b0",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "note": {
+          "$repeat": "n",
+          "n": 160
+         },
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        },
+        {
+         "id": "b1",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "note": {
+          "$repeat": "n",
+          "n": 160
+         },
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        },
+        {
+         "id": "b2",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "note": {
+          "$repeat": "n",
+          "n": 160
+         },
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        },
+        {
+         "id": "b3",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "note": {
+          "$repeat": "n",
+          "n": 160
+         },
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        },
+        {
+         "id": "b4",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "note": {
+          "$repeat": "n",
+          "n": 160
+         },
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        },
+        {
+         "id": "b5",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "note": {
+          "$repeat": "n",
+          "n": 160
+         },
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "acts",
+      "kind": "actions",
+      "body": {
+       "buttons": [
+        {
+         "id": "b0",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "note": {
+          "$repeat": "n",
+          "n": 160
+         },
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        },
+        {
+         "id": "b1",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "note": {
+          "$repeat": "n",
+          "n": 160
+         },
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        },
+        {
+         "id": "b2",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "note": {
+          "$repeat": "n",
+          "n": 160
+         },
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        },
+        {
+         "id": "b3",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "note": {
+          "$repeat": "n",
+          "n": 160
+         },
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body: over 4096 bytes for an actions (got 4609, normalized); shorten it or split it over blocks"
+  },
+  {
    "about": "a newer page record",
    "setup": [
     {

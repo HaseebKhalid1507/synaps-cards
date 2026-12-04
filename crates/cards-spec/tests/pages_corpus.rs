@@ -416,3 +416,57 @@ fn the_page_message() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Every unknown-key refusal teaches the keys its object takes: the teach
+/// line of each `known(o, &[keys], path, teach)` names exactly those keys
+/// (an `op` key, which the op is chosen by, is left out of it).
+#[test]
+fn every_unknown_key_teaches_exactly_the_keys_it_takes() {
+    let files = [
+        include_str!("../src/page/call.rs"),
+        include_str!("../src/page/kind.rs"),
+        include_str!("../src/page/record.rs"),
+        include_str!("../src/page/source.rs"),
+    ];
+    let mut checked = 0;
+    let mut wrong = Vec::new();
+    for text in files {
+        // Each call, its whitespace folded: `known(o, &[..], path, "teach")`.
+        let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut rest = flat.as_str();
+        while let Some(i) = rest.find("known(") {
+            rest = &rest[i + 6..];
+            let Some(a) = rest.find("&[") else { break };
+            let Some(b) = rest[a..].find(']') else { break };
+            let keys: std::collections::BTreeSet<String> = rest[a + 2..a + b]
+                .split(',')
+                .map(|k| k.trim().trim_matches('"').to_string())
+                .filter(|k| !k.is_empty() && k != "op" && k != "from")
+                .collect();
+            let after = &rest[a + b..];
+            let Some(q) = after.find('"') else { break };
+            let Some(e) = after[q + 1..].find('"') else { break };
+            let teach = &after[q + 1..q + 1 + e];
+            if keys.is_empty() || !teach.contains(' ') {
+                continue;
+            }
+            let list = [" takes ", " is ", " maps "].iter().find_map(|w| teach.split_once(w).map(|(_, l)| l)).unwrap_or(teach);
+            let list = list.trim_end_matches(" alone").trim_end_matches(" to a row's keys");
+            let said: std::collections::BTreeSet<String> = list
+                .replace(", or ", ", ")
+                .replace(" and ", ", ")
+                .replace(" or ", ", ")
+                .split(", ")
+                .map(|w| w.trim().to_string())
+                .filter(|w| !w.is_empty())
+                .collect();
+            checked += 1;
+            if said != keys {
+                wrong.push(format!("{teach:?} teaches {said:?}, takes {keys:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    println!("every_unknown_key_teaches_exactly_the_keys_it_takes: {checked} objects");
+    assert!(checked > 30, "{checked}");
+}
