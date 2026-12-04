@@ -638,3 +638,195 @@ fn a_users_hold() {
     let e = t.call(make("a", "Again")).unwrap_err();
     assert_eq!(e, "cards_page: the user deleted page a. Don't make it again unless they ask; a new page needs another id");
 }
+
+// ── Round 2 (Shady, review of #19) ────────────────────────────────────────
+
+/// P2-1: a delete, then the user's restore, then the delete's late retry,
+/// at the last revision but one and at the last (§1.10, §5.4). One below,
+/// the restore moves to the last and the retry is `restored since`. At the
+/// last, the restore is refused, so the retry finds the page still deleted
+/// and answers from its record; it never deletes the page again.
+#[test]
+fn a_restore_at_the_last_revision_then_the_deletes_late_retry() {
+    use cards_spec::page::ids::REV_MAX;
+    for (id, rev) in [("below", REV_MAX - 1), ("last", REV_MAX)] {
+        let mut t = t();
+        t.ok(make(id, "A"));
+        let pid = PageId::parse(id).unwrap();
+        let ver = t.store(|s| {
+            let mut p = s.read_page(&pid).unwrap();
+            p.rev = rev;
+            s.write_page(&p).unwrap();
+            p.ver()
+        });
+        let d = delete(id, &ver.to_string());
+        assert!(t.ok(d.clone()).starts_with(&format!("ok {id} deleted")));
+        let inc = ver.inc;
+        let restored = t.store(|s| s.restore(&inc));
+        let r = t.ok(d);
+        if rev < REV_MAX {
+            restored.unwrap();
+            assert_eq!(t.page(id).unwrap().rev, REV_MAX);
+            assert_eq!(line2(&r), "already applied · restored since", "{r}");
+            assert!(t.page(id).is_some());
+        } else {
+            assert!(restored.is_err(), "a restore with no revision to move to");
+            assert!(r.starts_with(&format!("ok {id} deleted")), "{r}");
+            assert_eq!(line2(&r), "already applied", "{r}");
+            assert!(t.page(id).is_none());
+            assert_eq!(t.store(|s| s.gone_of(&inc).map(|g| g.receipts.len())), Some(1), "deleted once");
+        }
+    }
+}
+
+/// P2-4: a create, then an agent's delete, then `.gone/` can't be listed,
+/// then the retry (§5.4). The write is refused and nothing is made: an
+/// unlistable folder isn't an empty one. Once it lists again, the retry is
+/// answered from the deletion record.
+#[test]
+fn a_create_retried_while_the_deletion_records_cant_be_listed() {
+    use std::os::unix::fs::PermissionsExt;
+    if sys::uid() == 0 {
+        return;
+    }
+    let mut t = t();
+    let c = make("a", "A");
+    let v = base(&t.ok(c.clone()));
+    t.ok(delete("a", &v));
+    let gone = t.tmp.0.join(".synaps-cli/pages/.gone");
+    std::fs::set_permissions(&gone, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let r = t.call(c.clone());
+    std::fs::set_permissions(&gone, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let e = r.expect_err("a create made while the deletion records couldn't be listed");
+    assert!(e.starts_with("cards_page: couldn't store the page (Permission denied"), "{e}");
+    assert!(e.ends_with("; nothing changed"), "{e}");
+    assert!(t.page("a").is_none());
+    let r = t.ok(c);
+    assert!(r.starts_with(&format!("ok a r1 already applied base={v}")), "{r}");
+    assert!(line2(&r).starts_with("already applied · that page was deleted "), "{r}");
+    assert!(t.page("a").is_none());
+}
+
+/// P2-6: a create, then its delete, then the id made again by another
+/// create, then the first create's retry (§5.4). It answers what became of
+/// the page it made, with that page's version, from the deletion record and
+/// from a marker; the new page is untouched.
+#[test]
+fn a_create_then_its_delete_then_the_id_made_again_then_the_retry() {
+    for purge in [false, true] {
+        let mut t = t();
+        let c = make("a", "A");
+        let v = base(&t.ok(c.clone()));
+        t.ok(delete("a", &v));
+        if purge {
+            let inc = t.store(|s| s.gone().next().unwrap().inc);
+            assert!(matches!(t.store(|s| s.purge(&inc)).unwrap(), Purged::Removed { .. }));
+        }
+        let vb = base(&t.ok(make("a", "B")));
+        let b_before = t.page("a").unwrap();
+        let r = t.call(c.clone()).unwrap_or_else(|e| panic!("purged: {purge}: {e}"));
+        assert!(r.starts_with(&format!("ok a r1 already applied base={v}")), "purged: {purge}: {r}");
+        assert!(line2(&r).starts_with("already applied · that page was deleted "), "{r}");
+        assert_eq!(line2(&r).ends_with(" and removed for good"), purge, "{r}");
+        assert_eq!(t.page("a").unwrap(), b_before, "the new page was touched");
+        assert_eq!(t.page("a").unwrap().ver().to_string(), vb);
+    }
+}
+
+/// P2-6, with the new page in another folder: the retry from the first
+/// page's folder and conversation answers its fate and never names the new
+/// one; from the new page's folder, or from another conversation, the
+/// receipt isn't theirs.
+#[test]
+fn a_create_retried_after_the_id_went_to_another_folder() {
+    let mut t = t();
+    let c = make("a", "A");
+    let v = base(&t.ok(c.clone()));
+    t.ok(delete("a", &v));
+    let y = t.tmp.0.join("Projects/y").to_string_lossy().into_owned();
+    t.call_as("s2", &y, make("a", "B")).unwrap();
+    let b_before = t.page("a").unwrap();
+    let r = t.call(c.clone()).unwrap();
+    assert!(r.starts_with(&format!("ok a r1 already applied base={v}")), "{r}");
+    assert!(!r.contains("Projects/y"), "{r}");
+    let e = t.call_as("s1", &y, c.clone()).unwrap_err();
+    assert_eq!(e, "cards_page: page a exists. read it, then change it with its base");
+    let x = t.cwd.clone();
+    let e = t.call_as("s3", &x, c).unwrap_err();
+    assert_eq!(e, "cards_page: page a belongs to ~/Projects/y; use another id");
+    assert_eq!(t.page("a").unwrap(), b_before);
+}
+
+/// Each part a read gives, its lines after the first, is inside 6 KiB.
+fn inside(r: &str) {
+    let body = r.split_once('\n').map_or("", |(_, b)| b);
+    assert!(body.len() <= text::BLOCKS_MAX, "{} bytes", body.len());
+}
+
+/// Read a block alone, part by part, to the end: its text, and the parts.
+fn read_all(t: &mut T, page: &str, block: &str) -> (String, usize) {
+    let mut r = t.ok(json!({ "page": page, "read": [block] }));
+    let mut got = String::new();
+    let mut parts = 0;
+    loop {
+        parts += 1;
+        assert!(parts < 100, "no end");
+        inside(&r);
+        let lines: Vec<&str> = r.lines().collect();
+        let b: Value = serde_json::from_str(lines[1]).unwrap();
+        got.push_str(b["body"]["text"].as_str().unwrap());
+        match lines.iter().find_map(|l| l.strip_prefix("more: ")) {
+            Some(next) => {
+                let mut next: Value = serde_json::from_str(next).unwrap();
+                next["page"] = json!(page);
+                r = t.ok(next);
+            }
+            None => return (got, parts),
+        }
+    }
+}
+
+/// P2-7: one long line (§5.3). A markdown block of one 8 KiB line, of
+/// characters JSON escapes, of multi-byte ones, and a long line among short
+/// ones: each comes in parts inside 6 KiB that give back every byte.
+#[test]
+fn a_long_line_comes_in_parts_inside_the_bound() {
+    let mut t = t();
+    let texts = [
+        "x".repeat(8192),
+        "\"\\".repeat(3000),
+        "é".repeat(5000),
+        "日本".repeat(2500),
+        format!("short\n{}\nend\n", "y".repeat(9000)),
+        format!("{}\n{}", "z".repeat(5000), "w".repeat(5000)),
+    ];
+    for (n, text) in texts.iter().enumerate() {
+        let id = format!("t{n}");
+        t.ok(json!({ "page": id, "title": "Long", "ops": [{ "op": "put", "id": "m", "kind": "markdown", "body": { "text": text } }] }));
+        let (got, parts) = read_all(&mut t, &id, "m");
+        assert_eq!(&got, text, "text {n}");
+        assert!(parts >= 2, "text {n}: {parts}");
+    }
+}
+
+/// P2-7: an oversized block among others. None is dropped: each is given,
+/// or named with the call that reads it; the whole is inside 6 KiB.
+#[test]
+fn an_oversized_block_among_others_drops_none() {
+    let mut t = t();
+    let text: String = (0..200).map(|i| format!("line {i} of a long note, which runs on for a while\n")).collect();
+    let mut ops = vec![json!({ "op": "put", "id": "long", "kind": "markdown", "body": { "text": text } })];
+    for k in 0..10 {
+        ops.push(json!({ "op": "put", "id": format!("s{k}"), "kind": "stats", "body": { "tiles": [{ "id": "a", "label": "A", "value": "1" }] } }));
+    }
+    t.ok(json!({ "page": "p", "title": "Many", "ops": ops }));
+    let ids: Vec<String> = std::iter::once("long".to_string()).chain((0..10).map(|k| format!("s{k}"))).collect();
+    let r = t.ok(json!({ "page": "p", "read": ids }));
+    inside(&r);
+    for id in &ids {
+        let given = r.lines().any(|l| l.starts_with(&format!("{{\"id\":\"{id}\"")));
+        let named = r.lines().any(|l| l.starts_with(&format!("{id} not shown (")) && l.ends_with(&format!("read [\"{id}\"] alone")));
+        assert!(given ^ named, "{id}: given {given}, named {named}\n{r}");
+    }
+    assert!(r.lines().any(|l| l.starts_with("long not shown (11 KiB)")), "{r}");
+}

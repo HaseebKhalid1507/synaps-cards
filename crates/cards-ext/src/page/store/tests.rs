@@ -123,10 +123,12 @@ fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
-/// What the records say, the index aside: a store's truth.
+/// What the records say, the index aside: a store's truth, the trash and
+/// what it keeps among it (Shady P3-2: a deleted page's payload is part of
+/// the state a crash must keep).
 fn truth(root: &Path) -> BTreeMap<String, Vec<u8>> {
     // `store.json` aside too: each setup mints its own store id.
-    tree(root).into_iter().filter(|(k, _)| k != INDEX && k != STORE && !k.starts_with(".trash/") && k != ".trash/").collect()
+    tree(root).into_iter().filter(|(k, _)| k != INDEX && k != STORE).collect()
 }
 
 fn temporaries(root: &Path) -> Vec<String> {
@@ -155,12 +157,48 @@ enum Write {
 
 fn setup(t: &Tmp, h: &Hand) -> Inc {
     let mut s = open(t, h);
-    let (i, p) = made("a", "A", 1);
-    s.create(&i, &p).unwrap();
-    let (i, p) = made("b", "B", 2);
-    s.create(&i, &p).unwrap();
+    let root = t.0.join("pages");
+    for (id, title, n) in [("a", "A", 1), ("b", "B", 2)] {
+        let (i, p) = made(id, title, n);
+        s.create(&i, &p).unwrap();
+        // Each page's payload, recognizable: kept values, and a file its
+        // scripts wrote.
+        s.save(&pid(id), &saved(i.inc, 7)).unwrap();
+        std::fs::write(root.join(id).join(DATA).join("note.txt"), note(id)).unwrap();
+    }
     s.delete(&pid("b"), By::User, None).unwrap();
-    i.inc
+    Inc::mint([2; 12])
+}
+
+fn note(id: &str) -> Vec<u8> {
+    format!("{id}'s own data, written by its scripts\n").into_bytes()
+}
+
+/// The payload's invariant, held apart from what the implementation's own
+/// whole run gives (Shady P3-2): each seeded page's kept values and data
+/// file are in exactly one place, its folder or its trash folder, as they
+/// were seeded (a's values, or the `Save` write's).
+fn payload_holds(root: &Path, w: Write, k: usize) {
+    for (id, n) in [("a", 1u8), ("b", 2)] {
+        let inc = Inc::mint([n; 12]);
+        let places: Vec<PathBuf> = [root.join(id), root.join(TRASH).join(inc.to_string())]
+            .into_iter()
+            .filter(|d| {
+                std::fs::read(d.join(IDENT))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                    .and_then(|v| Ident::parse(&v).ok())
+                    .is_some_and(|i| i.inc == inc)
+            })
+            .collect();
+        assert_eq!(places.len(), 1, "{w:?} at {k}: {id}'s incarnation is in {places:?}");
+        let d = &places[0];
+        assert_eq!(std::fs::read(d.join(DATA).join("note.txt")).ok(), Some(note(id)), "{w:?} at {k}: {id}'s data");
+        let kept = std::fs::read(d.join(SAVED)).unwrap();
+        let seeded = serde_json::to_vec(&saved(inc, 7)).unwrap();
+        let saved_now = serde_json::to_vec(&saved(inc, 8)).unwrap();
+        assert!(kept == seeded || (id == "a" && matches!(w, Write::Save) && kept == saved_now), "{w:?} at {k}: {id}'s kept values");
+    }
 }
 
 fn saved(inc: Inc, n: u32) -> Saved {
@@ -177,22 +215,24 @@ fn saved(inc: Inc, n: u32) -> Saved {
     Saved { inc, sgen: u64::from(n), forms }
 }
 
-fn write(s: &mut Store, w: Write, b_inc: Inc) -> Result<(), StoreError> {
+/// The write, and the warning its result carries (§1.4: a folder's sync
+/// that failed after the commit is said).
+fn write(s: &mut Store, w: Write, b_inc: Inc) -> Result<Option<String>, StoreError> {
     match w {
         Write::Create => {
             let (i, p) = made("c", "C", 3);
-            s.create(&i, &p).map(drop)
+            s.create(&i, &p).map(|c| c.warning)
         }
         Write::Change => {
             let p = s.read_page(&pid("a")).unwrap();
-            s.write_page(&changed(&p, "A2")).map(drop)
+            s.write_page(&changed(&p, "A2")).map(|c| c.warning)
         }
         Write::Save => {
             let inc = s.entry(&pid("a")).unwrap().inc;
-            s.save(&pid("a"), &saved(inc, 1)).map(drop)
+            s.save(&pid("a"), &saved(inc, 8)).map(|c| c.warning)
         }
-        Write::Delete => s.delete(&pid("a"), By::Agent, None).map(drop),
-        Write::Restore => s.restore(&b_inc).map(drop),
+        Write::Delete => s.delete(&pid("a"), By::Agent, None).map(|d| d.committed.warning),
+        Write::Restore => s.restore(&b_inc).map(|c| c.warning),
     }
 }
 
@@ -243,6 +283,7 @@ fn a_crash_at_every_step_of_every_write_leaves_the_old_state_or_the_new() {
                 diff(&before, &after, &now)
             );
             assert!(temporaries(&root).is_empty(), "{w:?} at {k}: {:?}", temporaries(&root));
+            payload_holds(&root, w, k);
             let index = std::fs::read(root.join(INDEX)).unwrap();
             drop(s);
             let mut s = open(&t, &h);
@@ -297,7 +338,7 @@ fn a_failure_before_the_commit_changes_nothing_and_after_it_is_ok() {
             let r = write(&mut s, w, b);
             let at = steps.lock().unwrap().get(k - 1).cloned();
             let Some((step, path)) = at else {
-                assert!(r.is_ok());
+                assert!(matches!(r, Ok(None)), "{w:?}: {r:?}");
                 break;
             };
             match r {
@@ -313,9 +354,11 @@ fn a_failure_before_the_commit_changes_nothing_and_after_it_is_ok() {
                     );
                     seen.0 += 1;
                 }
-                Ok(()) => {
+                Ok(warning) => {
                     if step == Step::SyncDir {
                         assert!(s.unsynced(), "{w:?} at {k}: {path:?}");
+                        let warning = warning.unwrap_or_else(|| panic!("{w:?} at {k}: {path:?}'s sync failed and the result doesn't say"));
+                        assert!(warning.starts_with("Stored, but the disk didn't confirm it ("), "{warning}");
                         s.check().unwrap();
                         assert!(!s.unsynced(), "{w:?} at {k}: the next check syncs");
                         seen.1 += 1;
@@ -324,6 +367,7 @@ fn a_failure_before_the_commit_changes_nothing_and_after_it_is_ok() {
                     }
                     drop(s);
                     let _ = open(&t, &h);
+                    payload_holds(&root, w, k);
                     let now = truth(&root);
                     assert!(
                         now == after,
@@ -492,8 +536,8 @@ fn a_newer_format_of_each_record_is_left_alone() {
     assert!(
         matches!(Store::open(&t.0, None, Arc::new(h.clone()), None), Err(OpenError::NotAStore(m)) if m.contains("newer cards (format 2)"))
     );
-    // ident.json, page.json
-    for name in [IDENT, PAGE] {
+    // ident.json, page.json, saved.json
+    for name in [IDENT, PAGE, SAVED] {
         let t = Tmp::new("newer-page");
         setup(&t, &h);
         let root = t.0.join("pages");
@@ -789,4 +833,371 @@ fn the_horizon_clock_is_named() {
     let a = sys::mono_ms();
     std::thread::sleep(std::time::Duration::from_millis(20));
     assert!(sys::mono_ms() >= a + 20);
+}
+
+// ── Round 2 (Shady, review of #19) ────────────────────────────────────────
+
+/// Not root: a mode then stops this process as it stops a user's.
+fn modes_bind() -> bool {
+    sys::uid() != 0
+}
+
+fn chmod(p: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn gone_record(root: &Path, inc: &Inc) -> Gone {
+    Gone::parse(&serde_json::from_slice(&std::fs::read(root.join(GONE).join(format!("{inc}.json"))).unwrap()).unwrap()).unwrap()
+}
+
+/// The store's files, the index and the lock aside: what a refused write,
+/// or a record left alone, must not move.
+fn files(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    tree(root).into_iter().filter(|(k, _)| k != INDEX).collect()
+}
+
+/// P2-1: a restore moves `rev` (§1.10), so at the last revision there is
+/// no next one: it is refused before its commit and nothing moves. One
+/// below, it moves to the last. A record found `restoring` at the last
+/// revision (no build of this one writes it) goes back to `gone`, its
+/// folder in the trash.
+#[test]
+fn a_restore_needs_a_revision_to_move_to() {
+    for (rev, restores) in [(REV_MAX - 1, true), (REV_MAX, false)] {
+        let t = Tmp::new("revmax");
+        let h = hand();
+        let root = t.0.join("pages");
+        let mut s = open(&t, &h);
+        let (i, mut p) = made("a", "A", 1);
+        p.rev = rev;
+        s.create(&i, &p).unwrap();
+        s.delete(&pid("a"), By::User, None).unwrap();
+        let before = files(&root);
+        let r = s.restore(&i.inc);
+        if restores {
+            r.unwrap();
+            assert_eq!(s.read_page(&pid("a")).unwrap().rev, REV_MAX);
+            continue;
+        }
+        match r {
+            Err(StoreError::Refused(m)) => assert!(m.contains("last revision"), "{m}"),
+            other => panic!("a restore at r{rev}: {other:?}"),
+        }
+        assert_eq!(files(&root), before, "a refused restore moved something");
+        assert_eq!(s.gone_of(&i.inc).unwrap().state, GoneState::Gone);
+        drop(s);
+        let s = open(&t, &h);
+        assert!(s.entry(&pid("a")).is_none());
+        assert_eq!(files(&root), before);
+    }
+    // Recovery: `restoring` at the last revision, the folder in the trash.
+    let t = Tmp::new("revmax-restoring");
+    let h = hand();
+    let root = t.0.join("pages");
+    let mut s = open(&t, &h);
+    let (i, mut p) = made("a", "A", 1);
+    p.rev = REV_MAX;
+    s.create(&i, &p).unwrap();
+    s.delete(&pid("a"), By::User, None).unwrap();
+    drop(s);
+    let g = gone_record(&root, &i.inc);
+    std::fs::write(
+        root.join(GONE).join(format!("{}.json", i.inc)),
+        serde_json::to_vec(&Gone { state: GoneState::Restoring, ..g }).unwrap(),
+    )
+    .unwrap();
+    let page_before = std::fs::read(root.join(TRASH).join(i.inc.to_string()).join(PAGE)).unwrap();
+    let s = open(&t, &h);
+    assert!(s.entry(&pid("a")).is_none(), "a restore with no revision to move to was finished");
+    assert_eq!(s.gone_of(&i.inc).unwrap().state, GoneState::Gone);
+    assert_eq!(std::fs::read(root.join(TRASH).join(i.inc.to_string()).join(PAGE)).unwrap(), page_before);
+}
+
+/// P2-2: a newer `saved.json` (§1.4, §1.7). The page is unsupported, and
+/// the record stays where it is, as it is: not set aside, not replaced,
+/// across the index's loss and a restart.
+#[test]
+fn a_newer_saved_record_leaves_the_page_unsupported_and_untouched() {
+    let t = Tmp::new("newer-saved");
+    let h = hand();
+    setup(&t, &h);
+    let root = t.0.join("pages");
+    let inc = Inc::mint([1; 12]);
+    let newer = json!({ "format": 2, "id": "a", "inc": inc, "kept": { "f": 1 } }).to_string();
+    std::fs::write(root.join("a").join(SAVED), &newer).unwrap();
+    let before = tree(&root.join("a"));
+    for lose_index in [false, true] {
+        if lose_index {
+            std::fs::remove_file(root.join(INDEX)).unwrap();
+        }
+        let s = open(&t, &h);
+        let e = s.entry(&pid("a")).unwrap();
+        assert_eq!((e.state.clone(), e.inc), (State::Unsupported(2), inc), "index lost: {lose_index}");
+        drop(s);
+        assert_eq!(tree(&root.join("a")), before, "index lost: {lose_index}: the newer record was moved");
+        assert_eq!(std::fs::read_to_string(root.join("a").join(SAVED)).unwrap(), newer);
+    }
+}
+
+/// P2-2: the identity missing or unreadable beside a newer page record.
+/// The page is unsupported, with the `id` and `inc` the newer record names
+/// (§1.4: those keys keep their meaning in every format), and nothing is
+/// written, rebuilt or set aside, across the index's loss and a restart.
+#[test]
+fn a_lost_identity_beside_a_newer_page_record_is_unsupported_and_untouched() {
+    for ident in [None, Some("not json")] {
+        let t = Tmp::new("newer-page-noident");
+        let h = hand();
+        setup(&t, &h);
+        let root = t.0.join("pages");
+        let inc = Inc::mint([1; 12]);
+        let newer = json!({ "format": 2, "id": "a", "inc": inc, "rows": [] }).to_string();
+        std::fs::write(root.join("a").join(PAGE), &newer).unwrap();
+        match ident {
+            None => std::fs::remove_file(root.join("a").join(IDENT)).unwrap(),
+            Some(b) => std::fs::write(root.join("a").join(IDENT), b).unwrap(),
+        }
+        let before = tree(&root.join("a"));
+        for lose_index in [false, true] {
+            if lose_index {
+                std::fs::remove_file(root.join(INDEX)).unwrap();
+            }
+            let s = open(&t, &h);
+            let e = s.entry(&pid("a")).unwrap();
+            assert_eq!((e.state.clone(), e.inc), (State::Unsupported(2), inc), "{ident:?}, index lost: {lose_index}");
+            drop(s);
+            assert_eq!(tree(&root.join("a")), before, "{ident:?}, index lost: {lose_index}: the folder was touched");
+        }
+    }
+}
+
+/// P2-3: the user deletes a page whose identity a newer cards wrote
+/// (§1.4, §1.10). Its folder moves to the trash, by the `inc` the record
+/// names, with the index or without it, and stays deleted across a
+/// restart; a crash at any step leaves it live or moved, never both, never
+/// "gone" with the folder still there.
+#[test]
+fn deleting_a_newer_identity_moves_its_folder() {
+    let h = hand();
+    let inc = Inc::mint([1; 12]);
+    let newer = json!({ "format": 2, "id": "a", "inc": inc, "owner": { "who": "someone" } }).to_string();
+    let seed = |t: &Tmp, lose_index: bool| {
+        setup(t, &h);
+        let root = t.0.join("pages");
+        std::fs::write(root.join("a").join(IDENT), &newer).unwrap();
+        if lose_index {
+            std::fs::remove_file(root.join(INDEX)).unwrap();
+        }
+    };
+    for lose_index in [false, true] {
+        let t = Tmp::new("newer-ident-delete");
+        seed(&t, lose_index);
+        let root = t.0.join("pages");
+        let mut s = open(&t, &h);
+        assert_eq!(s.entry(&pid("a")).unwrap().state, State::Unsupported(2));
+        s.delete(&pid("a"), By::User, None).unwrap();
+        assert!(!root.join("a").exists(), "index lost: {lose_index}: deleted, and the folder is still there");
+        assert_eq!(std::fs::read_to_string(root.join(TRASH).join(inc.to_string()).join(IDENT)).unwrap(), newer);
+        assert_eq!(s.gone_of(&inc).unwrap().state, GoneState::Gone);
+        assert!(!s.gone_of(&inc).unwrap().content.as_ref().unwrap().hold);
+        drop(s);
+        std::fs::remove_file(root.join(INDEX)).unwrap();
+        let s = open(&t, &h);
+        assert!(s.entry(&pid("a")).is_none(), "index lost: {lose_index}: back after a restart");
+        assert!(root.join(TRASH).join(inc.to_string()).is_dir());
+    }
+    let mut k = 1;
+    loop {
+        let t = Tmp::new("newer-ident-crash");
+        seed(&t, false);
+        let root = t.0.join("pages");
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let mut s = open(&t, &h);
+        s.set_hook(at_step(k, Fault::Crash, steps));
+        let r = s.delete(&pid("a"), By::User, None);
+        drop(s);
+        if r.is_ok() {
+            break;
+        }
+        let s = open(&t, &h);
+        let here = root.join("a").exists();
+        let moved = root.join(TRASH).join(inc.to_string()).join(IDENT).is_file();
+        assert!(here != moved, "a crash at {k}: here {here}, moved {moved}");
+        match s.gone_of(&inc) {
+            None => assert!(here && s.entry(&pid("a")).is_some_and(|e| e.state == State::Unsupported(2)), "a crash at {k}"),
+            Some(g) => assert!(moved && g.state == GoneState::Gone, "a crash at {k}: {:?}, moved {moved}", g.state),
+        }
+        k += 1;
+    }
+    // A newer record that names no `inc`: which page it is can't be told,
+    // so the delete is refused and nothing moves.
+    let t = Tmp::new("newer-noinc");
+    setup(&t, &h);
+    let root = t.0.join("pages");
+    for name in [IDENT, PAGE] {
+        std::fs::write(root.join("a").join(name), json!({ "format": 2 }).to_string()).unwrap();
+    }
+    let mut s = open(&t, &h);
+    let before = files(&root);
+    assert!(matches!(s.delete(&pid("a"), By::User, None), Err(StoreError::Refused(_))));
+    assert_eq!(files(&root), before);
+}
+
+/// P2-4: an unlistable `pages/` isn't an empty one. The check fails, every
+/// entry stays, and the index isn't rewritten without them; once it lists
+/// again, all is as it was.
+#[test]
+fn an_unlistable_store_keeps_its_entries() {
+    if !modes_bind() {
+        return;
+    }
+    let t = Tmp::new("unlistable");
+    let h = hand();
+    setup(&t, &h);
+    let root = t.0.join("pages");
+    let mut s = open(&t, &h);
+    let index = std::fs::read(root.join(INDEX)).unwrap();
+    chmod(&root, 0o300);
+    let r = s.check();
+    chmod(&root, 0o700);
+    assert!(matches!(r, Err(StoreError::Before { .. })), "{r:?}");
+    assert_eq!(s.entry(&pid("a")).map(|e| e.state.clone()), Some(State::Live));
+    assert_eq!(std::fs::read(root.join(INDEX)).unwrap(), index);
+    assert!(!s.check().unwrap());
+}
+
+/// P2-4: an unlistable `.gone/` isn't an empty one. The deletion records
+/// the owner knew stay, so their fences hold; the check fails.
+#[test]
+fn an_unlistable_gone_folder_keeps_its_records() {
+    if !modes_bind() {
+        return;
+    }
+    let t = Tmp::new("gone-unlistable");
+    let h = hand();
+    let b = setup(&t, &h);
+    let root = t.0.join("pages");
+    let mut s = open(&t, &h);
+    chmod(&root.join(GONE), 0o300);
+    let r = s.check();
+    chmod(&root.join(GONE), 0o700);
+    assert!(matches!(r, Err(StoreError::Before { .. })), "{r:?}");
+    assert_eq!(s.gone_of(&b).map(|g| g.state), Some(GoneState::Gone));
+    s.check().unwrap();
+    assert_eq!(s.gone_of(&b).map(|g| g.state), Some(GoneState::Gone));
+}
+
+/// P2-4: a record that can't be read for a reason other than its absence
+/// (a mode, an I/O error) isn't a damaged one: nothing is set aside or
+/// rebuilt, the check fails, and once it reads the page is as it was, its
+/// create receipt kept.
+#[test]
+fn an_unreadable_record_is_not_a_damaged_one() {
+    if !modes_bind() {
+        return;
+    }
+    for name in [IDENT, PAGE, SAVED] {
+        let t = Tmp::new("unreadable");
+        let h = hand();
+        setup(&t, &h);
+        let root = t.0.join("pages");
+        let before = files(&root);
+        // The index lost too, so the check must read the folder.
+        std::fs::remove_file(root.join(INDEX)).unwrap();
+        chmod(&root.join("a").join(name), 0o000);
+        let r = Store::open(&t.0, None, Arc::new(h.clone()), None);
+        chmod(&root.join("a").join(name), 0o600);
+        assert!(r.is_err(), "{name}: the check read an unreadable record as damaged");
+        drop(r);
+        assert_eq!(files(&root), before, "{name}: a record that couldn't be read was moved or rebuilt");
+        let s = open(&t, &h);
+        let e = s.entry(&pid("a")).unwrap();
+        assert_eq!((e.state.clone(), e.inc), (State::Live, Inc::mint([1; 12])), "{name}");
+        assert!(matches!(e.ident.as_ref().unwrap().created, Created::Kept { .. }), "{name}");
+    }
+}
+
+/// P2-4: a removal for good isn't finished on files it couldn't see go
+/// (§1.10). While the trash can't be looked into, the record stays
+/// `purging`, holding its receipts and its place, and no marker stands for
+/// files still there; the next check that can finishes it.
+#[test]
+fn a_removal_for_good_needs_its_files_gone() {
+    if !modes_bind() {
+        return;
+    }
+    let t = Tmp::new("purge-unseen");
+    let h = hand();
+    let b = setup(&t, &h);
+    let root = t.0.join("pages");
+    let trashed = root.join(TRASH).join(b.to_string());
+    let mut s = open(&t, &h);
+    chmod(&root.join(TRASH), 0o600);
+    let r = s.purge(&b);
+    chmod(&root.join(TRASH), 0o700);
+    assert!(r.is_ok(), "{r:?}: committed, so `ok`; the check finishes it");
+    assert!(trashed.is_dir());
+    assert_eq!(gone_record(&root, &b).state, GoneState::Purging, "a marker stands for files that are still there");
+    s.check().unwrap();
+    assert!(!trashed.exists());
+    assert_eq!(gone_record(&root, &b).state, GoneState::Purged);
+}
+
+/// P2-8: a restore's syncs after its commit (§1.4). A failure of either
+/// folder's sync, `pages/` or `.trash/`, is in its result, the store is
+/// `unsynced`, and the next check syncs.
+#[test]
+fn a_restores_folder_syncs_are_in_its_result() {
+    for which in ["pages", "trash"] {
+        let t = Tmp::new("restore-sync");
+        let h = hand();
+        let b = setup(&t, &h);
+        let root = t.0.join("pages");
+        let target = if which == "pages" { root.clone() } else { root.join(TRASH) };
+        let back = root.join("b");
+        let moved = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut s = open(&t, &h);
+        s.set_hook(Box::new(move |step, p| {
+            if step == Step::Rename && p == back {
+                moved.store(true, Ordering::SeqCst);
+            }
+            (step == Step::SyncDir && p == target && moved.load(Ordering::SeqCst) && !failed.swap(true, Ordering::SeqCst))
+                .then_some(Fault::Errno(5))
+        }));
+        let done = s.restore(&b).unwrap();
+        assert!(s.unsynced(), "{which}");
+        let w = done.warning.unwrap_or_else(|| panic!("{which}'s sync failed after the restore's rename, and the result doesn't say"));
+        assert!(w.starts_with("Stored, but the disk didn't confirm it ("), "{w}");
+        s.check().unwrap();
+        assert!(!s.unsynced(), "{which}: the next check syncs");
+    }
+}
+
+/// P3-1: the horizons this owner keeps are the ones still running (§5.4).
+/// Pages made, deleted and removed for good, again and again, leave none of
+/// the past behind once their horizons end.
+#[test]
+fn the_horizons_kept_are_only_the_running_ones() {
+    let t = Tmp::new("horizons");
+    let h = hand();
+    let mut s = open(&t, &h);
+    for n in 0..40 {
+        let (i, p) = made(&format!("p{n}"), "P", 0);
+        let i = Ident { inc: Inc::mint(inc_bytes(n)), ..i };
+        let p = Page { inc: i.inc, ..p };
+        s.create(&i, &p).unwrap();
+        s.delete(&p.id, By::Agent, None).unwrap();
+        s.purge(&i.inc).unwrap();
+        h.pass(REPLAY_HORIZON_MS / 4);
+    }
+    h.pass(REPLAY_HORIZON_MS);
+    s.check().unwrap();
+    assert_eq!(s.deadlines.len(), 0, "horizons kept after they ended");
+    let (i, p) = made("q", "Q", 0);
+    let i = Ident { inc: Inc::mint(inc_bytes(99)), ..i };
+    s.create(&i, &Page { inc: i.inc, ..p }).unwrap();
+    s.check().unwrap();
+    assert_eq!(s.deadlines.len(), 1, "a running horizon is kept");
 }

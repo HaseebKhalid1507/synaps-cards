@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -249,6 +249,8 @@ const CASES: &[(&str, fn())] = &[
     ("reused_pid_beside_the_parents", reused_pid_beside_the_parents),
     ("parents_record_late_8s", parents_record_late_8s),
     ("parents_record_late_70s", parents_record_late_70s),
+    ("late_proof_then_the_parent_gone", late_proof_then_the_parent_gone),
+    ("late_proof_then_the_lock_freed", late_proof_then_the_lock_freed),
     ("moved_run_folder_dead_record_closed_for_good", moved_run_folder_dead_record_closed_for_good),
     ("another_daemon_answers", another_daemon_answers),
     ("welcome_a_generation_on_then_next_attempt", welcome_a_generation_on_then_next_attempt),
@@ -529,6 +531,65 @@ fn parents_record_late_8s() {
 /// Past discovery's minute: proven at the next call.
 fn parents_record_late_70s() {
     late("late70", 70_000)
+}
+
+/// P2-5: proven by a call past discovery's minute, then the parent gone.
+/// The keeper started with that proof: the owner stops, frees the lock and
+/// exits within its 5 s, as it does when discovery proves it.
+fn late_proof_then_the_parent_gone() {
+    let home = Home::new("lateorphan");
+    let mut own = record(&home.run(), "daemon", None, "welcome");
+    own["at_ms"] = json!(70_000);
+    let cwd = home.cwd();
+    let ev = run(&plan(
+        &home,
+        vec![own],
+        vec![json!({ "init": 0 }), json!({ "at": 71_500 }), call(make("late"), &cwd), json!({ "exit": true })],
+    ));
+    assert!(ok(calls(&ev)[0]), "{}", calls(&ev)[0]);
+    let pid = ev.iter().find(|e| e["ev"] == "pid").unwrap()["pid"].as_u64().unwrap();
+    let start = Instant::now();
+    let alive = || Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().unwrap().success();
+    while alive() {
+        assert!(start.elapsed() < Duration::from_secs(8), "cards-ext {pid}, proven late, still runs after its parent left");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    println!("late_proof_then_the_parent_gone: cards-ext exited {:.1} s after its parent", start.elapsed().as_secs_f64());
+    let lock = File::open(home.base().join("pages/.lock")).unwrap();
+    lock.try_lock().expect("the lock is free once the owner exits");
+}
+
+/// P2-5: proven by a call past discovery's minute while another process
+/// holds the store's lock, which it then frees. The keeper takes the store
+/// within its 5 s, with no call to prompt it.
+fn late_proof_then_the_lock_freed() {
+    let home = Home::new("latelock");
+    let pages = home.base().join("pages");
+    fs::create_dir_all(&pages).unwrap();
+    fs::set_permissions(&pages, fs::Permissions::from_mode(0o700)).unwrap();
+    let lock = pages.join(".lock");
+    let mut own = record(&home.run(), "daemon", None, "welcome");
+    own["at_ms"] = json!(70_000);
+    let cwd = home.cwd();
+    let ev = run(&plan(
+        &home,
+        vec![own],
+        vec![
+            json!({ "lock": lock }),
+            json!({ "init": 0 }),
+            json!({ "at": 71_500 }),
+            call(make("late"), &cwd),
+            json!({ "unlock": true }),
+            json!({ "sleep": 5600 }),
+            json!({ "read": lock }),
+        ],
+    ));
+    let parent = ev.iter().find(|e| e["ev"] == "parent").unwrap()["pid"].as_u64().unwrap();
+    let c = calls(&ev);
+    assert_eq!(text(c[0]), format!("cards_page: another cards process owns this profile's pages (pid {parent})"));
+    let pid = ev.iter().find(|e| e["ev"] == "pid").unwrap()["pid"].as_u64().unwrap();
+    let read = ev.iter().find(|e| e["ev"] == "read").unwrap()["text"].as_str().unwrap().trim().to_string();
+    assert_eq!(read, pid.to_string(), "the store's lock wasn't taken once it was free");
 }
 
 /// Proof case 3: the parent keeps its record elsewhere; only the dead one
@@ -997,6 +1058,7 @@ fn daemon(plan_path: &Path) {
         Kid { ext_in: child.stdin.take().unwrap(), ext_out: BufReader::new(child.stdout.take().unwrap()), child, next: 1 }
     };
     let mut kids: Vec<Option<Kid>> = vec![Some(spawn(&log))];
+    let mut locks: Vec<File> = Vec::new();
     log.ev(json!({ "ev": "pid", "child": 0, "pid": kids[0].as_ref().unwrap().child.id() }));
     let request = |k: &mut Kid, method: &str, params: Value| -> Option<Value> {
         let id = k.next;
@@ -1057,6 +1119,17 @@ fn daemon(plan_path: &Path) {
                 let _ = kid.child.kill();
                 let _ = kid.child.wait();
             }
+        } else if let Some(p) = step.get("lock").and_then(Value::as_str) {
+            // Hold a store's lock as another owner would, its pid written.
+            let mut f = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(p).unwrap();
+            f.try_lock().expect("the lock is free");
+            f.set_len(0).unwrap();
+            writeln!(f, "{me}").unwrap();
+            locks.push(f);
+        } else if step.get("unlock").is_some() {
+            locks.clear();
+        } else if let Some(p) = step.get("read").and_then(Value::as_str) {
+            log.ev(json!({ "ev": "read", "path": p, "text": fs::read_to_string(p).unwrap_or_default() }));
         } else if let Some(k) = step.get("mem").and_then(Value::as_u64) {
             let pid = kids[k as usize].as_ref().unwrap().child.id();
             let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
