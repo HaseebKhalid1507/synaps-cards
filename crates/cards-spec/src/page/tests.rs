@@ -734,6 +734,11 @@ fn the_evaluator_at_its_edges() {
     assert_eq!(run("s|pick:5500", pairs.clone()), Answer::Miss(Miss::Exceeds { len: 6_000, read: 5_000 }));
     assert_eq!(run("s|pick:1", pairs.clone()), got(json!([1, 2])));
     assert_eq!(run("s|pick:6000", pairs), Answer::Miss(Miss::NoElementHas("6000".into())));
+    // An index into a cut array: read, cut, or past its true length.
+    assert_eq!(run("s.4999", json!(long.clone())), got(json!(4999)));
+    assert_eq!(run("s.5999", json!(long.clone())), Answer::Miss(Miss::Exceeds { len: 6_000, read: 5_000 }));
+    assert_eq!(run("s.6000", json!(long.clone())), Answer::Miss(Miss::NoIndex(6_000)));
+    assert_eq!(run("s.7000", json!(long.clone())), Answer::Miss(Miss::NoIndex(7_000)));
     // A cut array inside an answer is no value, and says which.
     let inside = run("s", json!({"a": long}));
     assert_eq!(inside, Answer::Miss(Miss::Exceeds { len: 6_000, read: 5_000 }));
