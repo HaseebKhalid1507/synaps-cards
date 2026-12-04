@@ -985,3 +985,64 @@ fn a_page_that_cant_be_read_now_isnt_called_damaged() {
     assert_eq!(t.page("a").map(|p| (p.rev, p.title)), Some((1, "A".to_string())));
     assert!(t.ok(retitle("a", &v, "A2")).starts_with("ok a r2 base="));
 }
+
+/// R2-P3-1: an attempt publishes its proof under `disc`, lets it go, and
+/// only then takes `own`, so a call can come between. Paused there: a call
+/// sees the proof and opens the store; then, in the second schedule,
+/// another finds the parent gone and closes pages for good. Let go, the
+/// attempt opens nothing: no second open beside the store held, and no
+/// store after the closing. (`&&` in `publish`; `||` would do both.)
+#[test]
+fn a_call_between_a_proof_and_its_store_is_left_as_it_left_it() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::mpsc;
+    for close in [false, true] {
+        let mut t = t();
+        t.pages = None;
+        let parent = Arc::new(AtomicU32::new(1));
+        let pp = parent.clone();
+        let env = Env {
+            clock: Arc::new(t.clock.clone()),
+            ppid: Arc::new(move || pp.load(Ordering::SeqCst)),
+            version: "test",
+            exit_when_orphaned: false,
+        };
+        let shared = Arc::new(Shared::new(t.roots(), env, Disc { running: true, ..Disc::default() }, Own::default()));
+        t.pages = Some(Pages { shared: shared.clone(), closed: None, started: true, rate: Rate::default() });
+        let (paused, at_pause) = mpsc::channel();
+        let (go, wait) = mpsc::channel::<()>();
+        *shared.probe.between.lock().unwrap() = Some(Box::new(move || {
+            paused.send(()).unwrap();
+            wait.recv().unwrap();
+        }));
+        let s = shared.clone();
+        let proven = Proven { pid: 1, profile: None, generation: 1, record: "test".into() };
+        let attempt = std::thread::spawn(move || publish(&s, Ok(proven)));
+        at_pause.recv_timeout(Duration::from_secs(10)).expect("the attempt reached its pause");
+        // Between: a call sees the proof and opens the store.
+        let v = base(&t.ok(make("a", "A")));
+        assert_eq!(shared.probe.opens.load(Ordering::SeqCst), 1, "close {close}");
+        if close {
+            // Then the parent goes: the next call closes pages for good.
+            parent.store(2, Ordering::SeqCst);
+            assert_eq!(t.call(retitle("a", &v, "A2")).unwrap_err(), GONE_PARENT);
+            let own = shared.own.lock().unwrap();
+            assert!(own.gone && own.store.is_none());
+        }
+        go.send(()).unwrap();
+        assert!(attempt.join().unwrap(), "close {close}: the first proof starts the keeper");
+        {
+            let own = shared.own.lock().unwrap();
+            assert_eq!(shared.probe.opens.load(Ordering::SeqCst), 1, "close {close}: the attempt opened the store again");
+            assert_eq!((own.store.is_some(), own.gone), (!close, close), "close {close}");
+            assert!(own.busy.is_none(), "close {close}: {:?}", own.busy);
+        }
+        if close {
+            assert_eq!(t.call(json!({ "list": true })).unwrap_err(), GONE_PARENT);
+            let dir = t.tmp.0.join(".synaps-cli");
+            assert!(Store::open(&dir, None, Arc::new(t.clock.clone()), None).is_ok(), "the lock is free");
+        } else {
+            assert!(t.ok(retitle("a", &v, "A2")).starts_with("ok a r2 base="), "the store the call opened serves");
+        }
+    }
+}

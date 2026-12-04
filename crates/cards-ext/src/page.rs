@@ -145,6 +145,31 @@ struct Shared {
     disc: Mutex<Disc>,
     cv: Condvar,
     own: Mutex<Own>,
+    #[cfg(test)]
+    probe: Probe,
+}
+
+impl Shared {
+    fn new(roots: Roots, env: Env, disc: Disc, own: Own) -> Shared {
+        Shared {
+            roots,
+            env,
+            disc: Mutex::new(disc),
+            cv: Condvar::new(),
+            own: Mutex::new(own),
+            #[cfg(test)]
+            probe: Probe::default(),
+        }
+    }
+}
+
+/// A test's view of an attempt (Shady R2-P3-1): a pause between its proof
+/// and its store, and the store's opens, counted.
+#[cfg(test)]
+#[derive(Default)]
+struct Probe {
+    between: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    opens: std::sync::atomic::AtomicUsize,
 }
 
 pub struct Pages {
@@ -164,7 +189,7 @@ impl Pages {
         if closed.is_none() && roots::parent_is_daemon((env.ppid)()) == Some(false) {
             closed = Some(roots::IN_PROCESS.to_string());
         }
-        let shared = Arc::new(Shared { roots, env, disc: Mutex::default(), cv: Condvar::new(), own: Mutex::default() });
+        let shared = Arc::new(Shared::new(roots, env, Disc::default(), Own::default()));
         Some(Pages { shared, closed, started: false, rate: Rate::default() })
     }
 
@@ -179,7 +204,7 @@ impl Pages {
             ..Disc::default()
         };
         let own = Own { store: Some(store), ..Own::default() };
-        let shared = Arc::new(Shared { roots, env, disc: Mutex::new(disc), cv: Condvar::new(), own: Mutex::new(own) });
+        let shared = Arc::new(Shared::new(roots, env, disc, own));
         Ok(Pages { shared, closed: None, started: true, rate: Rate::default() })
     }
 
@@ -312,6 +337,16 @@ fn attempt(s: &Arc<Shared>) {
     let shown = s.roots.shown(&run);
     let ppid = s.env.ppid.clone();
     let r = proof::attempt(&run, &shown, &*ppid, s.env.version);
+    if publish(s, r) {
+        let s = s.clone();
+        std::thread::spawn(move || keep(&s));
+    }
+    s.cv.notify_all();
+}
+
+/// An attempt's result, kept under `disc`; then, if it held, the store
+/// opened under `own`. Whether the keeper starts now (the first proof).
+fn publish(s: &Shared, r: Result<Proven, Found>) -> bool {
     let (proven, keeper) = {
         let mut d = s.disc.lock().expect("disc");
         d.running = false;
@@ -326,24 +361,28 @@ fn attempt(s: &Arc<Shared>) {
             }
         }
     };
+    #[cfg(test)]
+    if let Some(pause) = s.probe.between.lock().expect("probe").take() {
+        pause();
+    }
     if let Some(p) = proven {
         let mut own = s.own.lock().expect("own");
-        // Only the first proof gets here (no attempt starts once proven, and
-        // `running` keeps them to one); before it nothing opens the store or
-        // closes it for good. The test is for safety, not a state that occurs.
+        // `disc` is let go before `own` is taken, so a call can come
+        // between: it sees the proof, and opens the store, or then finds
+        // the parent gone and closes pages for good (Shady R2-P3-1). Either
+        // way nothing is opened here: no second open of the store this
+        // process holds, and none after the closing.
         if own.store.is_none() && !own.gone {
             open(s, &p, &mut own);
         }
     }
-    if keeper {
-        let s = s.clone();
-        std::thread::spawn(move || keep(&s));
-    }
-    s.cv.notify_all();
+    keeper
 }
 
 /// Take the store's lock and run the check (§1.3), or say why not.
 fn open(s: &Shared, p: &Proven, own: &mut Own) {
+    #[cfg(test)]
+    s.probe.opens.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let dir = s.roots.profile_dir(p.profile.as_deref());
     match Store::open(&dir, p.profile.as_deref(), s.env.clock.clone(), None) {
         Ok(store) => {
