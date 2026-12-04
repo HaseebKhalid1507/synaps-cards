@@ -7,11 +7,26 @@
 //!   input's nodes + 2), and answers with at most the input's nodes.
 //! - **A cut input gives the whole input's answer, or none,** over composed
 //!   selectors of up to 6 ops: completeness (whole, cut, prefix) and `n of
-//!   m` are compared with the value, and so are the fitted values.
+//!   m` are compared with the value, and so are the fitted values, with a
+//!   floor of values from cut inputs for each op and each shape. **What it
+//!   proves:** that a cut is safe against the same evaluator on the whole
+//!   input. It runs one evaluator twice, so it can't say the whole's answer
+//!   is right; that is the next one's.
+//! - **The evaluator agrees with a second reading of §3.4** for whole
+//!   inputs: a model written apart from it, sharing only the parse, the
+//!   readings and cards' number text. It can't catch a reading both took.
+//! - **A cut never decides whether raw text reads:** generated as text, so
+//!   it holds repeated and escaped keys, which a generated `Value` can't.
 //! - **A bound path never holds a typed value,** over random calls on a
-//!   page: every accepted page has none, and reads back from its record.
+//!   page of each bindable kind: every accepted page has none, by the
+//!   crate's check and by a walk of its record that doesn't use it, and
+//!   reads back from its record.
 //! - **A page inside its caps is inside its charge**, over random values,
-//!   the worst shapes of §8.4, and random pages.
+//!   the worst shapes of §8.4, and random pages; a source too, with a floor
+//!   of values that read.
+//!
+//! Then Round 2's regressions (Shady's review of R1a), each at the public
+//! boundary it was found at.
 
 use std::collections::BTreeMap;
 
@@ -21,7 +36,7 @@ use cards_spec::page::fit::{Fitted, More, NoFit, fit};
 use cards_spec::page::ids::{Conv, Inc};
 use cards_spec::page::kind::{Elem, ListState, RowShape, Shape};
 use cards_spec::page::model::{Actor, Owner, Page, charge, nodes, page_caps};
-use cards_spec::page::select::Selector;
+use cards_spec::page::select::{Op, Selector, index};
 use cards_spec::page::tree::{Caps, Tree, charge as value_charge, decode, from_value};
 use cards_spec::page::{NODE_CHARGE, PAGE_CHARGE_MAX, PAGE_MAX_BYTES, PAGE_MAX_DEPTH, PAGE_MAX_NODES};
 use cards_spec::sanitize::Lines;
@@ -184,6 +199,26 @@ fn a_selector(r: &mut Rng) -> Selector {
     Selector::parse(&s, "bind").unwrap_or_else(|e| panic!("{s}: {e}"))
 }
 
+const OP_NAMES: [&str; 13] = ["key", "pick", "where", "count", "sum", "avg", "min", "max", "first", "last", "head", "tail", "acc"];
+
+fn op_name(op: &Op) -> &'static str {
+    match op {
+        Op::Key(_) => "key",
+        Op::Pick(_) => "pick",
+        Op::Where(..) => "where",
+        Op::Count => "count",
+        Op::Sum => "sum",
+        Op::Avg => "avg",
+        Op::Min => "min",
+        Op::Max => "max",
+        Op::First => "first",
+        Op::Last => "last",
+        Op::Head(_) => "head",
+        Op::Tail(_) => "tail",
+        Op::Acc => "acc",
+    }
+}
+
 fn small_caps(elements: usize) -> Caps {
     Caps { elements, ..Caps::NONE }
 }
@@ -319,6 +354,10 @@ fn a_cut_input_gives_the_whole_answer_or_none() {
     let ctx = Ctx { folder: &folder };
     let shapes = shapes();
     let (mut done, mut cut_inputs, mut values, mut from_cut, mut prefixes, mut omitted, mut fitted) = (0, 0, 0, 0, 0, 0, 0);
+    // Per op and per shape: values a cut input gave (R1a-P3-2), so no op
+    // or shape can become one that always refuses with the floors held.
+    let mut by_op: BTreeMap<&str, usize> = OP_NAMES.iter().map(|n| (*n, 0)).collect();
+    let mut by_shape = vec![0usize; shapes.len()];
     while done < cases(30_000) {
         let d = 1 + r.below(3);
         let v = a_value(&mut r, d);
@@ -337,20 +376,37 @@ fn a_cut_input_gives_the_whole_answer_or_none() {
         let why = || format!("{sel} on {text} (elements {})", caps.elements);
         if same_or_none(&a, &w, &why) {
             values += 1;
+            if cut.has_cut() {
+                for op in &sel.ops {
+                    *by_op.get_mut(op_name(op)).unwrap() += 1;
+                }
+            }
             if let Answer::Got(Got { extent, omitted: om, .. }) = &a {
                 from_cut += usize::from(*extent != Extent::Whole);
                 prefixes += usize::from(matches!(extent, Extent::Prefix { .. }));
                 omitted += usize::from(om.is_some());
             }
         }
-        for s in &shapes {
-            fitted += usize::from(fits_same_or_none(&a, &w, s, &|| format!("{} as {s:?}", why())));
+        for (i, s) in shapes.iter().enumerate() {
+            let ok = fits_same_or_none(&a, &w, s, &|| format!("{} as {s:?}", why()));
+            fitted += usize::from(ok);
+            by_shape[i] += usize::from(ok && cut.has_cut());
         }
     }
     println!(
         "a_cut_input_gives_the_whole_answer_or_none: {done} cases ({cut_inputs} cut inputs), {values} values \
-         ({from_cut} cut or prefix, {prefixes} prefixes, {omitted} with n of m), {fitted} fitted"
+         ({from_cut} cut or prefix, {prefixes} prefixes, {omitted} with n of m), {fitted} fitted; \
+         from cut inputs, by op {by_op:?}, by shape {by_shape:?}"
     );
+    // An aggregate of a cut input is a value only where something before
+    // it made the whole's answer known, so these floors are low; each is
+    // above none.
+    for (op, n) in &by_op {
+        assert!(*n > cases(10), "{op}: {n} values from cut inputs");
+    }
+    for (s, n) in shapes.iter().zip(&by_shape) {
+        assert!(*n > cases(10), "{s:?}: {n} fits from cut inputs");
+    }
     assert!(
         cut_inputs > cases(25_000)
             && values > cases(4_000)
@@ -514,7 +570,7 @@ fn change(page: &Page, input: &Value) -> Result<Page, String> {
 
 /// Bindable paths of the blocks the generator makes, and a typed value and
 /// a selector for each.
-const PATHS: [(&str, &str, &str); 13] = [
+const PATHS: [(&str, &str, &str); 17] = [
     ("st", "tiles.t1.value", "\"41\""),
     ("st", "tiles.t1.was", "\"38\""),
     ("st", "tiles.t1.state", "\"ok\""),
@@ -528,7 +584,14 @@ const PATHS: [(&str, &str, &str); 13] = [
     ("ch", "x", "[\"a\",\"b\"]"),
     ("ch", "series.s1.points", "[1,null]"),
     ("ch", "marks.m1.y", "48"),
+    ("md", "text", "\"Notes\""),
+    ("ls", "items", "[{\"id\":\"i1\",\"label\":\"L\"}]"),
+    ("tb", "rows", "[{\"id\":\"r1\",\"c\":\"1\"}]"),
+    ("lg", "lines", "[\"l1\"]"),
 ];
+
+/// The blocks the generator makes.
+const BLOCKS: [&str; 7] = ["st", "su", "ch", "md", "ls", "tb", "lg"];
 
 /// The paths a block needs, typed or bound.
 const REQUIRED: [&str; 3] = ["tiles.t1.value", "tiles.t2.value", "text"];
@@ -584,6 +647,19 @@ fn a_put(r: &mut Rng, block: &str) -> Value {
             b["progress"] = p;
             b
         }
+        "md" | "ls" | "tb" | "lg" => {
+            let field = match block {
+                "md" => "text",
+                "ls" => "items",
+                "tb" => "rows",
+                _ => "lines",
+            };
+            let mut b = if block == "tb" { json!({"columns": [{"id": "c", "label": "C"}]}) } else { json!({}) };
+            if let Some(v) = get(field) {
+                b[field] = v;
+            }
+            b
+        }
         _ => {
             let mut s = json!({"id": "s1", "label": "S"});
             if let Some(v) = get("series.s1.points") {
@@ -603,6 +679,10 @@ fn a_put(r: &mut Rng, block: &str) -> Value {
     let kind = match block {
         "st" => "stats",
         "su" => "status",
+        "md" => "markdown",
+        "ls" => "list",
+        "tb" => "table",
+        "lg" => "log",
         _ => "chart",
     };
     json!({"op": "put", "id": block, "kind": kind, "body": body, "bind": bind})
@@ -642,6 +722,24 @@ fn no_bound_path_is_typed(page: &Page) {
             assert!(!b.body.typed_at(p), "{}.{p} is bound and typed", b.id);
         }
     }
+    // And in the record as written, read without the crate's lookup: a
+    // body path is fields by name and list items by id (§2.3).
+    fn at<'v>(v: &'v Value, p: &str) -> Option<&'v Value> {
+        let mut v = v;
+        for seg in p.split('.') {
+            v = match v {
+                Value::Object(o) => o.get(seg)?,
+                Value::Array(a) => a.iter().find(|e| e["id"] == seg)?,
+                _ => return None,
+            };
+        }
+        Some(v)
+    }
+    for b in page.to_value()["blocks"].as_array().unwrap() {
+        for p in b.get("bind").and_then(Value::as_object).into_iter().flat_map(|m| m.keys()) {
+            assert_eq!(at(&b["body"], p), None, "{}.{p}: the record types a bound path", b["id"]);
+        }
+    }
 }
 
 #[test]
@@ -650,11 +748,12 @@ fn a_bound_path_never_holds_a_typed_value() {
     let start = json!({"page": "p", "title": "P", "sources": {
         "a": {"from": "file", "path": "data/a.json"}, "b": {"from": "daemon", "what": "sessions"}}});
     let (mut accepted, mut refused, mut overlapping, mut calls) = (0, 0, 0, 0);
+    let mut bound: BTreeMap<&str, usize> = BLOCKS.iter().map(|b| (*b, 0)).collect();
     for _ in 0..cases(600) {
         let mut page = create(&start).unwrap();
         for _ in 0..12 {
             calls += 1;
-            let block = *r.pick(&["st", "su", "ch"]);
+            let block = *r.pick(&BLOCKS);
             let exists = page.blocks.iter().any(|b| b.id.as_str() == block);
             let op = if exists && r.chance(2) { a_patch(&mut r, block) } else { a_put(&mut r, block) };
             // A put that types a path it binds is always refused.
@@ -667,6 +766,9 @@ fn a_bound_path_never_holds_a_typed_value() {
                 Ok(next) => {
                     assert!(!overlap, "a put that types a bound path was taken: {op}");
                     no_bound_path_is_typed(&next);
+                    for b in &next.blocks {
+                        *bound.get_mut(b.id.as_str()).unwrap() += b.bind.len();
+                    }
                     let back = Page::parse(&next.to_value()).unwrap_or_else(|e| panic!("{e}: {}", next.to_value()));
                     assert_eq!(back, next, "a page reads back from its record");
                     accepted += 1;
@@ -683,9 +785,13 @@ fn a_bound_path_never_holds_a_typed_value() {
         }
     }
     println!(
-        "a_bound_path_never_holds_a_typed_value: {calls} calls, {accepted} taken, {refused} refused ({overlapping} typed a bound path)"
+        "a_bound_path_never_holds_a_typed_value: {calls} calls, {accepted} taken, {refused} refused ({overlapping} typed a bound path); \
+         bound paths seen by block {bound:?}"
     );
     assert!(accepted > cases(2_000) && overlapping > cases(300));
+    for (b, n) in &bound {
+        assert!(*n > cases(300), "{b}: {n} bound paths seen");
+    }
 }
 
 #[test]
@@ -781,6 +887,7 @@ fn big(r: &mut Rng, depth: usize, budget: &mut usize) -> Value {
 #[test]
 fn a_source_inside_its_caps_is_inside_its_charge() {
     let mut r = Rng(0x50_42ce);
+    let (mut read, mut most) = (0, 0);
     for _ in 0..cases(2_000) {
         let d = 1 + r.below(10);
         let v = a_big_value(&mut r, d);
@@ -788,8 +895,13 @@ fn a_source_inside_its_caps_is_inside_its_charge() {
             assert!(d.charge <= Caps::SOURCE.charge && d.nodes <= Caps::SOURCE.nodes);
             assert_eq!(d.charge, d.tree.charge());
             assert_eq!(d.nodes, d.tree.nodes());
+            read += 1;
+            most = most.max(d.charge);
         }
     }
+    // Its own floor (R1a-P3-2): the property held over values that read.
+    println!("a_source_inside_its_caps_is_inside_its_charge: {} values, {read} read, most charged {most}", cases(2_000));
+    assert!(read > cases(1_500), "{read}");
     // The caps' sum: 16,000 nodes and 256 KiB of strings is under 1 MiB.
     const { assert!(Caps::SOURCE.nodes * NODE_CHARGE + Caps::SOURCE.bytes <= Caps::SOURCE.charge) };
     // Past a cap, the read fails whole.
@@ -1136,4 +1248,253 @@ fn acc_of_a_cut_input_gives_its_first_totals() {
         assert_eq!(whole_answer(&objs, sel), want, "{sel}, whole");
     }
     assert!(exceeds(&answer(&text, "s|where:k=v|pick:n|acc|head:3")));
+}
+
+// ── Round 2 (R1a-P3-2): a second reading, and the decoder on raw text ─────
+
+/// §3.4 read a second time, for a whole input, apart from the evaluator:
+/// what `sel` gives on `v` and its n of m, or `None` for no value. It
+/// shares the parse, the readings (as text, gaps, n of m) and cards'
+/// number text, and nothing else.
+fn model(sel: &Selector, v: &Value, folder: &[String]) -> Option<(Value, Option<(usize, usize)>)> {
+    fn key(v: &Value, k: &str) -> Option<Value> {
+        match v {
+            Value::Object(o) => o.get(k).cloned(),
+            Value::Array(a) => a.get(index(k)?).cloned(),
+            _ => None,
+        }
+    }
+    fn number(v: &Value) -> Option<f64> {
+        v.as_f64()
+    }
+    fn text(v: &Value) -> Option<String> {
+        match v {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => {
+                let n = cards_spec::block::Num::parse(&Value::from(n.as_f64()?))?;
+                serde_json::to_string(&n).ok()
+            }
+            Value::Bool(b) => Some(b.to_string()),
+            _ => None,
+        }
+    }
+    // The n of m: none, counted, or acc's totals still in their places.
+    enum Om {
+        None,
+        Of(usize, usize),
+        Running(Vec<usize>),
+    }
+    fn all(had: &[usize]) -> Om {
+        let (n, m) = (had.last().copied().unwrap_or(0), had.len());
+        if n < m { Om::Of(n, m) } else { Om::None }
+    }
+    let mut x = v.clone();
+    for k in &sel.keys {
+        x = key(&x, k)?;
+    }
+    let mut om = Om::None;
+    for op in &sel.ops {
+        let keeps = match op {
+            Op::First => Some(1),
+            Op::Head(n) => Some(*n as usize),
+            Op::Key(ks) => index(&ks[0]).map(|i| i + 1),
+            _ => None,
+        };
+        let had = match std::mem::replace(&mut om, Om::None) {
+            Om::Running(had) if keeps.is_some() => Some(had),
+            Om::Running(had) if !matches!(op, Op::Acc) => {
+                om = all(&had);
+                None
+            }
+            other => {
+                om = other;
+                None
+            }
+        };
+        let arr = |x: &Value| x.as_array().cloned();
+        x = match op {
+            Op::Key(ks) => ks.iter().try_fold(x, |x, k| key(&x, k))?,
+            Op::Pick(k) => match &x {
+                Value::Object(o) => o.get(k).cloned()?,
+                Value::Array(a) => {
+                    let got: Vec<Option<Value>> = a.iter().map(|e| key(e, k)).collect();
+                    if !a.is_empty() && got.iter().all(Option::is_none) {
+                        return None;
+                    }
+                    Value::Array(got.into_iter().map(|g| g.unwrap_or(Value::Null)).collect())
+                }
+                _ => return None,
+            },
+            Op::Where(k, want) => Value::Array(
+                arr(&x)?
+                    .into_iter()
+                    .filter(|e| {
+                        e.as_object()
+                            .and_then(|o| o.get(k))
+                            .and_then(text)
+                            .is_some_and(|t| if want == "." { folder.contains(&t) } else { *want == t })
+                    })
+                    .collect(),
+            ),
+            Op::Count => json!(arr(&x)?.len()),
+            Op::Sum | Op::Avg | Op::Min | Op::Max => {
+                let a = arr(&x)?;
+                let xs: Vec<f64> = a.iter().filter_map(number).collect();
+                if xs.is_empty() {
+                    return None;
+                }
+                let y = match op {
+                    Op::Sum => xs.iter().sum::<f64>(),
+                    Op::Avg => xs.iter().sum::<f64>() / xs.len() as f64,
+                    Op::Min => xs.iter().copied().fold(f64::INFINITY, f64::min),
+                    _ => xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                };
+                if !y.is_finite() {
+                    return None;
+                }
+                if xs.len() < a.len() {
+                    om = Om::Of(xs.len(), a.len());
+                }
+                Value::from(y)
+            }
+            Op::First => arr(&x)?.first().cloned()?,
+            Op::Last => arr(&x)?.last().cloned()?,
+            Op::Head(n) => Value::Array(arr(&x)?.into_iter().take(*n as usize).collect()),
+            Op::Tail(n) => {
+                let a = arr(&x)?;
+                Value::Array(a[a.len().saturating_sub(*n as usize)..].to_vec())
+            }
+            Op::Acc => {
+                let a = arr(&x)?;
+                let (mut total, mut n, mut out, mut counts) = (0.0f64, 0, Vec::new(), Vec::new());
+                for e in &a {
+                    if let Some(y) = number(e) {
+                        total += y;
+                        n += 1;
+                    }
+                    if !total.is_finite() {
+                        return None;
+                    }
+                    out.push(Value::from(total));
+                    counts.push(n);
+                }
+                if n == 0 && !a.is_empty() {
+                    return None;
+                }
+                if matches!(om, Om::None) {
+                    om = Om::Running(counts);
+                }
+                Value::Array(out)
+            }
+        };
+        if let (Some(had), Some(k)) = (had, keeps) {
+            let k = k.min(had.len());
+            let n = if k == 0 { 0 } else { had[k - 1] };
+            if n == 0 && k > 0 {
+                return None;
+            }
+            om = if n < k { Om::Of(n, k) } else { Om::None };
+        }
+    }
+    let om = match om {
+        Om::Running(had) => all(&had),
+        other => other,
+    };
+    Some((x, if let Om::Of(n, m) = om { Some((n, m)) } else { None }))
+}
+
+#[test]
+fn the_evaluator_agrees_with_a_second_reading() {
+    // The cut property runs one evaluator twice: it proves the cut safe,
+    // not the whole's answer right. This one proves the whole's against
+    // §3.4 read again.
+    let mut r = Rng(0x2e_ad1e);
+    let folder = folder();
+    let ctx = Ctx { folder: &folder };
+    let mut by_op: BTreeMap<&str, usize> = OP_NAMES.iter().map(|n| (*n, 0)).collect();
+    let (mut values, mut omitted, mut none) = (0, 0, 0);
+    for _ in 0..cases(30_000) {
+        let d = 1 + r.below(3);
+        let v = a_value(&mut r, d);
+        let sel = a_selector(&mut r);
+        let got = eval(&sel, &from_value(&v), &ctx).answer;
+        let want = model(&sel, &v, &folder);
+        match (&got, &want) {
+            (Answer::Got(g), Some((x, om))) => {
+                assert_eq!(g.value, from_value(x), "{sel} on {v}");
+                assert_eq!(g.omitted, om.map(|(n, m)| Omitted { n, m }), "{sel} on {v}");
+                assert_eq!(g.extent, Extent::Whole);
+                values += 1;
+                omitted += usize::from(om.is_some());
+                for op in &sel.ops {
+                    *by_op.get_mut(op_name(op)).unwrap() += 1;
+                }
+            }
+            (Answer::Miss(_), None) => none += 1,
+            _ => panic!("{sel} on {v}: the evaluator says {got:?}, the second reading {want:?}"),
+        }
+    }
+    println!("the_evaluator_agrees_with_a_second_reading: {values} values ({omitted} with n of m), {none} none; by op {by_op:?}");
+    assert!(values > cases(6_000) && omitted > cases(500) && none > cases(6_000));
+    for (op, n) in &by_op {
+        assert!(*n > cases(100), "{op}: {n} values");
+    }
+}
+
+/// Raw JSON text, keys repeated and escaped at random: what a generated
+/// `Value` can't hold.
+fn a_raw(r: &mut Rng, depth: usize) -> String {
+    match r.below(6) {
+        0 | 1 if depth > 0 => format!("[{}]", (0..r.below(5)).map(|_| a_raw(r, depth - 1)).collect::<Vec<_>>().join(",")),
+        2 | 3 if depth > 0 => {
+            let keys = (0..r.below(4)).map(|_| {
+                format!("{}:{}", r.pick(&[r#""a""#, r#""\u0061""#, r#""b""#, r#""é""#, r#""\u00e9""#, r#""""#]), a_raw(r, depth - 1))
+            });
+            format!("{{{}}}", keys.collect::<Vec<_>>().join(","))
+        }
+        _ => r.pick(&["1", "null", r#""x""#, "true", "-2.5", r#""\u0041""#]).to_string(),
+    }
+}
+
+/// `cut` is `whole` as the decoder cuts it: each array the start of the
+/// whole's, with its true length.
+fn a_cut_of(cut: &Tree, whole: &Tree) -> bool {
+    match (cut, whole) {
+        (Tree::Arr(c), Tree::Arr(w)) => {
+            c.len == w.len && c.items.len() <= w.items.len() && c.items.iter().zip(&w.items).all(|(c, w)| a_cut_of(c, w))
+        }
+        (Tree::Obj(c), Tree::Obj(w)) => c.len() == w.len() && c.iter().all(|(k, v)| w.get(k).is_some_and(|x| a_cut_of(v, x))),
+        _ => cut == whole,
+    }
+}
+
+#[test]
+fn a_cut_never_decides_whether_raw_text_reads() {
+    use cards_spec::page::tree::DecodeError;
+    let mut r = Rng(0x7a_3b17);
+    let (mut read, mut refused, mut past_the_cut) = (0, 0, 0);
+    for _ in 0..cases(20_000) {
+        let text = format!("[{}]", (0..1 + r.below(6)).map(|_| a_raw(&mut r, 3)).collect::<Vec<_>>().join(","));
+        let whole = decode(&text, &Caps::NONE);
+        let strict = serde_json::from_str::<Value>(&text).is_ok() && cards_spec::decode_json(&text).is_ok();
+        assert_eq!(whole.is_ok(), strict, "{text}: the crate's ingress says {strict}");
+        for e in 1..=3 {
+            let cut = decode(&text, &small_caps(e));
+            match (&cut, &whole) {
+                (Ok(c), Ok(w)) => {
+                    assert!(a_cut_of(&c.tree, &w.tree), "{text} at {e}");
+                    read += 1;
+                }
+                (Err(DecodeError::NotJson(_)), Err(DecodeError::NotJson(_))) => {
+                    refused += 1;
+                    // Built only to the cut, still refused.
+                    let first = decode(&format!("[{}]", text[1..].split(',').next().unwrap_or("")), &Caps::NONE);
+                    past_the_cut += usize::from(first.is_ok());
+                }
+                _ => panic!("{text} at {e}: cut {cut:?}, whole {whole:?}"),
+            }
+        }
+    }
+    println!("a_cut_never_decides_whether_raw_text_reads: {read} read, {refused} refused ({past_the_cut} with a sound start)");
+    assert!(read > cases(10_000) && refused > cases(10_000) && past_the_cut > cases(1_000));
 }
