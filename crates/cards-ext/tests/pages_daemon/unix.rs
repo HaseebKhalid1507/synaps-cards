@@ -446,7 +446,10 @@ fn no_record_at_all() {
 }
 
 /// Two cards processes on one store: the second writes nothing and says
-/// who owns it, and takes over within 5 s of the first stopping.
+/// who owns it, and takes over within 5 s of the first stopping. The
+/// first owns the store before the second starts (its call made it), so
+/// which owns it isn't a race of two discoveries (CI at 352271b: the
+/// second's won).
 fn two_cards_processes_one_store() {
     let home = Home::new("two");
     let cwd = home.cwd();
@@ -456,8 +459,8 @@ fn two_cards_processes_one_store() {
         vec![
             json!({ "spawn": 1 }),
             json!({ "init": 0 }),
-            json!({ "init": 1 }),
             call(make("one"), &cwd),
+            json!({ "init": 1 }),
             json!({ "call": 1, "input": make("two"), "cwd": cwd }),
             json!({ "kill": 0 }),
             json!({ "sleep": 5600 }),
