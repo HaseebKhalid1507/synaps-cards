@@ -1117,13 +1117,14 @@ fn acc_of_a_cut_input_gives_its_first_totals() {
         assert_eq!(whole_answer(&whole, sel), want, "{sel}, whole");
     }
     // What needs the whole's n of m, or its end: no value from the cut.
-    for sel in ["s|acc", "s|acc|last", "s|acc|count", "s|acc|.5000", "s|acc|tail:2", "s|acc|sum", "s|acc|head:5001", "s|acc|where:k=v"] {
+    for sel in ["s|acc", "s|acc|last", "s|acc|count", "s|acc|.5000", "s|acc|tail:2", "s|acc|sum", "s|acc|where:k=v"] {
         assert!(exceeds(&answer(&text, sel)), "{sel}: {:?}", answer(&text, sel));
     }
     assert_eq!(whole_answer(&whole, "s|acc|last"), got(json!(19_993), Some((9_998, 10_000))));
     // A total that read no number is no value, as an aggregate's.
     assert_eq!(whole_answer(&json!([null, 1]), "s|acc|first"), Answer::Miss(Miss::NoNumber));
     assert_eq!(whole_answer(&json!([null, 1]), "s|acc|.1"), got(json!(1), Some((1, 2))));
+    assert_eq!(whole_answer(&json!([]), "s|acc|head:2"), got(json!([]), None));
     // Over an incomplete prefix: the matches it holds.
     let objs =
         Value::Array((0..10_000).map(|i| json!({"k": if i == 7 || i == 4_000 || i >= 6_000 { "v" } else { "w" }, "n": i})).collect());

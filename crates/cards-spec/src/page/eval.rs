@@ -15,14 +15,19 @@
 //! | `sum` `avg` `min` `max` | over its numbers, `n of m` | none | none |
 //! | `first`, `head:n` | the first, the first `n` | the same once read, whole | the same once it holds them, whole; else none |
 //! | `last`, `tail:n` | the last, the last `n` | none | none |
-//! | `acc` | running totals, `n of m` | the same, still cut; its `n of m` unknown | the same, still a prefix; its `n of m` unknown |
+//! | `acc` | running totals, `n of m` | the same, still cut | the same, still a prefix |
 //!
 //! **Readings:**
 //! - `acc` is an aggregate: a total at each element, a non-number left out
-//!   and counted. Over a cut input or a prefix, what the whole left out
-//!   isn't known, so its `n of m` is unknown, and an answer that carries an
-//!   unknown `n of m` is no value (§3.4: "an aggregate's `n of m` is the
-//!   whole input's");
+//!   and counted. **Its `n of m` is over the elements its totals read:** the
+//!   total at `i` read the elements up to `i`. A step that keeps its first
+//!   totals (`first`, `head:n`, an index) keeps the `n of m` of what they
+//!   read, which the start of a cut input or a prefix holds: so `acc|head:3`
+//!   of a cut input is the whole's. Any other step keeps the `n of m` of
+//!   every total, which over a cut input or a prefix isn't known: an answer
+//!   that carries it is no value (`acc` alone, `acc|count`, `acc|last`).
+//!   First totals that read no number are no value, as an aggregate with
+//!   none is;
 //! - `n of m` is set by the last aggregate that left elements out, and kept
 //!   through every later step;
 //! - an answer that holds a cut array anywhere but at its top is no value:
@@ -147,7 +152,7 @@ enum Ext {
     },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Om {
     Counted(Omitted),
     /// An aggregate over a cut input: what the whole left out isn't known.
@@ -155,6 +160,26 @@ enum Om {
         len: usize,
         read: usize,
     },
+    /// `acc`'s totals, still in its input's places: of the elements up to
+    /// each, how many had a number; and its input's state.
+    Running {
+        had: Vec<usize>,
+        ext: Ext,
+    },
+}
+
+impl Om {
+    /// The `n of m` of all of `acc`'s totals: the whole input's, unknown
+    /// unless the input was whole.
+    fn of_all(had: &[usize], ext: Ext) -> Option<Om> {
+        let m = had.len();
+        let n = had.last().copied().unwrap_or(0);
+        match ext {
+            Ext::Whole => (n < m).then_some(Om::Counted(Omitted { n, m })),
+            Ext::Cut { len } => Some(Om::Unknown { len, read: m }),
+            Ext::Prefix { len, read } => Some(Om::Unknown { len, read }),
+        }
+    }
 }
 
 struct Run<'c> {
@@ -187,10 +212,14 @@ impl<'c> Run<'c> {
     }
 
     fn finish(&mut self, v: V) -> Answer {
-        let om = match self.om {
+        let om = match &self.om {
+            Some(Om::Running { had, ext }) => Om::of_all(had, *ext),
+            other => other.clone(),
+        };
+        let om = match om {
             Some(Om::Unknown { len, read }) => return Answer::Miss(Miss::Exceeds { len, read }),
             Some(Om::Counted(o)) => Some(o),
-            None => None,
+            _ => None,
         };
         let (value, extent) = match v {
             V::Num(x) => (Tree::Num(x), Extent::Whole),
@@ -259,6 +288,40 @@ impl<'c> Run<'c> {
 
     fn op<'t>(&mut self, v: V<'t>, op: &Op) -> Result<V<'t>, Miss> {
         self.visited += 1;
+        // After `acc`: a step that keeps its first `k` totals keeps the
+        // `n of m` of what they read; `acc` keeps their places; any other
+        // takes all of theirs.
+        let first = match op {
+            Op::First => Some(1),
+            Op::Head(n) => Some(*n as usize),
+            Op::Key(ks) => ks.first().and_then(|k| index(k)).map(|i| i + 1),
+            _ => None,
+        };
+        let running = match self.om.take() {
+            Some(Om::Running { had, .. }) if first.is_some() => Some(had),
+            Some(Om::Running { had, ext }) if !matches!(op, Op::Acc) => {
+                self.om = Om::of_all(&had, ext);
+                None
+            }
+            other => {
+                self.om = other;
+                None
+            }
+        };
+        let out = self.step(v, op)?;
+        if let (Some(had), Some(k)) = (running, first) {
+            // None kept (`head` of no totals): none read.
+            let k = k.min(had.len());
+            let n = if k == 0 { 0 } else { had[k - 1] };
+            if n == 0 && k > 0 {
+                return Err(Miss::NoNumber);
+            }
+            self.om = (n < k).then_some(Om::Counted(Omitted { n, m: k }));
+        }
+        Ok(out)
+    }
+
+    fn step<'t>(&mut self, v: V<'t>, op: &Op) -> Result<V<'t>, Miss> {
         match op {
             Op::Key(ks) => ks.iter().try_fold(v, |v, k| self.key(v, k)),
             Op::Pick(k) => {
@@ -369,6 +432,7 @@ impl<'c> Run<'c> {
                 let mut total = 0.0f64;
                 let mut n = 0;
                 let mut out = Vec::with_capacity(items.len());
+                let mut had = Vec::with_capacity(items.len());
                 for e in &items {
                     if let Some(x) = number(e) {
                         total += x;
@@ -378,14 +442,17 @@ impl<'c> Run<'c> {
                         return Err(Miss::NotFinite);
                     }
                     out.push(V::Num(total));
+                    had.push(n);
                 }
                 if n == 0 && !items.is_empty() {
+                    // The rest of a cut input may hold one.
+                    whole(ext, items.len())?;
                     return Err(Miss::NoNumber);
                 }
-                match ext {
-                    Ext::Whole => self.left_out(n, items.len()),
-                    Ext::Cut { len } => self.om = Some(Om::Unknown { len, read: items.len() }),
-                    Ext::Prefix { len, read } => self.om = Some(Om::Unknown { len, read }),
+                // An `acc` of `acc`'s totals keeps the first's places; one
+                // after another step keeps what that step said.
+                if self.om.is_none() {
+                    self.om = Some(Om::Running { had, ext });
                 }
                 Ok(V::List(out, ext))
             }
