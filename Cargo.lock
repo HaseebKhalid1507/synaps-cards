@@ -16,6 +16,8 @@ name = "cards-ext"
 version = "0.1.1"
 dependencies = [
  "cards-spec",
+ "libc",
+ "serde",
  "serde_json",
 ]
 

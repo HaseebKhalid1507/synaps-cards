@@ -7,15 +7,27 @@
 > for R1–R3 in Shady's review, Round 3.2). The workspace copy changes first; this
 > one follows it.
 >
-> **What is built: R1a only, the contract.** `cards_spec::page`
+> **What is built: R1a, the contract, and R1b, the tool and its store.**
+> `cards_spec::page`
 > (`crates/cards-spec/src/page.rs`) holds the model and its identities, `ver`
 > among them (§1.1); the records and their formats (§1.2–§1.5, §1.10, §2.5); the
 > kinds (§2.3) and sources (§3.2); the call, its normal form, its digest and its
 > refusals (§5.1–§5.3); the selector grammar, its evaluator and fitting, with cut
 > inputs and what an aggregate left out (§3.4); the charge (§8.4); provenance and
 > health (§2.2, §3.6); and the page message (§7.3). The fixtures are
-> `fixtures/pages/`. **Nothing is switched on:** no tool, no store, no socket and
-> no desk code. Those are R1b onward (§10).
+> `fixtures/pages/`.
+>
+> **R1b** is `cards-ext`'s `page` tool (`crates/cards-ext/src/page.rs`), behind
+> `extension.cards.pages`, off by default: off, `initialize` is main's byte for
+> byte (`fixtures/pages/initialize-off.json`). On, it is declared where `HOME`
+> names the roots, and served only once the parent has proven itself the daemon
+> of the default roots (§1.3: `page/roots.rs` for checks 1 and 2 at
+> `initialize`, `page/proof.rs` for check 3 after it). Then the process owns the
+> profile's store (§1.3, §1.4, §1.10: `page/store.rs`). It makes `markdown`,
+> `stats` and `status`, typed, and reads no source; its schema
+> (`schema-page.json`) and description say only that. No socket and no desk code
+> yet: those are R2 and R3. **Its caps are provisional** until R3's memory
+> calibration (§8.4).
 >
 > **Readings R1a took** where the design leaves the choice (each module's docs
 > list its own):
@@ -56,6 +68,73 @@
 >   draw (§3.4). With the source's caps (5,000 elements read, 200 rows shown)
 >   this can't happen; under a test's small caps it gives no value.
 > - A form's `tell` is filled in one pass: a value is never read as a template.
+>
+> **Readings R1b took** (`page.rs`, `page/store.rs` and `page/text.rs` list
+> them with their reasons):
+> - A call's result line is always exactly an envelope (§5.3), which the desk
+>   binds; `already applied · that page was deleted 01:02`, `… and removed for
+>   good`, `restored since` and a delete's `already applied` are its second
+>   line. A replay of a deleted page's create names the version it had.
+> - **What the rate charges** (§5.5; Shady, Round 2): a call is charged to
+>   its chat once it is from a chat (not a worker), names a conversation,
+>   parses, and finds pages open in this process (not closed by §1.3's check
+>   2, or by a parent that isn't a daemon). From there every call counts,
+>   whatever comes of it: reads and lists, a proof still pending, a store
+>   another process holds, and every refusal the store gives. A worker's
+>   call, one with no conversation, one that doesn't parse, and one to
+>   closed pages aren't charged.
+> - Times are shown in UTC: the host passes the extension no `TZ`.
+> - A new page's result says `New page.` and `No desk is showing pages now.`:
+>   this build reads no source, so it names no folder for one, and no desk
+>   connects before R2.
+> - At 64 pages the refusal names the caller's folder's three pages untouched
+>   longest, never another folder's.
+> - A named profile's folder is made (0700) if its first session hasn't made
+>   it yet. Only that folder.
+> - Every folder under `pages/` counts toward the 64, damaged and unsupported
+>   ones too. A bad `saved.json` is set aside as a bad `page.json` is. A
+>   rebuilt identity with no page record has the owner `recovered` in `/`.
+> - A newer `format` in any of a page's three records, `saved.json` too, makes
+>   the page unsupported, whatever the others are, with the `inc` its records
+>   name: a format-1 identity's, else a newer record's header, else a format-1
+>   page record's (§1.4's last row). Nothing in that folder is moved, set
+>   aside or rewritten. The user's delete moves it by that `inc`; a folder no
+>   record names an `inc` for can't be deleted by incarnation.
+> - A record the check can't read for a reason other than its absence (a
+>   mode, an I/O error), or a folder it can't list, fails the check: the write
+>   is refused (`couldn't store the page (<error> on <dir>); nothing
+>   changed`), and nothing is decided, set aside, rebuilt or dropped on it.
+>   The next check that can read it goes on. A link, a folder or an oversized
+>   file where a record should be is unreadable for good: damaged.
+> - A delete is held to the incarnation the folder's records name, never to
+>   an index entry. A `deleting` record whose folder no record names waits:
+>   it isn't called `gone` with its folder unmoved.
+> - A restore at r999,999,999 is refused before its commit: there is no next
+>   revision, and the same one back would make the delete's `base` valid
+>   again. A record found `restoring` there goes back to `gone`, its folder in
+>   the trash.
+> - A long markdown block's part ends at a line's end where lines fit. A line
+>   too long for a part alone continues at a character's boundary, and that
+>   part's `after` is `<lines>:<bytes>`. Each part is measured as it is sent,
+>   escaped. An oversized block read beside others is named, with the call
+>   that reads it alone.
+> - A delete makes no revision: its receipt's `base` and `rev` are the
+>   revision it deleted. A restore whose page record is damaged moves none.
+> - A write's own reads are the check's (Shady, Round 2): a restore that
+>   can't read its page record after its commit keeps its record
+>   `restoring`, with the delete's receipt, and its revision moves once the
+>   record reads; a delete that can't read it is refused before anything is
+>   committed, the removal for good that makes room included. A call whose
+>   page record can't be read now is refused with the error (`couldn't read
+>   page <id> (<error> on <dir>); nothing changed`), never called damaged.
+> - After a commit, a failed step (a folder's move, the index) is left to the
+>   next check, which finishes what the record says; the answer is `ok`.
+> - On Linux the parent's argv (§1.3's courtesy) only changes what a refusal
+>   says, and that no proof is attempted for a parent that isn't a daemon.
+> - The `welcome` fixture (`fixtures/pages/daemon/`) is the pinned daemon's own
+>   bytes: a release build of SynapsCLI `013d1c47` (0.13.0, protocol 3,
+>   `daemon_build` `013d1c47`). The `hello` is cards' bytes, its keys in that
+>   commit's order.
 
 ---
 

@@ -452,7 +452,8 @@ fn the_manifest_declares_the_gate_off() {
     assert_eq!(ext["permissions"], json!(["tools.register"]));
     assert_eq!(ext["hooks"], json!([]));
     let config = ext["config"].as_array().unwrap();
-    assert_eq!(config.len(), 1);
+    // `blocks`, then `pages` (`docs/pages.md` §5.1).
+    assert_eq!(config.len(), 2);
     let entry = &config[0];
     assert_eq!(entry["key"], GATE);
     assert_eq!(entry["type"], "bool");

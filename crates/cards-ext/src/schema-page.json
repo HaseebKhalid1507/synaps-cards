@@ -1,0 +1,36 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "page": { "type": "string", "description": "^[a-z][a-z0-9_-]{0,31}$" },
+    "base": { "type": "string", "description": "the base= token of the last result for this page, whole; leave out only for a new page" },
+    "title": { "type": "string", "maxLength": 80 },
+    "sub": { "type": "string", "maxLength": 120 },
+    "ops": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["op"],
+        "properties": {
+          "op": { "enum": ["put", "patch", "move", "remove"] },
+          "id": { "type": "string" },
+          "ids": { "type": "array", "maxItems": 8 },
+          "kind": { "enum": ["markdown", "stats", "status"] },
+          "title": { "type": "string", "maxLength": 80 },
+          "span": { "type": "integer", "minimum": 4, "maximum": 12 },
+          "after": { "type": "string" },
+          "body": { "type": "object", "description": "markdown {text<=16K}; stats {tiles:[{id,label<=60,value?<=24,was?,unit?,fmt?,state?,series?<=32}]<=6}; status {text<=80,detail?<=120,progress?:{n,of},state?}" },
+          "set": { "type": "object" },
+          "append": { "type": "object" },
+          "remove": { "type": "array" },
+          "order": { "type": "object" }
+        }
+      }
+    },
+    "read": { "description": "true (an outline) | [block ids] (those blocks as stored) | {block,after} (the next part of a long block)" },
+    "list": { "description": "true | {after: page id}" },
+    "delete": { "type": "boolean" }
+  }
+}

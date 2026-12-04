@@ -1,6 +1,6 @@
 [package]
 name = "cards-ext"
-description = "The `cards` Synaps extension: the `ui` tool (the model's `cards_ui`), and `block` (`cards_block`) when its setting is on, over the extension protocol on stdio."
+description = "The `cards` Synaps extension: the `ui` tool (the model's `cards_ui`), `block` (`cards_block`) and `page` (`cards_page`) when their settings are on, over the extension protocol on stdio."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,4 +9,17 @@ publish.workspace = true
 
 [dependencies]
 cards-spec = { path = "../cards-spec" }
+serde.workspace = true
 serde_json.workspace = true
+
+# Pages need a Unix: files with no link followed, a lock, a rename that
+# refuses to replace, a socket's peer, the horizon's clock (docs/pages.md
+# §1.3, §1.4, §5.4).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Pages under a parent that answers as the daemon does: its own `main`,
+# which is also that parent (docs/pages.md §1.3).
+[[test]]
+name = "pages_daemon"
+harness = false

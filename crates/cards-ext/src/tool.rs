@@ -5,8 +5,8 @@
 //! (§5.5), bounded across chats ([`crate::chats`]), and how many ids have
 //! been minted (§1.5).
 //!
-//! [`Cards`] also routes the second tool, `block` ([`crate::block`]), when
-//! `initialize` turned it on.
+//! [`Cards`] also routes the second tool, `block` ([`crate::block`]), and
+//! the third, `page` ([`crate::page`]), when `initialize` turned them on.
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 
 use crate::block::{self, Blocks};
 use crate::chats::{CHATS_MAX, Chats};
+#[cfg(unix)]
+use crate::page::{self, Pages};
 
 /// The tool's name as the extension declares it. The host namespaces it
 /// `cards:ui`, and the model sees `cards_ui` (`protocol.md`, "Registered tool
@@ -69,13 +71,27 @@ impl Refusal {
 /// `schema.json` as its input schema (§1.4), then, when `blocks` is on,
 /// `block` with `schema-blocks.json` (`docs/blocks.md` §1.1). Off, `block`
 /// isn't declared at all, so its description costs nothing.
+#[cfg_attr(unix, allow(dead_code))]
 pub fn initialize(blocks: bool) -> Value {
+    initialize_with(blocks, false)
+}
+
+/// The same, with `page` declared last when pages are on and `HOME` names
+/// their roots (`docs/pages.md` §5.1, §1.3).
+pub fn initialize_with(blocks: bool, pages: bool) -> Value {
     let schema: Value = serde_json::from_str(cards_spec::SCHEMA).expect("cards-spec's schema.json is JSON");
     let mut tools = vec![json!({ "name": NAME, "description": DESCRIPTION.trim_end(), "input_schema": schema })];
     if blocks {
         let schema: Value = serde_json::from_str(cards_spec::block::SCHEMA).expect("cards-spec's schema-blocks.json is JSON");
         tools.push(json!({ "name": block::NAME, "description": block::DESCRIPTION.trim_end(), "input_schema": schema }));
     }
+    #[cfg(unix)]
+    if pages {
+        let schema: Value = serde_json::from_str(page::SCHEMA).expect("schema-page.json is JSON");
+        tools.push(json!({ "name": page::NAME, "description": page::DESCRIPTION.trim_end(), "input_schema": schema }));
+    }
+    #[cfg(not(unix))]
+    let _ = pages;
     json!({ "protocol_version": PROTOCOL_VERSION, "capabilities": { "tools": tools } })
 }
 
@@ -85,6 +101,9 @@ pub struct Cards {
     ids: Ids,
     /// `block`, once `initialize` turned it on; `None` until then and off.
     blocks: Option<Blocks>,
+    /// `page`, once `initialize` turned it on and `HOME` names the roots.
+    #[cfg(unix)]
+    pages: Option<Pages>,
 }
 
 impl Cards {
@@ -97,7 +116,27 @@ impl Cards {
         if on != self.blocks.is_some() {
             self.blocks = on.then(Blocks::default);
         }
+        #[cfg(unix)]
+        {
+            let pages = page::gate(params.get("config"));
+            if pages && self.pages.is_none() {
+                self.pages = Pages::initialize(params, std::env::var_os("HOME"), page::Env::system());
+            }
+            if !pages {
+                self.pages = None;
+            }
+            initialize_with(on, self.pages.is_some())
+        }
+        #[cfg(not(unix))]
         initialize(on)
+    }
+
+    /// After `initialize` is answered: pages' discovery starts (§1.3).
+    pub fn answered(&mut self) {
+        #[cfg(unix)]
+        if let Some(p) = self.pages.as_mut() {
+            p.start();
+        }
     }
 
     /// One `tool.call`: the result text, or why not.
@@ -105,6 +144,13 @@ impl Cards {
         let name = params.get("name").and_then(Value::as_str);
         if name == Some(NAME) {
             return self.ui(params, now);
+        }
+        #[cfg(unix)]
+        if name == Some(page::NAME) {
+            return match self.pages.as_mut() {
+                Some(p) => p.call(params, now),
+                None => Err(Refusal::invalid(format!("cards: no tool \"{}\"; pages are off (extension.cards.{})", page::NAME, page::GATE))),
+            };
         }
         match (name, self.blocks.as_mut()) {
             (Some(block::NAME), Some(blocks)) => blocks.call(params, now),
