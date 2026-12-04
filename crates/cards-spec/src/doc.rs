@@ -346,7 +346,7 @@ fn fields(v: &Value) -> Result<Vec<CardField>, Error> {
 }
 
 /// `^[a-z][a-z0-9_]{0,23}$`
-fn field_id(v: Option<&Value>, path: &str) -> Result<String, Error> {
+pub(crate) fn field_id(v: Option<&Value>, path: &str) -> Result<String, Error> {
     let Some(v) = v else {
         return Err(Error::new(path, "required"));
     };

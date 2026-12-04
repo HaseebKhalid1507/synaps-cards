@@ -1,0 +1,824 @@
+//! `cards_spec::page`'s gate (R1a, `docs/pages.md`): the properties, run
+//! on seeded streams (SplitMix64, no dependency), and the two 10,000-element
+//! fixtures of §3.4. The corpus is in `tests/pages_corpus.rs`.
+//!
+//! - **A selector is total and bounded:** every selector on every input
+//!   answers (a value or a reason), visits at most (its steps + 1) × (the
+//!   input's nodes + 2), and answers with at most the input's nodes.
+//! - **A cut input gives the whole input's answer, or none,** over composed
+//!   selectors of up to 6 ops: completeness (whole, cut, prefix) and `n of
+//!   m` are compared with the value, and so are the fitted values.
+//! - **A bound path never holds a typed value,** over random calls on a
+//!   page: every accepted page has none, and reads back from its record.
+//! - **A page inside its caps is inside its charge**, over random values,
+//!   the worst shapes of §8.4, and random pages.
+
+use std::collections::BTreeMap;
+
+use cards_spec::page::call::{Call, Offer, parse_call};
+use cards_spec::page::eval::{Answer, Ctx, Extent, Got, Miss, Omitted, eval};
+use cards_spec::page::fit::{Fitted, More, fit};
+use cards_spec::page::ids::{Conv, Inc};
+use cards_spec::page::kind::{Elem, ListState, RowShape, Shape};
+use cards_spec::page::model::{Actor, Owner, Page, charge, nodes, page_caps};
+use cards_spec::page::select::Selector;
+use cards_spec::page::tree::{Caps, Tree, charge as value_charge, decode, from_value};
+use cards_spec::page::{NODE_CHARGE, PAGE_CHARGE_MAX, PAGE_MAX_BYTES, PAGE_MAX_DEPTH, PAGE_MAX_NODES};
+use cards_spec::sanitize::Lines;
+use serde_json::{Value, json};
+
+/// SplitMix64: the same cases on every run and every platform.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+    fn pick<'a, T>(&mut self, xs: &'a [T]) -> &'a T {
+        &xs[self.below(xs.len())]
+    }
+    fn chance(&mut self, in_: usize) -> bool {
+        self.below(in_) == 0
+    }
+}
+
+/// `CARDS_PAGES_QUICK=1` runs a tenth of each property's cases, with its
+/// floors a tenth too: for a mutation run, which runs every test once a
+/// mutant. CI runs them whole.
+fn cases(n: usize) -> usize {
+    if std::env::var_os("CARDS_PAGES_QUICK").is_some() { n / 10 } else { n }
+}
+
+// ── Inputs and selectors ──────────────────────────────────────────────────
+
+const KEYS: [&str; 6] = ["k", "n", "t", "0", "1", "v"];
+const WORDS: [&str; 4] = ["a", "b", "1", "/home/u/p"];
+
+fn a_scalar(r: &mut Rng) -> Value {
+    match r.below(6) {
+        0 => Value::Null,
+        1 => json!(r.chance(2)),
+        2 => json!(r.below(7) as i64 - 2),
+        3 => json!((r.below(400) as f64) / 8.0 - 10.0),
+        _ => json!(*r.pick(&WORDS)),
+    }
+}
+
+/// A JSON value: two in three a source's usual shape (an array of
+/// records, of numbers or of pairs, some longer than a test's element
+/// cap), else arrays, objects of a few keys, pairs and scalars at random.
+fn a_value(r: &mut Rng, depth: usize) -> Value {
+    if !r.chance(3) {
+        let n = if r.chance(2) { r.below(30) } else { r.below(8) };
+        return Value::Array(
+            (0..n)
+                .map(|_| match r.below(4) {
+                    0 => a_scalar(r),
+                    1 => json!([*r.pick(&WORDS), r.below(50) as i64]),
+                    _ => {
+                        let mut o = serde_json::Map::new();
+                        for k in KEYS {
+                            if !r.chance(4) {
+                                let v = match k {
+                                    "v" if depth > 1 => a_value(r, depth - 1),
+                                    // A record's n is a number half the time.
+                                    "n" if r.chance(2) => json!(r.below(100) as i64 - 20),
+                                    _ => a_scalar(r),
+                                };
+                                o.insert(k.to_string(), v);
+                            }
+                        }
+                        Value::Object(o)
+                    }
+                })
+                .collect(),
+        );
+    }
+    a_random(r, depth)
+}
+
+fn a_random(r: &mut Rng, depth: usize) -> Value {
+    if depth == 0 {
+        return a_scalar(r);
+    }
+    match r.below(7) {
+        0..=2 => {
+            let n = if r.chance(3) { r.below(30) } else { r.below(6) };
+            Value::Array((0..n).map(|_| a_random(r, depth - 1)).collect())
+        }
+        3 | 4 => {
+            let mut o = serde_json::Map::new();
+            for _ in 0..r.below(4) {
+                o.insert(r.pick(&KEYS).to_string(), a_value(r, depth - 1));
+            }
+            Value::Object(o)
+        }
+        5 => json!([*r.pick(&WORDS), r.below(50) as i64]),
+        _ => a_scalar(r),
+    }
+}
+
+fn an_op(r: &mut Rng) -> String {
+    let k = *r.pick(&KEYS);
+    match r.below(15) {
+        0 => format!("pick:{k}"),
+        1 => format!("where:{}={}", r.pick(&["k", "t", "v"]), r.pick(&["a", "b", "1", "."])),
+        2 => "count".into(),
+        3 => "sum".into(),
+        4 => "avg".into(),
+        5 => "min".into(),
+        6 => "max".into(),
+        7 => "first".into(),
+        8 => "last".into(),
+        9 => format!("head:{}", 1 + r.below(5)),
+        10 => format!("tail:{}", 1 + r.below(4)),
+        11 => "acc".into(),
+        12 => format!(".{}", r.pick(&["0", "1", "2", "k"])),
+        13 => format!(".{}.{}", r.pick(&["0", "1"]), r.pick(&["0", "k", "n"])),
+        _ => format!("pick:{}", r.pick(&["0", "1"])),
+    }
+}
+
+/// A composed selector: up to 2 key steps and up to 6 ops. Half are a
+/// source's usual chain (a filter, a pick, an aggregate) with random ops
+/// after; half are random ops alone.
+fn a_selector(r: &mut Rng) -> Selector {
+    let mut s = String::from("src");
+    let mut ops: Vec<String> = Vec::new();
+    if r.chance(2) {
+        if r.chance(2) {
+            ops.push(format!("where:{}={}", r.pick(&["k", "t"]), r.pick(&["a", "b", "1", "."])));
+        }
+        if !r.chance(4) {
+            ops.push(format!("head:{}", 1 + r.below(4)));
+        }
+        if !r.chance(4) {
+            ops.push(format!("pick:{}", r.pick(&["n", "n", "n", "k", "0", "1", "v"])));
+            if r.chance(2) {
+                ops.push(r.pick(&["sum", "avg", "min", "max", "acc", "count"]).to_string());
+            }
+        }
+        while ops.len() < 6 && r.chance(3) {
+            ops.push(an_op(r));
+        }
+    } else {
+        for _ in 0..if r.chance(3) { 1 + r.below(2) } else { 0 } {
+            s.push('.');
+            s.push_str(r.pick(&KEYS));
+        }
+        for _ in 0..r.below(7) {
+            ops.push(an_op(r));
+        }
+    }
+    for op in &ops {
+        s.push('|');
+        s.push_str(op);
+    }
+    Selector::parse(&s, "bind").unwrap_or_else(|e| panic!("{s}: {e}"))
+}
+
+fn small_caps(elements: usize) -> Caps {
+    Caps { elements, ..Caps::NONE }
+}
+
+fn folder() -> Vec<String> {
+    vec!["/home/u/p".to_string()]
+}
+
+// ── A selector is total and bounded ───────────────────────────────────────
+
+#[test]
+fn a_selector_is_total_and_bounded() {
+    let mut r = Rng(0x5e1e_c701);
+    let folder = folder();
+    let ctx = Ctx { folder: &folder };
+    let (mut got, mut miss) = (0, 0);
+    for _ in 0..cases(20_000) {
+        let d = 1 + r.below(4);
+        let v = a_value(&mut r, d);
+        let caps = small_caps(1 + r.below(8));
+        let tree = decode(&v.to_string(), &caps).expect("decodes").tree;
+        let sel = a_selector(&mut r);
+        let out = eval(&sel, &tree, &ctx);
+        let steps = 1 + sel.keys.len() + sel.ops.len() * 2;
+        assert!(out.visited <= steps * (tree.nodes() + 2), "{sel}: visited {} on {v}", out.visited);
+        match &out.answer {
+            Answer::Got(g) => {
+                got += 1;
+                assert!(g.value.nodes() <= tree.nodes(), "{sel} on {v}: {} nodes from {}", g.value.nodes(), tree.nodes());
+                assert!(!g.value.has_cut(), "{sel}: an answer holds no cut array");
+            }
+            Answer::Miss(m) => {
+                miss += 1;
+                assert!(!m.to_string().is_empty());
+            }
+        }
+    }
+    println!("a_selector_is_total_and_bounded: {} cases, {got} values, {miss} with a reason", cases(20_000));
+    assert!(got > cases(3_000) && miss > cases(3_000), "both sides exercised: {got} {miss}");
+}
+
+#[test]
+fn selector_text_is_bounded() {
+    let long = format!("ss{}x", ".k".repeat(79));
+    assert_eq!(long.chars().count(), 161);
+    assert!(Selector::parse(&long, "b").unwrap_err().to_string().contains("at most 160 characters"));
+    assert!(Selector::parse(&long[..160], "b").is_ok());
+    let seven = "src|count|count|count|count|count|count|count";
+    assert!(Selector::parse(seven, "b").unwrap_err().to_string().contains("at most 6 ops"));
+    assert!(Selector::parse(&seven[..seven.len() - 6], "b").is_ok());
+    for bad in ["head:0", "head:501", "head:05", "tail:", "pick:", "where:k", "where:=a", "nope", "", "pick:a b"] {
+        assert!(Selector::parse(&format!("src|{bad}"), "b").is_err(), "{bad}");
+    }
+    assert!(Selector::parse(&format!("src|where:k={}", "x".repeat(81)), "b").is_err());
+    assert!(Selector::parse(&format!("src|where:k={}", "x".repeat(80)), "b").is_ok());
+    // A selector's text is its normal form.
+    let mut r = Rng(7);
+    for _ in 0..2_000 {
+        let s = a_selector(&mut r);
+        assert_eq!(Selector::parse(&s.to_string(), "b").unwrap(), s);
+    }
+}
+
+// ── A cut input gives the whole input's answer, or none ───────────────────
+
+/// `cut` is the decoded input's answer and `whole` the whole input's: a
+/// value only if the whole has one, the same `n of m`, and the same value
+/// as far as its extent says it holds.
+fn same_or_none(cut: &Answer, whole: &Answer, why: &dyn Fn() -> String) -> bool {
+    let Answer::Got(g) = cut else { return false };
+    let Answer::Got(w) = whole else { panic!("a value where the whole has none: {}", why()) };
+    assert_eq!(g.omitted, w.omitted, "n of m: {}", why());
+    assert_eq!(w.extent, Extent::Whole, "{}", why());
+    let items = |t: &Tree| match t {
+        Tree::Arr(a) => a.items.clone(),
+        other => panic!("not an array: {other:?}: {}", why()),
+    };
+    match g.extent {
+        Extent::Whole => assert_eq!(g.value, w.value, "{}", why()),
+        Extent::Cut { len } => {
+            let (gi, wi) = (items(&g.value), items(&w.value));
+            assert_eq!(wi.len(), len, "the true length: {}", why());
+            assert!(gi.len() < len && gi[..] == wi[..gi.len()], "a cut is the whole's start: {}", why());
+        }
+        Extent::Prefix { .. } => {
+            let (gi, wi) = (items(&g.value), items(&w.value));
+            assert!(gi.len() <= wi.len() && gi[..] == wi[..gi.len()], "a prefix is the whole's start: {}", why());
+        }
+    }
+    true
+}
+
+fn shapes() -> Vec<Shape> {
+    let row = RowShape {
+        fields: vec![("a".into(), "k".into(), 10), ("b".into(), "n".into(), 10), ("c".into(), "0".into(), 10)],
+        state: Some(("t".into(), ListState::ALL, "neutral", [("a".to_string(), "ok".to_string())].into())),
+    };
+    vec![
+        Shape::Start { cap: 3, row },
+        Shape::End { cap: 3, elem: Elem::Number },
+        Shape::End { cap: 2, elem: Elem::Label { max: 4 } },
+        Shape::End { cap: 4, elem: Elem::Line { max: 30 } },
+        Shape::Number,
+        Shape::Text { max: 20, lines: Lines::Single },
+        Shape::Value { max: 24 },
+        Shape::State { words: ListState::ALL, neutral: "neutral", map: BTreeMap::new() },
+    ]
+}
+
+/// A fit of the cut input's answer is the whole's, or says what it isn't.
+fn fits_same_or_none(cut: &Answer, whole: &Answer, shape: &Shape, why: &dyn Fn() -> String) -> bool {
+    let Ok((f, om)) = fit(cut, shape) else { return false };
+    let Ok((w, wom)) = fit(whole, shape) else { panic!("a fitted value where the whole has none: {}", why()) };
+    assert_eq!(om, wom, "n of m: {}", why());
+    match (&f, &w) {
+        (Fitted::Rows { rows, more }, Fitted::Rows { rows: wrows, more: wmore }) => match more {
+            More::Unknown => assert!(rows.len() <= wrows.len() && rows[..] == wrows[..rows.len()], "{}", why()),
+            known => {
+                assert_eq!(rows, wrows, "{}", why());
+                assert_eq!(known, wmore, "{}", why());
+            }
+        },
+        _ => assert_eq!(f, w, "{}", why()),
+    }
+    true
+}
+
+#[test]
+fn a_cut_input_gives_the_whole_answer_or_none() {
+    let mut r = Rng(0xc07_1e55);
+    let folder = folder();
+    let ctx = Ctx { folder: &folder };
+    let shapes = shapes();
+    let (mut done, mut cut_inputs, mut values, mut from_cut, mut prefixes, mut omitted, mut fitted) = (0, 0, 0, 0, 0, 0, 0);
+    while done < cases(30_000) {
+        let d = 1 + r.below(3);
+        let v = a_value(&mut r, d);
+        let text = v.to_string();
+        let caps = small_caps(1 + r.below(6));
+        let cut = decode(&text, &caps).expect("decodes").tree;
+        if !cut.has_cut() && !r.chance(8) {
+            continue;
+        }
+        done += 1;
+        cut_inputs += usize::from(cut.has_cut());
+        let whole = from_value(&v);
+        let sel = a_selector(&mut r);
+        let a = eval(&sel, &cut, &ctx).answer;
+        let w = eval(&sel, &whole, &ctx).answer;
+        let why = || format!("{sel} on {text} (elements {})", caps.elements);
+        if same_or_none(&a, &w, &why) {
+            values += 1;
+            if let Answer::Got(Got { extent, omitted: om, .. }) = &a {
+                from_cut += usize::from(*extent != Extent::Whole);
+                prefixes += usize::from(matches!(extent, Extent::Prefix { .. }));
+                omitted += usize::from(om.is_some());
+            }
+        }
+        for s in &shapes {
+            fitted += usize::from(fits_same_or_none(&a, &w, s, &|| format!("{} as {s:?}", why())));
+        }
+    }
+    println!(
+        "a_cut_input_gives_the_whole_answer_or_none: {done} cases ({cut_inputs} cut inputs), {values} values \
+         ({from_cut} cut or prefix, {prefixes} prefixes, {omitted} with n of m), {fitted} fitted"
+    );
+    assert!(
+        cut_inputs > cases(25_000)
+            && values > cases(4_000)
+            && from_cut > cases(1_000)
+            && prefixes > cases(250)
+            && omitted > cases(200)
+            && fitted > cases(10_000)
+    );
+}
+
+// ── §3.4's two 10,000-element fixtures ────────────────────────────────────
+
+fn answer(text: &str, sel: &str) -> Answer {
+    let tree = decode(text, &Caps::SOURCE).expect("decodes").tree;
+    eval(&Selector::parse(sel, "b").unwrap(), &tree, &Ctx::default()).answer
+}
+
+fn whole_answer(v: &Value, sel: &str) -> Answer {
+    eval(&Selector::parse(sel, "b").unwrap(), &from_value(v), &Ctx::default()).answer
+}
+
+fn exceeds(a: &Answer) -> bool {
+    matches!(a, Answer::Miss(Miss::Exceeds { .. }))
+}
+
+/// "A valid array of 10,000 numbers whose second half changes its sum."
+#[test]
+fn ten_thousand_numbers_whose_second_half_changes_the_sum() {
+    let v = Value::Array((0..10_000).map(|i| json!(if i < 5_000 { 1 } else { 3 })).collect());
+    let text = v.to_string();
+    assert!(text.len() < 256 * 1024, "a valid source value");
+    let d = decode(&text, &Caps::SOURCE).unwrap();
+    let Tree::Arr(a) = &d.tree else { panic!() };
+    assert_eq!((a.items.len(), a.len), (5_000, 10_000));
+    assert!(d.charge <= Caps::SOURCE.charge && d.nodes == 5_001);
+    // The sum over the half built is 5,000; the whole's is 20,000. Neither
+    // is given: no value.
+    assert_eq!(whole_answer(&v, "s|sum"), Answer::Got(Got { value: Tree::Num(20_000.0), extent: Extent::Whole, omitted: None }));
+    for sel in ["s|sum", "s|avg", "s|min", "s|max", "s|last", "s|tail:3", "s|.5000", "s|.9999", "s|acc|first", "s|acc|.3"] {
+        assert!(exceeds(&answer(&text, sel)), "{sel}: {:?}", answer(&text, sel));
+    }
+    assert_eq!(
+        answer(&text, "s|sum"),
+        Answer::Miss(Miss::Exceeds { len: 10_000, read: 5_000 }),
+        "and it says so: input exceeds limit (10,000 elements, 5,000 read)"
+    );
+    assert_eq!(Miss::Exceeds { len: 10_000, read: 5_000 }.to_string(), "input exceeds limit (10,000 elements, 5,000 read)");
+    // What the start proves is given.
+    let num = |x: f64| Answer::Got(Got { value: Tree::Num(x), extent: Extent::Whole, omitted: None });
+    assert_eq!(answer(&text, "s|count"), num(10_000.0));
+    assert_eq!(answer(&text, "s|first"), num(1.0));
+    assert_eq!(answer(&text, "s|.4999"), num(1.0));
+    assert_eq!(answer(&text, "s|head:3|sum"), num(3.0));
+    match answer(&text, "s|acc") {
+        Answer::Miss(Miss::Exceeds { .. }) => {}
+        other => panic!("acc of a cut input has an unknown n of m: {other:?}"),
+    }
+}
+
+/// "10,000 objects whose first 5,000 hold two matches and whose rest hold
+/// many."
+#[test]
+fn ten_thousand_objects_with_two_matches_read_and_many_not() {
+    let v = Value::Array(
+        (0..10_000)
+            .map(|i| {
+                let k = if i == 7 || i == 4_000 || (i >= 5_000 && i % 3 == 0) { "v" } else { "w" };
+                json!({"k": k, "n": i})
+            })
+            .collect(),
+    );
+    let text = v.to_string();
+    assert!(text.len() < 256 * 1024 && decode(&text, &Caps::SOURCE).is_ok());
+    // `where:k=v|head:10`, `…|count`, `…|.5` and `…|pick:n|sum` give no value.
+    for sel in ["s|where:k=v|head:10", "s|where:k=v|count", "s|where:k=v|.5", "s|where:k=v|pick:n|sum"] {
+        assert!(exceeds(&answer(&text, sel)), "{sel}: {:?}", answer(&text, sel));
+        assert!(matches!(whole_answer(&v, sel), Answer::Got(_)), "the whole has one: {sel}");
+    }
+    // `…|first` and `…|head:2` give the true ones.
+    let first = answer(&text, "s|where:k=v|first");
+    assert_eq!(first, whole_answer(&v, "s|where:k=v|first"));
+    assert_eq!(first, Answer::Got(Got { value: from_value(&json!({"k":"v","n":7})), extent: Extent::Whole, omitted: None }));
+    let two = answer(&text, "s|where:k=v|head:2");
+    assert_eq!(two, whole_answer(&v, "s|where:k=v|head:2"));
+    assert_eq!(
+        two,
+        Answer::Got(Got { value: from_value(&json!([{"k":"v","n":7},{"k":"v","n":4000}])), extent: Extent::Whole, omitted: None })
+    );
+    assert_eq!(answer(&text, "s|where:k=v|.1"), whole_answer(&v, "s|where:k=v|.1"));
+    // The filter alone is an incomplete prefix: drawn at a start path with
+    // `+ more`, never at an end path.
+    let prefix = answer(&text, "s|where:k=v");
+    assert!(matches!(prefix, Answer::Got(Got { extent: Extent::Prefix { len: 10_000, read: 5_000 }, .. })), "{prefix:?}");
+    let row = RowShape { fields: vec![("n".into(), "n".into(), 10)], state: None };
+    match fit(&prefix, &Shape::Start { cap: 200, row }) {
+        Ok((Fitted::Rows { rows, more: More::Unknown }, None)) => assert_eq!(rows.len(), 2),
+        other => panic!("{other:?}"),
+    }
+    assert!(fit(&prefix, &Shape::End { cap: 240, elem: Elem::Number }).is_err());
+}
+
+#[test]
+fn an_aggregate_says_what_it_left_out() {
+    let v = json!([{"c": 1.5}, {"c": null}, {"c": 2}, {}, {"c": "x"}]);
+    let a = whole_answer(&v, "s|pick:c|sum");
+    assert_eq!(a, Answer::Got(Got { value: Tree::Num(3.5), extent: Extent::Whole, omitted: Some(Omitted { n: 2, m: 5 }) }));
+    let (f, om) = fit(&a, &Shape::Value { max: 24 }).unwrap();
+    assert_eq!(om, Some(Omitted { n: 2, m: 5 }));
+    assert_eq!(f, Fitted::Cell(cards_spec::page::fit::Cell::Num(3.5)));
+    // With no number at all, there is no value.
+    assert_eq!(whole_answer(&json!([null, "x"]), "s|sum"), Answer::Miss(Miss::NoNumber));
+    // It carries through later steps.
+    assert!(matches!(whole_answer(&json!([1, null, 2]), "s|acc|last"), Answer::Got(Got { omitted: Some(Omitted { n: 2, m: 3 }), .. })));
+    // A pick with gaps is not an aggregate; if none has the key, no value.
+    assert_eq!(whole_answer(&json!([{"a":1}]), "s|pick:b"), Answer::Miss(Miss::NoElementHas("b".into())));
+}
+
+// ── A bound path never holds a typed value ────────────────────────────────
+
+const CONV: &str = "20261203-212004-9f3a";
+const CWD: &str = "/home/haseeb/Projects/synaps-desk";
+
+fn actor() -> Actor {
+    Actor { conv: Conv::parse(CONV).unwrap(), cwd_given: CWD.into(), at_ms: 1_796_350_000_000, random: [7; 8] }
+}
+
+fn owner() -> Owner {
+    Owner { conv: Conv::parse(CONV).unwrap(), cwd: CWD.into(), cwd_given: CWD.into() }
+}
+
+fn inc() -> Inc {
+    Inc::parse("pg-5b1e0c9a77d24f08a3c61e2d").unwrap()
+}
+
+fn create(input: &Value) -> Result<Page, String> {
+    match parse_call(input, &Offer::ALL).map_err(|e| e.to_string())? {
+        Call::Change(ch) => {
+            let d = Call::Change(ch.clone()).digest();
+            Page::create(ch.page.clone(), inc(), owner(), &ch, d, &actor()).map_err(|e| e.to_string())
+        }
+        other => panic!("not a change: {other:?}"),
+    }
+}
+
+fn change(page: &Page, input: &Value) -> Result<Page, String> {
+    let mut input = input.clone();
+    input["page"] = json!(page.id.as_str());
+    input["base"] = json!(page.ver().to_string());
+    match parse_call(&input, &Offer::ALL).map_err(|e| e.to_string())? {
+        Call::Change(ch) => {
+            let d = Call::Change(ch.clone()).digest();
+            page.apply(&ch, d, &actor()).map(|a| a.page).map_err(|e| e.to_string())
+        }
+        other => panic!("not a change: {other:?}"),
+    }
+}
+
+/// Bindable paths of the blocks the generator makes, and a typed value and
+/// a selector for each.
+const PATHS: [(&str, &str, &str); 13] = [
+    ("st", "tiles.t1.value", "\"41\""),
+    ("st", "tiles.t1.was", "\"38\""),
+    ("st", "tiles.t1.state", "\"ok\""),
+    ("st", "tiles.t1.series", "[1,2]"),
+    ("st", "tiles.t2.value", "\"7\""),
+    ("su", "text", "\"Porting\""),
+    ("su", "detail", "\"3 of 7\""),
+    ("su", "progress.n", "3"),
+    ("su", "progress.of", "7"),
+    ("su", "state", "\"done\""),
+    ("ch", "x", "[\"a\",\"b\"]"),
+    ("ch", "series.s1.points", "[1,null]"),
+    ("ch", "marks.m1.y", "48"),
+];
+
+/// The paths a block needs, typed or bound.
+const REQUIRED: [&str; 3] = ["tiles.t1.value", "tiles.t2.value", "text"];
+
+fn a_put(r: &mut Rng, block: &str) -> Value {
+    let paths: Vec<_> = PATHS.iter().filter(|(b, ..)| *b == block).collect();
+    let mut bind = serde_json::Map::new();
+    let mut typed: Vec<(&str, Value)> = Vec::new();
+    for (_, p, v) in &paths {
+        let x: Value = serde_json::from_str(v).unwrap();
+        match r.below(4) {
+            0 => {
+                bind.insert(p.to_string(), json!(r.pick(&["a.k", "a|count", "b|first", "saved.f.x"])));
+            }
+            1 if r.chance(5) => {
+                bind.insert(p.to_string(), json!("a.k"));
+                typed.push((p, x));
+            }
+            1 | 2 => typed.push((p, x)),
+            // A required path is typed or bound; progress's n and of go
+            // together.
+            _ if REQUIRED.contains(p) || p.starts_with("progress.") => typed.push((p, x)),
+            _ => {}
+        }
+    }
+    let get = |p: &str| typed.iter().find(|(q, _)| *q == p).map(|(_, v)| v.clone());
+    let body = match block {
+        "st" => {
+            let tile = |id: &str| {
+                let mut t = json!({"id": id, "label": id});
+                for f in ["value", "was", "state", "series"] {
+                    if let Some(v) = get(&format!("tiles.{id}.{f}")) {
+                        t[f] = v;
+                    }
+                }
+                t
+            };
+            json!({"tiles": [tile("t1"), tile("t2")]})
+        }
+        "su" => {
+            let mut b = json!({});
+            for f in ["text", "detail", "state"] {
+                if let Some(v) = get(f) {
+                    b[f] = v;
+                }
+            }
+            let mut p = json!({});
+            for f in ["n", "of"] {
+                if let Some(v) = get(&format!("progress.{f}")) {
+                    p[f] = v;
+                }
+            }
+            b["progress"] = p;
+            b
+        }
+        _ => {
+            let mut s = json!({"id": "s1", "label": "S"});
+            if let Some(v) = get("series.s1.points") {
+                s["points"] = v;
+            }
+            let mut m = json!({"id": "m1", "label": "M"});
+            if let Some(v) = get("marks.m1.y") {
+                m["y"] = v;
+            }
+            let mut b = json!({"plot": "line", "series": [s], "marks": [m]});
+            if let Some(v) = get("x") {
+                b["x"] = v;
+            }
+            b
+        }
+    };
+    let kind = match block {
+        "st" => "stats",
+        "su" => "status",
+        _ => "chart",
+    };
+    json!({"op": "put", "id": block, "kind": kind, "body": body, "bind": bind})
+}
+
+fn a_patch(r: &mut Rng, block: &str) -> Value {
+    let paths: Vec<_> = PATHS.iter().filter(|(b, ..)| *b == block).collect();
+    let mut set = serde_json::Map::new();
+    let mut bind = serde_json::Map::new();
+    for _ in 0..1 + r.below(3) {
+        let (_, p, v) = *r.pick(&paths);
+        match r.below(3) {
+            0 => {
+                set.insert(p.to_string(), serde_json::from_str(v).unwrap());
+            }
+            1 => {
+                bind.insert(p.to_string(), json!("a.k"));
+            }
+            _ => {
+                bind.insert(p.to_string(), Value::Null);
+            }
+        }
+    }
+    let mut op = json!({"op": "patch", "id": block});
+    if !set.is_empty() {
+        op["set"] = Value::Object(set);
+    }
+    if !bind.is_empty() {
+        op["bind"] = Value::Object(bind);
+    }
+    op
+}
+
+fn no_bound_path_is_typed(page: &Page) {
+    for b in &page.blocks {
+        for p in b.bind.keys() {
+            assert!(!b.body.typed_at(p), "{}.{p} is bound and typed", b.id);
+        }
+    }
+}
+
+#[test]
+fn a_bound_path_never_holds_a_typed_value() {
+    let mut r = Rng(0xb0_57ed);
+    let start = json!({"page": "p", "title": "P", "sources": {
+        "a": {"from": "file", "path": "data/a.json"}, "b": {"from": "daemon", "what": "sessions"}}});
+    let (mut accepted, mut refused, mut overlapping, mut calls) = (0, 0, 0, 0);
+    for _ in 0..cases(600) {
+        let mut page = create(&start).unwrap();
+        for _ in 0..12 {
+            calls += 1;
+            let block = *r.pick(&["st", "su", "ch"]);
+            let exists = page.blocks.iter().any(|b| b.id.as_str() == block);
+            let op = if exists && r.chance(2) { a_patch(&mut r, block) } else { a_put(&mut r, block) };
+            // A put that types a path it binds is always refused.
+            let overlap = op["op"] == "put"
+                && op["bind"].as_object().unwrap().keys().any(|p| {
+                    let v = serde_json::to_value(&op["body"]).unwrap();
+                    cards_spec::page::kind::lookup(&v, p).is_some()
+                });
+            match change(&page, &json!({"ops": [op]})) {
+                Ok(next) => {
+                    assert!(!overlap, "a put that types a bound path was taken: {op}");
+                    no_bound_path_is_typed(&next);
+                    let back = Page::parse(&next.to_value()).unwrap_or_else(|e| panic!("{e}: {}", next.to_value()));
+                    assert_eq!(back, next, "a page reads back from its record");
+                    accepted += 1;
+                    page = next;
+                }
+                Err(e) => {
+                    if overlap {
+                        overlapping += 1;
+                        assert!(e.contains("drop the typed value"), "{e}");
+                    }
+                    refused += 1;
+                }
+            }
+        }
+    }
+    println!(
+        "a_bound_path_never_holds_a_typed_value: {calls} calls, {accepted} taken, {refused} refused ({overlapping} typed a bound path)"
+    );
+    assert!(accepted > cases(2_000) && overlapping > cases(300));
+}
+
+#[test]
+fn a_record_with_a_typed_bound_path_is_refused() {
+    let page = create(&json!({"page":"p","title":"P","sources":{"a":{"from":"file","path":"data/a.json"}},
+        "ops":[{"op":"put","id":"st","kind":"stats","body":{"tiles":[{"id":"t1","label":"T"}]},"bind":{"tiles.t1.value":"a.k"}}]}))
+    .unwrap();
+    let mut v = page.to_value();
+    v["blocks"][0]["body"]["tiles"][0]["value"] = json!("41");
+    let e = Page::parse(&v).unwrap_err().to_string();
+    assert_eq!(e, "blocks[0]: tiles.t1.value is bound to a; drop the typed value (a bound value shows — until it is read)");
+}
+
+// ── A page inside its caps is inside its charge ───────────────────────────
+
+/// The caps' sum: what the charge can be at most inside them.
+const CAPS_SUM: usize = PAGE_MAX_BYTES + PAGE_MAX_NODES * NODE_CHARGE;
+
+fn inside_caps(v: &Value) -> bool {
+    page_caps(v, v.to_string().len()).is_ok()
+}
+
+#[test]
+fn a_page_inside_its_caps_is_inside_its_charge() {
+    const { assert!(CAPS_SUM <= PAGE_CHARGE_MAX) };
+    // The worst shapes of §8.4, each at its caps.
+    let n = PAGE_MAX_NODES - 1;
+    let key_len = (PAGE_MAX_BYTES - 2) / n - 6;
+    let mut worst = vec![
+        ("8,000 one-character strings", Value::Array((0..n).map(|_| json!("a")).collect())),
+        ("8,000 numbers", Value::Array((0..n).map(|i| json!(i)).collect())),
+        ("one string of 128 KiB", json!("x".repeat(PAGE_MAX_BYTES - 2))),
+        ("objects of one short key each", Value::Array((0..n / 2).map(|i| json!({format!("{i:04}"): 0})).collect())),
+        ("8,000 nodes of long keys", Value::Object((0..n).map(|i| (format!("{i:0width$}", width = key_len), json!(""))).collect())),
+    ];
+    let mut nested = json!("x");
+    for _ in 0..PAGE_MAX_DEPTH - 1 {
+        nested = json!([nested]);
+    }
+    worst.push(("nested 12 deep", nested));
+    for (what, v) in &worst {
+        let (b, n) = (v.to_string().len(), nodes(v));
+        assert!(inside_caps(v), "{what}: {b} bytes, {n} nodes");
+        let c = value_charge(v);
+        println!("{what}: {b} bytes, {n} nodes, charge {c}");
+        assert!(c <= b + n * NODE_CHARGE && c <= PAGE_CHARGE_MAX, "{what}: {c}");
+    }
+    // Random values: inside the caps is inside the charge, and the charge is
+    // never more than the bytes and 48 a node.
+    let mut r = Rng(0xca95);
+    let mut inside = 0;
+    for _ in 0..cases(1_500) {
+        let d = 1 + r.below(PAGE_MAX_DEPTH);
+        let v = a_big_value(&mut r, d);
+        let (b, n, c) = (v.to_string().len(), nodes(&v), value_charge(&v));
+        assert!(c <= b + n * NODE_CHARGE, "{c} > {b} + {n}×48");
+        if inside_caps(&v) {
+            inside += 1;
+            assert!(c <= PAGE_CHARGE_MAX);
+        }
+    }
+    println!("a_page_inside_its_caps_is_inside_its_charge: {} random values, {inside} inside the caps", cases(1_500));
+    assert!(inside > cases(500));
+}
+
+/// A value of at most about 12,000 nodes, up to `depth` deep: wide
+/// arrays, objects of long keys, long strings and numbers.
+fn a_big_value(r: &mut Rng, depth: usize) -> Value {
+    let mut budget = 1 + r.below(12_000);
+    big(r, depth, &mut budget)
+}
+
+/// Each container takes its children from the budget before it makes
+/// them: a value has at most its budget's nodes, and one more.
+fn big(r: &mut Rng, depth: usize, budget: &mut usize) -> Value {
+    if depth <= 1 || *budget == 0 || r.chance(5) {
+        return match r.below(4) {
+            0 => json!("é".repeat(r.below(40))),
+            1 => json!(r.next() as f64 / 7.0),
+            2 => Value::Null,
+            _ => json!(r.chance(2)),
+        };
+    }
+    let n = if r.chance(3) { r.below(900) } else { r.below(8) }.min(*budget);
+    *budget -= n;
+    if r.chance(2) {
+        Value::Array((0..n).map(|_| big(r, depth - 1, budget)).collect())
+    } else {
+        Value::Object((0..n).map(|i| (format!("k{i}{}", "_".repeat(r.below(12))), big(r, depth - 1, budget))).collect())
+    }
+}
+
+#[test]
+fn a_source_inside_its_caps_is_inside_its_charge() {
+    let mut r = Rng(0x50_42ce);
+    for _ in 0..cases(2_000) {
+        let d = 1 + r.below(10);
+        let v = a_big_value(&mut r, d);
+        if let Ok(d) = decode(&v.to_string(), &Caps::SOURCE) {
+            assert!(d.charge <= Caps::SOURCE.charge && d.nodes <= Caps::SOURCE.nodes);
+            assert_eq!(d.charge, d.tree.charge());
+            assert_eq!(d.nodes, d.tree.nodes());
+        }
+    }
+    // The caps' sum: 16,000 nodes and 256 KiB of strings is under 1 MiB.
+    const { assert!(Caps::SOURCE.nodes * NODE_CHARGE + Caps::SOURCE.bytes <= Caps::SOURCE.charge) };
+    // Past a cap, the read fails whole.
+    let deep = (0..17).fold(json!(1), |v, _| json!([v]));
+    assert!(decode(&deep.to_string(), &Caps::SOURCE).unwrap_err().to_string().contains("nested deeper than 16"));
+    let many = Value::Array((0..4).map(|_| Value::Array((0..4_100).map(|_| json!(0)).collect())).collect());
+    assert_eq!(decode(&many.to_string(), &Caps::SOURCE).unwrap_err().to_string(), "too large to fit: more than 16,000 values");
+    assert!(decode(&format!("\"{}\"", "x".repeat(256 * 1024)), &Caps::SOURCE).is_err());
+}
+
+#[test]
+fn random_pages_inside_their_caps_are_inside_their_charge() {
+    let mut r = Rng(0x9a9e);
+    let mut checked = 0;
+    for _ in 0..cases(60) {
+        let mut page = create(&json!({"page":"p","title":"P","sources":{"a":{"from":"file","path":"data/a.json"}}})).unwrap();
+        for i in 0..24 {
+            let lines: Vec<String> = (0..1 + r.below(100)).map(|_| "é".repeat(r.below(120))).collect();
+            let op = match r.below(3) {
+                0 => json!({"op":"put","id":format!("b{i}"),"kind":"log","body":{"lines":lines}}),
+                1 => json!({"op":"put","id":format!("b{i}"),"kind":"chart","body":{"plot":"bars",
+                    "series":(0..4).map(|s| json!({"id":format!("s{s}"),"label":"S","points":(0..240).map(|p| p % 7).collect::<Vec<_>>()})).collect::<Vec<_>>()}}),
+                _ => json!({"op":"put","id":format!("b{i}"),"kind":"markdown","body":{"text":"x".repeat(1 + r.below(15_000))}}),
+            };
+            match change(&page, &json!({"ops":[op]})) {
+                Ok(p) => {
+                    assert!(charge(&p) <= PAGE_CHARGE_MAX, "{}", charge(&p));
+                    checked += 1;
+                    page = p;
+                }
+                Err(e) => assert!(e.starts_with("page: would be"), "{e}"),
+            }
+        }
+    }
+    println!("random_pages_inside_their_caps_are_inside_their_charge: {checked} pages");
+    assert!(checked > cases(1_000));
+}

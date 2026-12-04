@@ -18,6 +18,9 @@
 //! - [`block`]: blocks, the editable transcript (`docs/blocks.md` v1.3): the
 //!   ops, the kinds, paths and patches, the incarnation tag, the edit and
 //!   notice grammar.
+//! - [`page`]: agent-made pages (`pages/1`, `docs/pages.md`): the page
+//!   model, its identities and records, the kinds, sources and selectors,
+//!   the charge, provenance and health, and the page message.
 //!
 //! Ported from synaps-desk #75's card model
 //! (`crates/synaps-client/src/surface/` at `3f61cff`), itself a mirror of
@@ -43,6 +46,7 @@ pub mod doc;
 pub mod fold;
 pub mod memo;
 pub mod message;
+pub mod page;
 pub mod sanitize;
 pub mod types;
 

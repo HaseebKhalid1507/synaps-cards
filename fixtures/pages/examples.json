@@ -1,0 +1,860 @@
+{
+ "cases": [
+  {
+   "about": "the design's pr-150",
+   "bytes": 3448,
+   "calls": [
+    {
+     "ops": [
+      {
+       "bind": {
+        "tiles.fail.value": "checks|where:state=FAILURE|count",
+        "tiles.pass.value": "checks|where:state=SUCCESS|count",
+        "tiles.plus.value": "pr.additions",
+        "tiles.review.value": "pr.reviewDecision",
+        "tiles.state.value": "pr.state"
+       },
+       "body": {
+        "tiles": [
+         {
+          "id": "state",
+          "label": "State"
+         },
+         {
+          "id": "review",
+          "label": "Review"
+         },
+         {
+          "id": "pass",
+          "label": "Checks passing"
+         },
+         {
+          "id": "fail",
+          "label": "Failing"
+         },
+         {
+          "fmt": "int",
+          "id": "plus",
+          "label": "Lines added"
+         }
+        ]
+       },
+       "id": "facts",
+       "kind": "stats",
+       "op": "put",
+       "span": 12,
+       "title": "Where it stands"
+      },
+      {
+       "bind": {
+        "items": "checks"
+       },
+       "body": {
+        "keys": {
+         "id": "name",
+         "label": "name",
+         "meta": "completedAt",
+         "state": "state"
+        },
+        "rows": 8,
+        "states": {
+         "FAILURE": "bad",
+         "IN_PROGRESS": "working",
+         "PENDING": "waiting",
+         "SUCCESS": "ok"
+        }
+       },
+       "id": "checks",
+       "kind": "list",
+       "op": "put",
+       "span": 7,
+       "title": "CI checks"
+      },
+      {
+       "body": {
+        "items": [
+         {
+          "id": "r3",
+          "label": "Round 3: NOT",
+          "meta": "9c41e02",
+          "note": "P1 0 · P2 2 · P3 0",
+          "state": "bad"
+         },
+         {
+          "id": "r4",
+          "label": "Round 4",
+          "meta": "d67b21a",
+          "note": "in review",
+          "state": "working"
+         }
+        ]
+       },
+       "id": "rounds",
+       "kind": "list",
+       "op": "put",
+       "span": 5,
+       "title": "Review rounds"
+      },
+      {
+       "bind": {
+        "rows": "gates.rows"
+       },
+       "body": {
+        "columns": [
+         {
+          "id": "name",
+          "label": "Gate"
+         },
+         {
+          "id": "evidence",
+          "label": "Evidence"
+         },
+         {
+          "align": "r",
+          "fmt": "time",
+          "id": "at",
+          "label": "When"
+         }
+        ],
+        "rows_shown": 7,
+        "state_key": "state",
+        "states": {
+         "green": "ok",
+         "red": "bad",
+         "running": "working"
+        }
+       },
+       "id": "gates",
+       "kind": "table",
+       "op": "put",
+       "span": 12,
+       "title": "Gates"
+      },
+      {
+       "body": {
+        "text": "- **P2-2** needs an epoch check on the reply. On it.\n- The idle bench is the last gate still running.\n\nhttps://github.com/HaseebKhalid1507/synaps-desk/pull/150"
+       },
+       "id": "left",
+       "kind": "markdown",
+       "op": "put",
+       "span": 7,
+       "title": "What is left"
+      },
+      {
+       "body": {
+        "buttons": [
+         {
+          "do": {
+           "tell": "Re-run the idle bench on the current head and update the gate when it reads."
+          },
+          "id": "bench",
+          "label": "Re-run bench",
+          "note": "Cancels the run in flight; a new one takes about 6 minutes."
+         },
+         {
+          "do": {
+           "tell": "Ask shady for another round on the current head."
+          },
+          "id": "round",
+          "label": "Ask for round 5",
+          "note": "Round 4 is still in review."
+         },
+         {
+          "do": {
+           "tell": "Merge #150 (squash) as soon as all seven gates are green. Tell me before you do."
+          },
+          "id": "merge",
+          "label": "Merge when green",
+          "note": "The merge still goes through this chat's own permission prompt.",
+          "style": "danger"
+         }
+        ]
+       },
+       "id": "acts",
+       "kind": "actions",
+       "op": "put",
+       "span": 5,
+       "title": "Actions"
+      },
+      {
+       "body": {
+        "session": "self"
+       },
+       "id": "chat",
+       "kind": "chat",
+       "op": "put",
+       "title": "builder"
+      }
+     ],
+     "page": "pr-150",
+     "sources": {
+      "checks": {
+       "every": 10,
+       "fresh": 300,
+       "from": "file",
+       "path": "data/checks.json"
+      },
+      "gates": {
+       "every": 5,
+       "from": "file",
+       "path": "data/gates.json"
+      },
+      "pr": {
+       "every": 10,
+       "fresh": 300,
+       "from": "file",
+       "path": "data/pr.json"
+      }
+     },
+     "sub": "Ledger B2a: Live now",
+     "title": "PR #150"
+    }
+   ],
+   "charge": 11645,
+   "digests": [
+    "13050248810917c0"
+   ],
+   "headers": {
+    "acts": "typed · r1",
+    "chat": "",
+    "checks": "checks · file · 10 s",
+    "facts": "2 sources",
+    "gates": "gates · file · 5 s",
+    "left": "typed · r1",
+    "rounds": "typed · r1"
+   },
+   "record_sha256": "4260755d5a881d064cdb34d462c2fc3840a4c4ac7646b2f1b1bd6269bb59b2da",
+   "section": "§A pr-150"
+  },
+  {
+   "about": "the design's cost-bella",
+   "bytes": 4341,
+   "calls": [
+    {
+     "ops": [
+      {
+       "bind": {
+        "tiles.burn.value": "sum.now.burn_rate_per_hour",
+        "tiles.hit.value": "sum.now.hit_pct_1h",
+        "tiles.live.value": "here|count",
+        "tiles.lives.value": "here|pick:cost_usd|sum",
+        "tiles.today.value": "sum.now.spend_today"
+       },
+       "body": {
+        "tiles": [
+         {
+          "fmt": "usd",
+          "id": "today",
+          "label": "Spend today"
+         },
+         {
+          "fmt": "usd",
+          "id": "burn",
+          "label": "Burn an hour"
+         },
+         {
+          "fmt": "pct",
+          "id": "hit",
+          "label": "Cache hit, this hour"
+         },
+         {
+          "fmt": "int",
+          "id": "live",
+          "label": "Live sessions in this folder"
+         },
+         {
+          "fmt": "usd",
+          "id": "lives",
+          "label": "Their cost so far"
+         }
+        ]
+       },
+       "id": "facts",
+       "kind": "stats",
+       "op": "put",
+       "span": 12,
+       "title": "Now"
+      },
+      {
+       "bind": {
+        "marks.limit.y": "saved.limit.usd",
+        "series.spent.points": "month.series.0.points|pick:1|acc",
+        "x": "month.series.0.points|pick:0"
+       },
+       "body": {
+        "h": "s",
+        "marks": [
+         {
+          "id": "limit",
+          "label": "limit"
+         }
+        ],
+        "plot": "line",
+        "series": [
+         {
+          "id": "spent",
+          "label": "Spent"
+         }
+        ],
+        "unit": "$"
+       },
+       "id": "budget",
+       "kind": "chart",
+       "op": "put",
+       "span": 8,
+       "title": "The last 30 days against the limit"
+      },
+      {
+       "body": {
+        "fields": [
+         {
+          "id": "usd",
+          "label": "Dollars in 30 days",
+          "min": 0,
+          "type": "number",
+          "value": "2400"
+         }
+        ],
+        "submit": {
+         "save": true
+        }
+       },
+       "id": "limit",
+       "kind": "form",
+       "op": "put",
+       "span": 4,
+       "title": "The limit"
+      },
+      {
+       "bind": {
+        "series.haiku.points": "days.series|where:key=claude-haiku-4-5|first|pick:points|pick:1",
+        "series.opus.points": "days.series|where:key=claude-opus-4-7|first|pick:points|pick:1",
+        "series.sonnet.points": "days.series|where:key=claude-sonnet-4-6|first|pick:points|pick:1",
+        "x": "days.series.0.points|pick:0"
+       },
+       "body": {
+        "h": "l",
+        "plot": "stack",
+        "series": [
+         {
+          "id": "opus",
+          "label": "opus"
+         },
+         {
+          "id": "sonnet",
+          "label": "sonnet"
+         },
+         {
+          "id": "haiku",
+          "label": "haiku"
+         }
+        ],
+        "unit": "$"
+       },
+       "id": "spend",
+       "kind": "chart",
+       "op": "put",
+       "span": 8,
+       "title": "Spend by day"
+      },
+      {
+       "bind": {
+        "tiles.haiku.value": "days.series|where:key=claude-haiku-4-5|first|pick:points|pick:1|sum",
+        "tiles.opus.value": "days.series|where:key=claude-opus-4-7|first|pick:points|pick:1|sum",
+        "tiles.sonnet.value": "days.series|where:key=claude-sonnet-4-6|first|pick:points|pick:1|sum"
+       },
+       "body": {
+        "tiles": [
+         {
+          "fmt": "usd0",
+          "id": "opus",
+          "label": "opus"
+         },
+         {
+          "fmt": "usd0",
+          "id": "sonnet",
+          "label": "sonnet"
+         },
+         {
+          "fmt": "usd0",
+          "id": "haiku",
+          "label": "haiku"
+         }
+        ]
+       },
+       "id": "models",
+       "kind": "stats",
+       "op": "put",
+       "span": 4,
+       "title": "By model, 30 days"
+      },
+      {
+       "bind": {
+        "series.hit.points": "cache.daily|pick:hit_pct",
+        "x": "cache.daily|pick:day"
+       },
+       "body": {
+        "h": "s",
+        "plot": "line",
+        "series": [
+         {
+          "id": "hit",
+          "label": "Hit"
+         }
+        ],
+        "unit": "%"
+       },
+       "id": "cache",
+       "kind": "chart",
+       "op": "put",
+       "span": 5,
+       "title": "Cache hit"
+      },
+      {
+       "bind": {
+        "rows": "top.rows"
+       },
+       "body": {
+        "columns": [
+         {
+          "id": "title",
+          "label": "Session"
+         },
+         {
+          "id": "model",
+          "label": "Model"
+         },
+         {
+          "align": "r",
+          "fmt": "int",
+          "id": "requests",
+          "label": "Requests"
+         },
+         {
+          "align": "r",
+          "fmt": "pct",
+          "id": "hit_pct",
+          "label": "Hit"
+         },
+         {
+          "align": "r",
+          "fmt": "usd",
+          "id": "spend",
+          "label": "Spend"
+         }
+        ],
+        "rows_shown": 8
+       },
+       "id": "sess",
+       "kind": "table",
+       "op": "put",
+       "span": 7,
+       "title": "Top sessions"
+      },
+      {
+       "body": {
+        "text": "Nov 14–17 ran 35% over the weekday mean: the B2 port had five workers up."
+       },
+       "id": "note",
+       "kind": "markdown",
+       "op": "put",
+       "span": 12,
+       "title": "What moved"
+      }
+     ],
+     "page": "cost-bella",
+     "sources": {
+      "cache": {
+       "from": "telemetry",
+       "method": "telemetry.cache",
+       "params": {
+        "from": "-30d",
+        "host": "bella"
+       }
+      },
+      "days": {
+       "from": "telemetry",
+       "method": "telemetry.spend",
+       "params": {
+        "from": "-30d",
+        "group": "model",
+        "host": "bella"
+       }
+      },
+      "here": {
+       "cwd": ".",
+       "from": "daemon",
+       "what": "sessions"
+      },
+      "month": {
+       "from": "telemetry",
+       "method": "telemetry.spend",
+       "params": {
+        "from": "-30d",
+        "group": "host",
+        "host": "bella"
+       }
+      },
+      "sum": {
+       "from": "telemetry",
+       "method": "telemetry.summary",
+       "params": {
+        "host": "bella"
+       }
+      },
+      "top": {
+       "from": "telemetry",
+       "method": "telemetry.sessions",
+       "params": {
+        "from": "-30d",
+        "host": "bella",
+        "limit": 8,
+        "sort": "cost"
+       }
+      }
+     },
+     "sub": "Requests made on bella, the last 30 days",
+     "title": "Cost"
+    }
+   ],
+   "charge": 15117,
+   "digests": [
+    "0e0957efe9b3f45f"
+   ],
+   "headers": {
+    "budget": "mixed · 2 read · 1 yours",
+    "cache": "cache · telemetry · 1 m",
+    "facts": "2 sources",
+    "limit": "typed · r1",
+    "models": "days · telemetry · 1 m",
+    "note": "typed · r1",
+    "sess": "top · telemetry · 1 m",
+    "spend": "days · telemetry · 1 m"
+   },
+   "record_sha256": "281e98fca7a0c1e99087376d69549a824d466dc6c8da3260d23e5e8458a0d15a",
+   "section": "§A cost-bella"
+  },
+  {
+   "about": "the design's b2-war-room",
+   "bytes": 3154,
+   "calls": [
+    {
+     "ops": [
+      {
+       "bind": {
+        "tiles.cost.value": "me.cost_usd",
+        "tiles.crew.value": "crew.running",
+        "tiles.ctx.value": "me.stats.context",
+        "tiles.done.series": "steps|pick:done|tail:32",
+        "tiles.done.value": "steps|pick:done|last",
+        "tiles.failed.value": "steps|pick:failed|last"
+       },
+       "body": {
+        "tiles": [
+         {
+          "id": "done",
+          "label": "Steps done",
+          "unit": "of 48"
+         },
+         {
+          "id": "failed",
+          "label": "Failed"
+         },
+         {
+          "id": "crew",
+          "label": "Workers running"
+         },
+         {
+          "fmt": "usd",
+          "id": "cost",
+          "label": "Spend"
+         },
+         {
+          "fmt": "tokens",
+          "id": "ctx",
+          "label": "Context"
+         }
+        ]
+       },
+       "id": "facts",
+       "kind": "stats",
+       "op": "put",
+       "span": 12,
+       "title": "The run"
+      },
+      {
+       "bind": {
+        "series.done.points": "steps|pick:done",
+        "series.plan.points": "steps|pick:plan",
+        "x": "steps|pick:t"
+       },
+       "body": {
+        "h": "m",
+        "marks": [
+         {
+          "id": "all",
+          "label": "48",
+          "y": 48
+         }
+        ],
+        "plot": "line",
+        "series": [
+         {
+          "id": "done",
+          "label": "Done"
+         },
+         {
+          "id": "plan",
+          "label": "Plan"
+         }
+        ],
+        "unit": "steps"
+       },
+       "id": "prog",
+       "kind": "chart",
+       "op": "put",
+       "span": 8,
+       "title": "Steps done"
+      },
+      {
+       "bind": {
+        "items": "crew.rows"
+       },
+       "body": {
+        "keys": {
+         "id": "handle",
+         "label": "agent",
+         "note": "step",
+         "state": "status"
+        },
+        "rows": 8,
+        "states": {
+         "cancelled": "neutral",
+         "completed": "ok",
+         "failed": "bad",
+         "running": "working",
+         "timed_out": "bad"
+        }
+       },
+       "id": "workers",
+       "kind": "list",
+       "op": "put",
+       "span": 4,
+       "title": "Workers"
+      },
+      {
+       "bind": {
+        "lines": "run"
+       },
+       "body": {
+        "rows": 12
+       },
+       "id": "log",
+       "kind": "log",
+       "op": "put",
+       "span": 8,
+       "title": "Log"
+      },
+      {
+       "body": {
+        "buttons": [
+         {
+          "do": {
+           "halt": true
+          },
+          "id": "pause",
+          "label": "Pause",
+          "note": "The same as Esc in its tab. Workers finish the call they are in, then hold."
+         },
+         {
+          "do": {
+           "tell": "Retry the failed steps."
+          },
+          "id": "retry",
+          "label": "Retry failed",
+          "note": "A third attempt is a step's last before it parks."
+         },
+         {
+          "do": {
+           "tell": "Open a PR from b2-bands with what is done, and keep the run going on the branch."
+          },
+          "id": "ship",
+          "label": "Ship",
+          "note": "Opening the PR still goes through this chat's own permission prompt.",
+          "style": "danger"
+         },
+         {
+          "do": {
+           "refresh": true
+          },
+          "id": "reread",
+          "label": "Read now"
+         }
+        ]
+       },
+       "id": "acts",
+       "kind": "actions",
+       "op": "put",
+       "span": 4,
+       "title": "Actions"
+      },
+      {
+       "body": {
+        "session": "self"
+       },
+       "id": "chat",
+       "kind": "chat",
+       "op": "put",
+       "title": "foreman"
+      }
+     ],
+     "page": "b2-war-room",
+     "sources": {
+      "crew": {
+       "from": "daemon",
+       "session": "self",
+       "what": "workers"
+      },
+      "me": {
+       "from": "daemon",
+       "session": "self",
+       "what": "session"
+      },
+      "run": {
+       "every": 2,
+       "from": "file",
+       "lines": 200,
+       "path": "data/run.log",
+       "read": "tail"
+      },
+      "steps": {
+       "every": 2,
+       "fresh": 1200,
+       "from": "file",
+       "lines": 240,
+       "path": "data/steps.jsonl",
+       "read": "jsonl"
+      }
+     },
+     "sub": "Ledger B2: 48 bands to GPUI",
+     "title": "War room"
+    }
+   ],
+   "charge": 11130,
+   "digests": [
+    "bc24709a7dc79373"
+   ],
+   "headers": {
+    "acts": "typed · r1",
+    "chat": "",
+    "facts": "3 sources",
+    "log": "run · file · 2 s",
+    "prog": "mixed · 3 read · 1 typed",
+    "workers": "crew · daemon"
+   },
+   "record_sha256": "a29b80c613bb4ed2e577a8452759dcb65cd562c53d9be88a40340f7ea231d22c",
+   "section": "§A b2-war-room"
+  },
+  {
+   "about": "the design's b2-notes, made, patched and bound",
+   "bytes": 1334,
+   "calls": [
+    {
+     "ops": [
+      {
+       "body": {
+        "progress": {
+         "n": 31,
+         "of": 48
+        },
+        "state": "working",
+        "text": "Porting band 33"
+       },
+       "id": "now",
+       "kind": "status",
+       "op": "put",
+       "span": 12,
+       "title": "Now"
+      },
+      {
+       "body": {
+        "text": "- the heat map needs the path API\n- band-when fails on text width"
+       },
+       "id": "left",
+       "kind": "markdown",
+       "op": "put",
+       "span": 8,
+       "title": "Left"
+      },
+      {
+       "body": {
+        "session": "self"
+       },
+       "id": "chat",
+       "kind": "chat",
+       "op": "put",
+       "title": "foreman"
+      }
+     ],
+     "page": "b2-notes",
+     "title": "B2: what is left"
+    },
+    {
+     "base": "0d4c71e2a95b4c33b1f06e7a.1",
+     "ops": [
+      {
+       "id": "now",
+       "op": "patch",
+       "set": {
+        "progress.n": 32,
+        "text": "Porting band 34"
+       }
+      }
+     ],
+     "page": "b2-notes"
+    },
+    {
+     "base": "0d4c71e2a95b4c33b1f06e7a.2",
+     "ops": [
+      {
+       "bind": {
+        "progress.n": "steps.done",
+        "progress.of": "steps.total",
+        "text": "steps.now"
+       },
+       "id": "now",
+       "op": "patch"
+      }
+     ],
+     "page": "b2-notes",
+     "sources": {
+      "steps": {
+       "every": 2,
+       "from": "file",
+       "path": "data/steps.json"
+      }
+     }
+    }
+   ],
+   "charge": 4433,
+   "digests": [
+    "96259d7c309f8774",
+    "14a17bd45903d576",
+    "6971c6c852798d1c"
+   ],
+   "headers": {
+    "chat": "",
+    "left": "typed · r1",
+    "now": "mixed · 3 read · 1 typed"
+   },
+   "inc": "pg-0d4c71e2a95b4c33b1f06e7a",
+   "record_sha256": "f482c513900387734399493fc7ec668c09671245c176071bc9466938c938ba0a",
+   "section": "§5.2",
+   "then": {
+    "base": "0d4c71e2a95b4c33b1f06e7a.5",
+    "delete": true,
+    "page": "b2-notes"
+   }
+  }
+ ]
+}
