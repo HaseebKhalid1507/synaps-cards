@@ -1531,3 +1531,203 @@ fn removing_for_good_at_the_cap_of_places() {
     assert_eq!(s.purge(&y).unwrap(), Purged::Wait { in_ms: REPLAY_HORIZON_MS - 60_000 });
     assert_eq!(s.places(), MARKERS_MAX);
 }
+
+// ── Round 3: a read that failed is never a record that isn't there ────────
+
+/// The page record on disk, as written, read apart from the store.
+fn on_disk(root: &Path, at: &Path) -> Page {
+    cards_spec::page::record::page(&serde_json::from_slice(&std::fs::read(root.join(at).join(PAGE)).unwrap()).unwrap()).unwrap()
+}
+
+/// Page `a` made at r1 and deleted by a chat with its receipt.
+fn deleted_a(t: &Tmp, h: &Hand) -> (Inc, Receipt) {
+    let mut s = open(t, h);
+    let (i, p) = made("a", "A", 1);
+    s.create(&i, &p).unwrap();
+    let own =
+        Receipt { digest: Digest::parse("0123456789abcdef").unwrap(), conv: conv("s1"), base: 1, rev: 1, did: Did::Delete, at_ms: WALL0 };
+    s.delete(&pid("a"), By::Agent, Some(own.clone())).unwrap();
+    (i.inc, own)
+}
+
+/// A hook that fails each read of `at` with EIO while `on` is set.
+fn eio_reading(at: PathBuf, on: Arc<std::sync::atomic::AtomicBool>, hits: Arc<AtomicUsize>) -> Hook {
+    Box::new(move |step, p| {
+        (on.load(Ordering::SeqCst) && step == Step::Read && p == at).then(|| {
+            hits.fetch_add(1, Ordering::SeqCst);
+            Fault::Errno(5)
+        })
+    })
+}
+
+/// Shady R2-P2-1: the restore's page record can't be read after its
+/// commit (its mode, or an I/O error). The read is the decision's, so it
+/// goes through the hook; its failure keeps the record `restoring`, with
+/// the delete's receipt, and the page at its old revision. The check fails
+/// while the read does. Once it reads, the revision moves, exactly once,
+/// with the receipt, and only then does the record go.
+#[test]
+fn a_restore_that_cant_read_its_page_keeps_its_journal() {
+    for how in ["mode", "eio"] {
+        if how == "mode" && !modes_bind() {
+            continue;
+        }
+        let t = Tmp::new("restore-unread");
+        let h = hand();
+        let root = t.0.join("pages");
+        let (inc, own) = deleted_a(&t, &h);
+        let trashed = root.join(TRASH).join(inc.to_string());
+        let live = root.join("a").join(PAGE);
+        let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let mut s = open(&t, &h);
+        match how {
+            "mode" => chmod(&trashed.join(PAGE), 0o000),
+            _ => s.set_hook(eio_reading(live.clone(), on.clone(), hits.clone())),
+        }
+        let r = s.restore(&inc);
+        assert!(r.is_ok(), "{how}: committed, so ok (§1.4): {r:?}");
+        if how == "eio" {
+            assert!(hits.load(Ordering::SeqCst) >= 1, "eio: the restore's read of its page goes through the hook");
+        }
+        let g = s.gone_of(&inc).cloned().unwrap_or_else(|| panic!("{how}: a read that failed dropped the deletion record"));
+        assert_eq!(g.state, GoneState::Restoring, "{how}");
+        assert!(g.receipts.contains(&own), "{how}: the delete's receipt is kept");
+        assert!(live.is_file() && !trashed.exists(), "{how}: the folder is back");
+        // While the read fails, the check fails, and keeps the record.
+        assert!(matches!(s.check(), Err(StoreError::Before { .. })), "{how}");
+        assert_eq!(s.gone_of(&inc).map(|g| g.state), Some(GoneState::Restoring), "{how}");
+        match how {
+            "mode" => chmod(&live, 0o600),
+            _ => on.store(false, Ordering::SeqCst),
+        }
+        assert_eq!(on_disk(&root, Path::new("a")).rev, 1, "{how}: nothing moved the revision while it couldn't be read");
+        s.check().unwrap();
+        let p = on_disk(&root, Path::new("a"));
+        assert_eq!(p.rev, 2, "{how}");
+        assert_eq!(p.receipts.iter().filter(|r| **r == own).count(), 1, "{how}: the delete's receipt, once");
+        assert!(s.gone_of(&inc).is_none(), "{how}: the record goes once the revision moved");
+        assert_eq!(s.entry(&pid("a")).map(|e| (e.state.clone(), e.inc)), Some((State::Live, inc)), "{how}");
+        assert!(!s.check().unwrap(), "{how}");
+        drop(s);
+        let s = open(&t, &h);
+        assert_eq!(on_disk(&root, Path::new("a")).rev, 2, "{how}: a restart moves it no further");
+        assert!(s.gone_of(&inc).is_none(), "{how}");
+    }
+}
+
+/// Shady R2-P2-1, every step: a `restoring` record found by the check
+/// (the folder still in the trash, as a crash just after the commit
+/// leaves it), and each step of the check that finishes it failing (EIO)
+/// or the process dying there. After it the record is kept `restoring`
+/// with the delete's receipt, or it went and the page is one revision on
+/// with that receipt; then a check that runs whole moves the revision
+/// exactly once. The restore's read of its page is among the steps.
+#[test]
+fn every_step_of_a_restores_recovery_keeps_its_journal_or_finishes_it() {
+    let mut seen_read = false;
+    for fault in [Fault::Errno(5), Fault::Crash] {
+        let mut k = 1;
+        loop {
+            let t = Tmp::new("restore-steps");
+            let h = hand();
+            let root = t.0.join("pages");
+            let (inc, own) = deleted_a(&t, &h);
+            let mut s = open(&t, &h);
+            rewrite_gone(&root, &inc, GoneState::Restoring);
+            let steps = Arc::new(Mutex::new(Vec::new()));
+            s.set_hook(at_step(k, fault, steps.clone()));
+            let r = s.check();
+            let Some((step, path)) = steps.lock().unwrap().get(k - 1).cloned() else {
+                r.unwrap();
+                break;
+            };
+            let the_read = step == Step::Read && path == root.join("a").join(PAGE);
+            let s = match fault {
+                Fault::Crash => {
+                    assert!(matches!(r, Err(StoreError::Crashed)), "{fault:?} at {k} ({step:?} {path:?}): {r:?}");
+                    drop(s);
+                    None
+                }
+                _ => Some(s),
+            };
+            // What the failed step left: the journal, or the page moved.
+            let record = root.join(GONE).join(format!("{inc}.json"));
+            if record.exists() {
+                let g = gone_record(&root, &inc);
+                assert_eq!(g.state, GoneState::Restoring, "{fault:?} at {k} ({step:?} {path:?})");
+                assert!(g.receipts.contains(&own), "{fault:?} at {k} ({step:?} {path:?})");
+                seen_read |= the_read;
+            } else {
+                let p = on_disk(&root, Path::new("a"));
+                assert_eq!(p.rev, 2, "{fault:?} at {k} ({step:?} {path:?}): the record went before the revision moved");
+                assert!(p.receipts.contains(&own), "{fault:?} at {k} ({step:?} {path:?})");
+            }
+            // Then the check whole: once on.
+            let s = match s {
+                Some(mut s) => {
+                    s.set_hook(Box::new(|_, _| None));
+                    s.check().unwrap_or_else(|e| panic!("{fault:?} at {k} ({step:?} {path:?}): {e:?}"));
+                    s
+                }
+                None => open(&t, &h),
+            };
+            let p = on_disk(&root, Path::new("a"));
+            assert_eq!(p.rev, 2, "{fault:?} at {k} ({step:?} {path:?})");
+            assert_eq!(p.receipts.iter().filter(|r| **r == own).count(), 1, "{fault:?} at {k} ({step:?} {path:?})");
+            assert!(s.gone_of(&inc).is_none() && !record.exists(), "{fault:?} at {k} ({step:?} {path:?})");
+            k += 1;
+        }
+    }
+    assert!(seen_read, "no step failed the restore's own read of its page and kept the record");
+}
+
+/// Shady R2-P2-1's audit: a delete takes the page's receipts and revision
+/// from its record before anything is committed. A read that fails (its
+/// mode, or an I/O error) refuses the delete with that error: nothing is
+/// deleted, and at the cap nothing is removed for good to make room.
+#[test]
+fn a_delete_that_cant_read_its_page_deletes_nothing() {
+    for (how, cap) in [("mode", false), ("eio", false), ("eio", true)] {
+        if how == "mode" && !modes_bind() {
+            continue;
+        }
+        let t = Tmp::new("delete-unread");
+        let h = hand();
+        let root = t.0.join("pages");
+        let mut s = open(&t, &h);
+        if cap {
+            for n in 0..GONE_MAX {
+                let (i, p) = made(&format!("p{n}"), "P", 0);
+                let i = Ident { inc: Inc::mint(inc_bytes(n)), ..i };
+                s.create(&i, &Page { inc: i.inc, ..p }).unwrap();
+                s.delete(&pid(&format!("p{n}")), By::User, None).unwrap();
+            }
+        }
+        let (i, p) = made("a", "A", 1);
+        s.create(&i, &p).unwrap();
+        s.write_page(&changed(&p, "A2")).unwrap();
+        let before = files(&root);
+        let live = root.join("a").join(PAGE);
+        let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let hits = Arc::new(AtomicUsize::new(0));
+        match how {
+            "mode" => chmod(&live, 0o000),
+            _ => s.set_hook(eio_reading(live.clone(), on.clone(), hits.clone())),
+        }
+        let r = s.delete(&pid("a"), By::User, None);
+        assert!(matches!(&r, Err(StoreError::Before { .. })), "{how} cap {cap}: {r:?}");
+        match how {
+            "mode" => chmod(&live, 0o600),
+            _ => on.store(false, Ordering::SeqCst),
+        }
+        assert_eq!(files(&root), before, "{how} cap {cap}: something moved");
+        assert!(s.entry(&pid("a")).is_some(), "{how} cap {cap}");
+        assert_eq!(s.deleted_n(), if cap { GONE_MAX } else { 0 }, "{how} cap {cap}");
+        // It reads: the delete takes the page's revision and receipts.
+        s.delete(&pid("a"), By::User, None).unwrap();
+        let g = gone_record(&root, &i.inc);
+        assert_eq!(g.content.as_ref().map(|c| (c.rev, c.title.as_str())), Some((2, "A2")), "{how} cap {cap}");
+        assert_eq!(g.receipts.len(), 2, "{how} cap {cap}: the create's and the change's");
+    }
+}

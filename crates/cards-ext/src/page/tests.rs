@@ -910,3 +910,78 @@ fn the_keepers_round() {
     assert!(s.own.lock().unwrap().gone);
     assert!(Store::open(&dir, None, Arc::new(t.clock.clone()), None).is_ok());
 }
+
+// ── Round 3 (Shady, Round 2 of #19) ───────────────────────────────────────
+
+/// R2-P2-1, Shady's witness: a chat's delete, then the user's restore with
+/// the trashed page record unreadable (its mode), or its read failing
+/// (EIO). The deletion record keeps the delete's receipt until the
+/// revision moves. Once the record reads, the late retry of that delete
+/// answers `already applied · restored since`, and the page stays, at r2.
+#[test]
+fn a_restore_read_failure_keeps_the_delete_fence_until_the_revision_moves() {
+    use std::os::unix::fs::PermissionsExt;
+    for how in ["mode", "eio"] {
+        if how == "mode" && sys::uid() == 0 {
+            continue; // Modes must bind, as in the other EACCES tests.
+        }
+        let mut t = t();
+        let root = t.tmp.0.join(".synaps-cli/pages");
+        let live = root.join("a/page.json");
+        let on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (o, at) = (on.clone(), live.clone());
+        t.restart_with(Box::new(move |step, p| {
+            (o.load(std::sync::atomic::Ordering::SeqCst) && step == Step::Read && p == at).then_some(store::Fault::Errno(5))
+        }));
+        let v = base(&t.ok(make("a", "A")));
+        let inc = t.inc("a");
+        let d = delete("a", &v);
+        t.ok(d.clone());
+        let trashed = root.join(".trash").join(inc.to_string()).join("page.json");
+        match how {
+            "mode" => std::fs::set_permissions(&trashed, std::fs::Permissions::from_mode(0o000)).unwrap(),
+            _ => on.store(true, std::sync::atomic::Ordering::SeqCst),
+        }
+        let restored = t.store(|s| s.restore(&inc));
+        assert!(restored.is_ok(), "{how}: committed: {restored:?}");
+        let kept = t.store(|s| s.gone_of(&inc).map(|g| (g.state, g.receipts.iter().any(|r| r.did == Did::Delete))));
+        assert_eq!(kept, Some((GoneState::Restoring, true)), "{how}: a failed observation discarded the deletion record");
+        // While it can't be read, the retry is refused, and deletes nothing.
+        let e = t.call(d.clone()).expect_err("a delete while the restore couldn't finish");
+        assert!(e.starts_with("cards_page: couldn't store the page ("), "{how}: {e}");
+        match how {
+            "mode" => std::fs::set_permissions(&live, std::fs::Permissions::from_mode(0o600)).unwrap(),
+            _ => on.store(false, std::sync::atomic::Ordering::SeqCst),
+        }
+        let reply = t.ok(d);
+        assert_eq!(line2(&reply), "already applied · restored since", "{how}: {reply}");
+        let p = t.page("a").unwrap_or_else(|| panic!("{how}: the late retry deleted the restored page: {reply}"));
+        assert_eq!(p.rev, 2, "{how}");
+        assert!(t.store(|s| s.gone_of(&inc).is_none()), "{how}");
+    }
+}
+
+/// R2-P2-1's audit, at the tool: a page whose record can't be read now (an
+/// I/O error) isn't called damaged. A change, a delete and a read are each
+/// refused with the error, and nothing changes; once it reads, the same
+/// change applies.
+#[test]
+fn a_page_that_cant_be_read_now_isnt_called_damaged() {
+    let mut t = t();
+    let root = t.tmp.0.join(".synaps-cli/pages");
+    let on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (o, at) = (on.clone(), root.join("a/page.json"));
+    t.restart_with(Box::new(move |step, p| {
+        (o.load(std::sync::atomic::Ordering::SeqCst) && step == Step::Read && p == at).then_some(store::Fault::Errno(5))
+    }));
+    let v = base(&t.ok(make("a", "A")));
+    on.store(true, std::sync::atomic::Ordering::SeqCst);
+    for call in [retitle("a", &v, "A2"), delete("a", &v), json!({ "page": "a", "read": true })] {
+        let e = t.call(call.clone()).expect_err("a call on a record that couldn't be read");
+        assert!(e.starts_with("cards_page: couldn't read page a (Input/output error (os error 5) on /"), "{call}: {e}");
+        assert!(e.ends_with("); nothing changed"), "{call}: {e}");
+    }
+    on.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(t.page("a").map(|p| (p.rev, p.title)), Some((1, "A".to_string())));
+    assert!(t.ok(retitle("a", &v, "A2")).starts_with("ok a r2 base="));
+}
