@@ -907,13 +907,19 @@ impl Store {
         }
         let t = self.root.join(TRASH);
         let root = self.root.clone();
+        let in_trash = self.look(&trash)?.is_some();
+        if !here && !in_trash {
+            // Neither back nor in the trash: nothing to restore. The record
+            // goes back to `gone`, keeping its receipts for a retry (§5.4).
+            return self.write_gone(&Gone { state: GoneState::Gone, ..g.clone() });
+        }
         if rev >= REV_MAX {
             // No next revision, so no restore (Shady P2-1): the record goes
             // back to `gone`, and the folder stays in, or goes back to, the
             // trash. `restore` refuses this before its commit; only a record
             // this build didn't write gets here.
             let mut warning = None;
-            if here && self.look(&trash)?.is_none() {
+            if here && !in_trash {
                 self.rename(&folder, &trash, false)?;
                 warning = self.sync_after(&root)?;
                 warning = warning.or(self.sync_after(&t)?);
@@ -921,7 +927,7 @@ impl Store {
             return Ok(warning.or(self.write_gone(&Gone { state: GoneState::Gone, ..g.clone() })?));
         }
         let mut warning = None;
-        if !here && self.look(&trash)?.is_some() {
+        if !here {
             self.rename(&trash, &folder, false)?;
             // Both folders' syncs confirm that rename (Shady P2-8).
             warning = self.sync_after(&root)?;
@@ -1369,7 +1375,8 @@ impl Store {
             }
         }
         let marker = self.inside(&g.inc, &g.created);
-        let r = self.finish_purge(&Gone { state: GoneState::Purging, ..g });
+        // Committed: `finish_purge` reads no state, only what to remove.
+        let r = self.finish_purge(&g);
         let w1 = self.after(r)?.flatten();
         let r = self.write_index();
         self.after(r)?;
@@ -1388,6 +1395,9 @@ impl Store {
         if self.entries.contains_key(&g.id) || self.look(&self.folder(&g.id))?.is_some() {
             return Err(StoreError::Refused(format!("{} is in use by a newer page", g.id)));
         }
+        if self.look(&self.trash_path(inc))?.is_none() {
+            return Err(StoreError::Refused(format!("nothing of page {} is left in the trash; it can't be restored", g.id)));
+        }
         // A restore moves `rev` (§1.10): at the last revision a version can
         // name there is no next one, and the same version back would make
         // an old delete's `base` valid again (Shady P2-1).
@@ -1398,7 +1408,8 @@ impl Store {
             )));
         }
         let w0 = self.write_gone(&Gone { state: GoneState::Restoring, ..g.clone() })?;
-        let r = self.finish_restore(&Gone { state: GoneState::Restoring, ..g });
+        // Committed: `finish_restore` reads no state, only what to move.
+        let r = self.finish_restore(&g);
         let w1 = self.after(r)?.flatten();
         let r = self.write_index();
         self.after(r)?;
