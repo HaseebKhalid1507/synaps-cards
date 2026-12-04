@@ -85,13 +85,6 @@ pub enum Op {
     Acc,
 }
 
-impl Op {
-    /// Whether it counts what it left out (§3.4): `n of m`.
-    pub fn is_aggregate(&self) -> bool {
-        matches!(self, Op::Sum | Op::Avg | Op::Min | Op::Max | Op::Acc)
-    }
-}
-
 impl std::fmt::Display for Op {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
