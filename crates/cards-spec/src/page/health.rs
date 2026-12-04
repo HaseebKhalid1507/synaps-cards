@@ -23,7 +23,7 @@
 use serde::{Serialize, Serializer};
 
 use super::eval::Omitted;
-use super::fit::{Fit, Fitted, NoFit};
+use super::fit::{Fit, Fitted, Good, NoFit};
 use super::ids::{Def, Tgt};
 use super::model::{Block, Page};
 use super::select::SAVED;
@@ -310,15 +310,16 @@ pub enum Slot {
     /// `—`, a warning mark on the slot, and the reason. Never the old
     /// value.
     NoFit(NoFit),
-    /// The last good value of this definition, stepped down.
-    LastGood(Fitted),
+    /// The last good value of this definition, stepped down, with what it
+    /// left out (`3 of 5`) as it said it live.
+    LastGood(Fitted, Option<Omitted>),
     /// `—`: nothing read on this definition yet, or nothing good to keep.
     Dash,
 }
 
 /// A bound slot, from its source's state, the fit of the last read and the
 /// last good fit of this definition.
-pub fn slot(source: Drawn, fit: Option<&Fit>, last_good: Option<&Fitted>) -> Slot {
+pub fn slot(source: Drawn, fit: Option<&Fit>, last_good: Option<&Good>) -> Slot {
     match source {
         Drawn::Reading => Slot::Dash,
         Drawn::Live | Drawn::Quiet => match fit {
@@ -326,6 +327,9 @@ pub fn slot(source: Drawn, fit: Option<&Fit>, last_good: Option<&Fitted>) -> Slo
             Some(Err(e)) => Slot::NoFit(e.clone()),
             None => Slot::Dash,
         },
-        Drawn::Stale | Drawn::Failed | Drawn::Off | Drawn::Held => last_good.cloned().map_or(Slot::Dash, Slot::LastGood),
+        Drawn::Stale | Drawn::Failed | Drawn::Off | Drawn::Held => match last_good {
+            Some((f, om)) => Slot::LastGood(f.clone(), *om),
+            None => Slot::Dash,
+        },
     }
 }

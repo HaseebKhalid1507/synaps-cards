@@ -444,11 +444,11 @@ fn a_bound_slot_never_draws_an_old_value_beside_a_live_source() {
     use health::Slot;
     let got = Answer::Got(Got { value: Tree::Num(3.0), extent: Extent::Whole, omitted: None });
     let fit = super::fit::fit(&got, &Shape::Number);
-    let old = Fitted::Num(1.0);
+    let old = (Fitted::Num(1.0), Some(super::eval::Omitted { n: 1, m: 2 }));
     assert_eq!(health::slot(Drawn::Live, Some(&fit), Some(&old)), Slot::Value(Fitted::Num(3.0), None));
     let none = super::fit::fit(&Answer::Miss(Miss::Empty), &Shape::Number);
     assert!(matches!(health::slot(Drawn::Live, Some(&none), Some(&old)), Slot::NoFit(_)));
-    assert_eq!(health::slot(Drawn::Stale, Some(&fit), Some(&old)), Slot::LastGood(old.clone()));
+    assert_eq!(health::slot(Drawn::Stale, Some(&fit), Some(&old)), Slot::LastGood(old.0.clone(), old.1));
     assert_eq!(health::slot(Drawn::Failed, None, None), Slot::Dash);
     assert_eq!(health::slot(Drawn::Reading, Some(&fit), Some(&old)), Slot::Dash);
 }

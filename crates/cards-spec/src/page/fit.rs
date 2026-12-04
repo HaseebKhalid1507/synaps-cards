@@ -107,8 +107,13 @@ impl std::fmt::Display for NoFit {
     }
 }
 
+/// A fit that worked: what the slot draws, and its `n of m`. A last good
+/// value is one of these, kept whole (§3.6): it says what it left out as
+/// it did live.
+pub type Good = (Fitted, Option<Omitted>);
+
 /// What fitting gives: the drawn value and its `n of m`, or why not.
-pub type Fit = Result<(Fitted, Option<Omitted>), NoFit>;
+pub type Fit = Result<Good, NoFit>;
 
 /// Fit an evaluator's answer to a path of shape `shape`.
 pub fn fit(answer: &Answer, shape: &Shape) -> Fit {
