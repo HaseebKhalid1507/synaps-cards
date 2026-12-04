@@ -28,6 +28,13 @@
 //!   that carries it is no value (`acc` alone, `acc|count`, `acc|last`).
 //!   First totals that read no number are no value, as an aggregate with
 //!   none is;
+//! - **a running total past `f64` is too large in its place,** and so is
+//!   each after it. An answer that holds one, or an aggregate that reads
+//!   one, is no value ([`Miss::NotFinite`]); a step that only chooses
+//!   totals (`first`, `head:n`, an index, `last`, `tail:n`) or counts them
+//!   doesn't read them. So `acc|first` of `[1, 1e308, 1e308]` is 1, from the
+//!   whole input and from a cut one, and `acc|last` is no value; an overflow
+//!   past the cut can't change what the cut gave;
 //! - `n of m` is set by the last aggregate that left elements out, and kept
 //!   through every later step;
 //! - an answer that holds a cut array anywhere but at its top is no value:
@@ -221,6 +228,14 @@ impl<'c> Run<'c> {
             Some(Om::Counted(o)) => Some(o),
             _ => None,
         };
+        let too_large = match &v {
+            V::Num(x) => !x.is_finite(),
+            V::List(items, _) => items.iter().any(|e| matches!(e, V::Num(x) if !x.is_finite())),
+            V::Node(_) => false,
+        };
+        if too_large {
+            return Answer::Miss(Miss::NotFinite);
+        }
         let (value, extent) = match v {
             V::Num(x) => (Tree::Num(x), Extent::Whole),
             V::Node(Tree::Arr(a)) if a.is_cut() => {
@@ -288,36 +303,23 @@ impl<'c> Run<'c> {
 
     fn op<'t>(&mut self, v: V<'t>, op: &Op) -> Result<V<'t>, Miss> {
         self.visited += 1;
+        let Some(Om::Running { had, ext }) = self.om.take_if(|om| matches!(om, Om::Running { .. })) else {
+            return self.step(v, op);
+        };
         // After `acc`: a step that keeps its first `k` totals keeps the
         // `n of m` of what they read; `acc` keeps their places; any other
         // takes all of theirs.
-        let first = match op {
-            Op::First => Some(1),
-            Op::Head(n) => Some(*n as usize),
-            Op::Key(ks) => ks.first().and_then(|k| index(k)).map(|i| i + 1),
-            _ => None,
-        };
-        let running = match self.om.take() {
-            Some(Om::Running { had, .. }) if first.is_some() => Some(had),
-            Some(Om::Running { had, ext }) if !matches!(op, Op::Acc) => {
-                self.om = Om::of_all(&had, ext);
-                None
-            }
-            other => {
-                self.om = other;
-                None
-            }
+        let Some(k) = kept(op, had.len()) else {
+            self.om = if matches!(op, Op::Acc) { Some(Om::Running { had, ext }) } else { Om::of_all(&had, ext) };
+            return self.step(v, op);
         };
         let out = self.step(v, op)?;
-        if let (Some(had), Some(k)) = (running, first) {
-            // None kept (`head` of no totals): none read.
-            let k = k.min(had.len());
-            let n = if k == 0 { 0 } else { had[k - 1] };
-            if n == 0 && k > 0 {
-                return Err(Miss::NoNumber);
-            }
-            self.om = (n < k).then_some(Om::Counted(Omitted { n, m: k }));
+        // None kept (`head` of no totals): none read.
+        let n = if k == 0 { 0 } else { had[k - 1] };
+        if n == 0 && k > 0 {
+            return Err(Miss::NoNumber);
         }
+        self.om = (n < k).then_some(Om::Counted(Omitted { n, m: k }));
         Ok(out)
     }
 
@@ -388,6 +390,12 @@ impl<'c> Run<'c> {
                 if xs.is_empty() {
                     return Err(if items.is_empty() { Miss::Empty } else { Miss::NoNumber });
                 }
+                // An aggregate reads every number: a total too large is no
+                // value here, even where it wouldn't change the answer (a
+                // `min`).
+                if !xs.iter().all(|x| x.is_finite()) {
+                    return Err(Miss::NotFinite);
+                }
                 let x = match op {
                     Op::Sum => xs.iter().sum::<f64>(),
                     Op::Avg => xs.iter().sum::<f64>() / xs.len() as f64,
@@ -433,13 +441,14 @@ impl<'c> Run<'c> {
                 let mut n = 0;
                 let mut out = Vec::with_capacity(items.len());
                 let mut had = Vec::with_capacity(items.len());
+                // A total past f64 stays in its place, and so does each after
+                // it (infinity plus a number is never finite again): what
+                // reads one says so, and what keeps those before doesn't
+                // read it.
                 for e in &items {
                     if let Some(x) = number(e) {
                         total += x;
                         n += 1;
-                    }
-                    if !total.is_finite() {
-                        return Err(Miss::NotFinite);
                     }
                     out.push(V::Num(total));
                     had.push(n);
@@ -466,6 +475,20 @@ impl<'c> Run<'c> {
             self.om = Some(Om::Counted(Omitted { n, m }));
         }
     }
+}
+
+/// How many of `acc`'s first totals (of `totals`) a step keeps where they
+/// are: `first` one, `head:n` up to `n`, an index those up to it. `None`
+/// for any other step. An index past the totals is no value (the step says
+/// which), so it keeps none here, and no arithmetic is done on it.
+fn kept(op: &Op, totals: usize) -> Option<usize> {
+    let k = match op {
+        Op::First => 1,
+        Op::Head(n) => *n as usize,
+        Op::Key(ks) => ks.first().and_then(|k| index(k)).filter(|i| *i < totals)? + 1,
+        _ => return None,
+    };
+    Some(k.min(totals))
 }
 
 /// No value unless the array is whole.

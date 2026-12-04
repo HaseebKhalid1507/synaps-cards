@@ -38,6 +38,11 @@
 >   cut input is the whole's, with what those three left out, and §3.4's table
 >   holds for `acc`; every total of a cut input (`acc` alone, `acc|count`,
 >   `acc|last`) is still no value.
+> - A running total past `f64` is too large in its place, and so is each after
+>   it. An answer that holds one, or an aggregate that reads one, is no value
+>   (`too large a number`); a step that only chooses totals or counts them
+>   doesn't read them. So `acc|first` of `[1, 1e308, 1e308]` is 1, and
+>   `acc|last` is no value, whether the input was cut or not.
 > - A page's fitted values are held to 512 KiB (§8.4) by cutting the largest to
 >   one size: a list from its far end, saying `+N more` (an end path counts its
 >   earlier elements), and a bound markdown's text too, since 24 of them are
