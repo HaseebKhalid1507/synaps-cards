@@ -385,7 +385,13 @@ impl Store {
                     others += 1;
                 }
             }
-            if others > 0 {
+            // A store another process made since the stat above is a store
+            // (Shady R3-P3-1): it's made under the lock, and only the lock
+            // and its temporary come before `store.json`. So a name besides
+            // them means `store.json` was there first, or this folder isn't
+            // a store's; a second look tells which. The lock then says who
+            // owns it.
+            if others > 0 && stat(boot, &root.join(STORE)).map_err(io)?.is_none() {
                 return Err(OpenError::NotAStore(format!("{shown} isn't empty and has no store.json: it isn't a page store")));
             }
         }

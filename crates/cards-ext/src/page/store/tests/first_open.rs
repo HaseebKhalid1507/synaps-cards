@@ -64,6 +64,8 @@ enum Before {
     /// `pages/` holding only `.lock`: a first open that stopped before its
     /// store.
     OnlyALock,
+    /// `pages/` holding a file of the user's, and no store: not a store.
+    AFile,
 }
 
 fn prepare(t: &Tmp, profile: Option<&str>, before: Before, h: &Hand) {
@@ -71,9 +73,10 @@ fn prepare(t: &Tmp, profile: Option<&str>, before: Before, h: &Hand) {
     match before {
         Before::Nothing => {}
         Before::AStore => drop(Store::open(&dir_of(t, profile), profile, Arc::new(h.clone()), None).unwrap()),
-        Before::OnlyALock => {
+        Before::OnlyALock | Before::AFile => {
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&pages).unwrap();
-            std::fs::write(pages.join(LOCK), "").unwrap();
+            let name = if matches!(before, Before::AFile) { "notes.txt" } else { LOCK };
+            std::fs::write(pages.join(name), "").unwrap();
         }
     }
 }
@@ -82,12 +85,13 @@ fn prepare(t: &Tmp, profile: Option<&str>, before: Before, h: &Hand) {
 /// error, said as it is: no step after it runs (a stat that failed is
 /// never taken for an absence, so nothing is made after it), the failed
 /// step makes nothing, and no store or lock is made. The next open makes
-/// or opens the one store. An error at one name in the listing is the
-/// listing's.
+/// or opens the one store, or says what it said unfaulted. An error at one
+/// name in the listing is the listing's, and a failed second look at
+/// `store.json` is never "not a store".
 #[test]
 fn a_failed_observation_at_each_step_of_the_first_open_is_its_error() {
     let h = hand();
-    let cases: [(Option<&str>, Before, &[&str]); 4] = [
+    let cases: [(Option<&str>, Before, &[&str]); 5] = [
         (None, Before::Nothing, &["Stat pages", "Mkdir pages", "Stat pages/store.json", "List pages"]),
         (
             Some("work"),
@@ -96,14 +100,23 @@ fn a_failed_observation_at_each_step_of_the_first_open_is_its_error() {
         ),
         (None, Before::AStore, &["Stat pages", "Stat pages/store.json"]),
         (None, Before::OnlyALock, &["Stat pages", "Stat pages/store.json", "List pages", "List pages/.lock"]),
+        (None, Before::AFile, &["Stat pages", "Stat pages/store.json", "List pages", "List pages/notes.txt", "Stat pages/store.json"]),
     ];
+    let not_a_store = |t: &Tmp, r: Result<Store, OpenError>| match r {
+        Err(OpenError::NotAStore(m)) => {
+            assert_eq!(m, format!("{} isn't empty and has no store.json: it isn't a page store", t.0.join("pages").display()))
+        }
+        r => panic!("{:?}", r.map(|_| ())),
+    };
     for (profile, before, steps) in cases {
         let t = Tmp::new("boot-steps");
         prepare(&t, profile, before, &h);
         let (r, seen) = boot_open(&t, profile, &h, |_, _| None);
-        assert!(r.is_ok(), "{before:?}: {:?}", r.err());
         assert_eq!(seen, steps, "{before:?}");
-        drop(r);
+        match before {
+            Before::AFile => not_a_store(&t, r),
+            _ => assert!(r.is_ok(), "{before:?}: {:?}", r.err()),
+        }
         for (k, step) in steps.iter().enumerate() {
             let t = Tmp::new("boot-fault");
             prepare(&t, profile, before, &h);
@@ -128,8 +141,11 @@ fn a_failed_observation_at_each_step_of_the_first_open_is_its_error() {
             if !matches!(before, Before::OnlyALock) {
                 assert!(!pages.join(LOCK).exists() || had_store, "{before:?} at {step}: a lock was made");
             }
-            let s = Store::open(&dir_of(&t, profile), profile, Arc::new(h.clone()), None).unwrap();
-            assert_eq!(s.record.profile.as_deref(), profile);
+            let r = Store::open(&dir_of(&t, profile), profile, Arc::new(h.clone()), None);
+            match before {
+                Before::AFile => not_a_store(&t, r),
+                _ => assert_eq!(r.unwrap().record.profile.as_deref(), profile),
+            }
         }
     }
 }
