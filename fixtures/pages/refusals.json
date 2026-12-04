@@ -1,0 +1,9753 @@
+{
+ "cases": [
+  {
+   "about": "a call over 16 KiB",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "a",
+      "kind": "markdown",
+      "body": {
+       "text": {
+        "$repeat": "x",
+        "n": 9000
+       }
+      }
+     },
+     {
+      "op": "put",
+      "id": "b",
+      "kind": "markdown",
+      "body": {
+       "text": {
+        "$repeat": "x",
+        "n": 9000
+       }
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "a",
+      "kind": "markdown",
+      "body": {
+       "text": {
+        "$repeat": "x",
+        "n": 9000
+       }
+      }
+     }
+    ]
+   },
+   "error": "input: over 16384 bytes; split the ops over calls"
+  },
+  {
+   "about": "an unknown parameter",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "color": "red"
+   },
+   "followed": {
+    "page": "p",
+    "title": "P"
+   },
+   "error": "color: unknown parameter; a call takes page, base, title, sub, sources, ops, read, list and delete"
+  },
+  {
+   "about": "read with anything else",
+   "refused": {
+    "page": "p",
+    "read": true,
+    "title": "P"
+   },
+   "followed": {
+    "page": "p",
+    "read": true
+   },
+   "error": "title: read takes the page alone; leave it out"
+  },
+  {
+   "about": "list with anything else",
+   "refused": {
+    "list": true,
+    "page": "p"
+   },
+   "followed": {
+    "list": true
+   },
+   "error": "page: list lists your folder's pages and takes nothing else; leave it out"
+  },
+  {
+   "about": "delete with anything else",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P"
+    }
+   ],
+   "refused": {
+    "page": "p",
+    "base": "BASE",
+    "delete": true,
+    "title": "Q"
+   },
+   "followed": {
+    "page": "p",
+    "base": "BASE",
+    "delete": true
+   },
+   "error": "title: delete takes page and base alone; leave it out"
+  },
+  {
+   "about": "a title over 80",
+   "refused": {
+    "page": "p",
+    "title": {
+     "$repeat": "T",
+     "n": 81
+    }
+   },
+   "followed": {
+    "page": "p",
+    "title": {
+     "$repeat": "T",
+     "n": 80
+    },
+    "sub": "T"
+   },
+   "error": "title: at most 80 characters (got 81); shorten it (the sub holds up to 120)"
+  },
+  {
+   "about": "a new page with no title",
+   "refused": {
+    "page": "p",
+    "ops": [
+     {
+      "op": "put",
+      "id": "a",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "a",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     }
+    ]
+   },
+   "error": "title: a new page needs a title; give one, or send the base= token to change a page that exists"
+  },
+  {
+   "about": "a sub over 120",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "sub": {
+     "$repeat": "s",
+     "n": 121
+    }
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "sub": {
+     "$repeat": "s",
+     "n": 120
+    }
+   },
+   "error": "sub: at most 120 characters (got 121); shorten it"
+  },
+  {
+   "about": "17 ops",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "b0",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b1",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b2",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b3",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b4",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b5",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b6",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b7",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b8",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b9",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b10",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b11",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b12",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b13",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b14",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b15",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b16",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "b0",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b1",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b2",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b3",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b4",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b5",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b6",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b7",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b8",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b9",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b10",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b11",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b12",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b13",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b14",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "b15",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     }
+    ]
+   },
+   "error": "ops: at most 16 (got 17); split them over calls"
+  },
+  {
+   "about": "a call that changes nothing",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P"
+    }
+   ],
+   "refused": {
+    "page": "p",
+    "base": "BASE"
+   },
+   "followed": {
+    "page": "p",
+    "base": "BASE",
+    "title": "Q"
+   },
+   "error": "input: this call changes nothing; give ops, title, sub or sources, or read:true"
+  },
+  {
+   "about": "a base that isn't a version",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P"
+    }
+   ],
+   "section": "§5.3",
+   "design": "base: \"14\" isn't a page's version; copy the base= token of the last result, or read the page",
+   "refused": {
+    "page": "p",
+    "base": "14",
+    "title": "Q"
+   },
+   "followed": {
+    "page": "p",
+    "base": "BASE",
+    "title": "Q"
+   },
+   "error": "base: \"14\" isn't a page's version; copy the base= token of the last result, or read the page"
+  },
+  {
+   "about": "remove with 9 ids",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "b1",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b2",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b3",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b4",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b5",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b6",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b7",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b8",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b9",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      }
+     ]
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "remove",
+      "ids": [
+       "b1",
+       "b2",
+       "b3",
+       "b4",
+       "b5",
+       "b6",
+       "b7",
+       "b8",
+       "b9"
+      ]
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "remove",
+      "ids": [
+       "b1",
+       "b2",
+       "b3",
+       "b4",
+       "b5",
+       "b6",
+       "b7",
+       "b8"
+      ]
+     }
+    ]
+   },
+   "error": "ops[0].ids: at most 8 (got 9); remove the rest in another op"
+  },
+  {
+   "about": "9 bound paths on a block",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "a": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     }
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T",
+         "value": "1"
+        },
+        {
+         "id": "t2",
+         "label": "T",
+         "value": "1"
+        },
+        {
+         "id": "t3",
+         "label": "T",
+         "value": "1"
+        }
+       ]
+      },
+      "bind": {
+       "tiles.t1.was": "a.k",
+       "tiles.t1.state": "a.k",
+       "tiles.t1.series": "a.k",
+       "tiles.t2.was": "a.k",
+       "tiles.t2.state": "a.k",
+       "tiles.t2.series": "a.k",
+       "tiles.t3.was": "a.k",
+       "tiles.t3.state": "a.k",
+       "tiles.t3.series": "a.k"
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T",
+         "value": "1"
+        },
+        {
+         "id": "t2",
+         "label": "T",
+         "value": "1"
+        },
+        {
+         "id": "t3",
+         "label": "T",
+         "value": "1"
+        }
+       ]
+      },
+      "bind": {
+       "tiles.t1.was": "a.k",
+       "tiles.t1.state": "a.k",
+       "tiles.t1.series": "a.k",
+       "tiles.t2.was": "a.k",
+       "tiles.t2.state": "a.k",
+       "tiles.t2.series": "a.k",
+       "tiles.t3.was": "a.k",
+       "tiles.t3.state": "a.k"
+      }
+     }
+    ]
+   },
+   "error": "ops[0].bind: at most 8 paths a block (got 9); split the block"
+  },
+  {
+   "about": "a block title over 80",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "a",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      },
+      "title": {
+       "$repeat": "T",
+       "n": 81
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "a",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      },
+      "title": {
+       "$repeat": "T",
+       "n": 80
+      }
+     }
+    ]
+   },
+   "error": "ops[0].title: at most 80 characters (got 81); shorten it"
+  },
+  {
+   "about": "a chat with a span",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "chat",
+      "kind": "chat",
+      "body": {
+       "session": "self"
+      },
+      "span": 6
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "chat",
+      "kind": "chat",
+      "body": {
+       "session": "self"
+      }
+     }
+    ]
+   },
+   "error": "ops[0].span: a chat docks beside the grid; leave span out"
+  },
+  {
+   "about": "a bound path naming no item",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "a": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     }
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T",
+         "value": "1"
+        }
+       ]
+      },
+      "bind": {
+       "tiles.t9.value": "a.k"
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T"
+        }
+       ]
+      },
+      "bind": {
+       "tiles.t1.value": "a.k"
+      }
+     }
+    ]
+   },
+   "error": "ops[0].bind[\"tiles.t9.value\"]: tiles.t9.value names no item of this stats; add it first, or bind an item it has"
+  },
+  {
+   "about": "a path its kind doesn't bind",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "a": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     }
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "m",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      },
+      "bind": {
+       "rows": "a.k"
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "m",
+      "kind": "markdown",
+      "body": {},
+      "bind": {
+       "text": "a.k"
+      }
+     }
+    ]
+   },
+   "error": "ops[0].bind.rows: a markdown can't bind rows; it binds text"
+  },
+  {
+   "about": "a patch removing 9 items",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "l",
+       "kind": "list",
+       "body": {
+        "items": [
+         {
+          "id": "i1",
+          "label": "I"
+         },
+         {
+          "id": "i2",
+          "label": "I"
+         },
+         {
+          "id": "i3",
+          "label": "I"
+         },
+         {
+          "id": "i4",
+          "label": "I"
+         },
+         {
+          "id": "i5",
+          "label": "I"
+         },
+         {
+          "id": "i6",
+          "label": "I"
+         },
+         {
+          "id": "i7",
+          "label": "I"
+         },
+         {
+          "id": "i8",
+          "label": "I"
+         },
+         {
+          "id": "i9",
+          "label": "I"
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "patch",
+      "id": "l",
+      "remove": [
+       "items.i1",
+       "items.i2",
+       "items.i3",
+       "items.i4",
+       "items.i5",
+       "items.i6",
+       "items.i7",
+       "items.i8",
+       "items.i9"
+      ]
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "patch",
+      "id": "l",
+      "remove": [
+       "items.i1",
+       "items.i2",
+       "items.i3",
+       "items.i4",
+       "items.i5",
+       "items.i6",
+       "items.i7",
+       "items.i8"
+      ]
+     }
+    ]
+   },
+   "error": "ops[0].remove: names 1 to 8 items (got 9); remove the rest in another patch"
+  },
+  {
+   "about": "a patch title over 80",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "a",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      }
+     ]
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "patch",
+      "id": "a",
+      "title": {
+       "$repeat": "T",
+       "n": 81
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "patch",
+      "id": "a",
+      "title": {
+       "$repeat": "T",
+       "n": 80
+      }
+     }
+    ]
+   },
+   "error": "ops[0].title: at most 80 characters (got 81); shorten it"
+  },
+  {
+   "about": "a patch that changes nothing",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "a",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      }
+     ]
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "patch",
+      "id": "a"
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "patch",
+      "id": "a",
+      "title": "A"
+     }
+    ]
+   },
+   "error": "ops[0]: changes nothing; give set, append, remove, order, bind, title or span"
+  },
+  {
+   "about": "a patch typing what it binds",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "a": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     },
+     "ops": [
+      {
+       "op": "put",
+       "id": "s",
+       "kind": "stats",
+       "body": {
+        "tiles": [
+         {
+          "id": "t1",
+          "label": "T",
+          "value": "1"
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "patch",
+      "id": "s",
+      "set": {
+       "tiles.t1.value": "41"
+      },
+      "bind": {
+       "tiles.t1.value": "a.k"
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "patch",
+      "id": "s",
+      "bind": {
+       "tiles.t1.value": "a.k"
+      }
+     }
+    ]
+   },
+   "error": "ops[0].set[\"tiles.t1.value\"]: tiles.t1.value is bound in this patch; drop the typed value (a bound value shows — until it is read)"
+  },
+  {
+   "about": "a patch removing what it changes",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "l",
+       "kind": "list",
+       "body": {
+        "items": [
+         {
+          "id": "i1",
+          "label": "I"
+         },
+         {
+          "id": "i2",
+          "label": "I"
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "patch",
+      "id": "l",
+      "remove": [
+       "items.i1"
+      ],
+      "set": {
+       "items.i1.label": "J"
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "patch",
+      "id": "l",
+      "remove": [
+       "items.i1"
+      ]
+     }
+    ]
+   },
+   "error": "ops[0].remove: items.i1 is removed, and this patch also changes items.i1.label; do one"
+  },
+  {
+   "about": "a session other than self",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "s": {
+      "from": "daemon",
+      "what": "session",
+      "session": "20261203-212004-9f3a"
+     }
+    }
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "s": {
+      "from": "daemon",
+      "what": "session",
+      "session": "self"
+     }
+    }
+   },
+   "error": "sources.s.session: \"20261203-212004-9f3a\" isn't one; a page reads its own chat: \"self\""
+  },
+  {
+   "about": "sessions with a session",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "s": {
+      "from": "daemon",
+      "what": "sessions",
+      "session": "self"
+     }
+    }
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "s": {
+      "from": "daemon",
+      "what": "sessions"
+     }
+    }
+   },
+   "error": "sources.s.session: sessions reads the daemon's list; leave session out"
+  },
+  {
+   "about": "a session with cwd",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "s": {
+      "from": "daemon",
+      "what": "session",
+      "session": "self",
+      "cwd": "."
+     }
+    }
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "s": {
+      "from": "daemon",
+      "what": "session",
+      "session": "self"
+     }
+    }
+   },
+   "error": "sources.s.cwd: cwd is for sessions; leave it out"
+  },
+  {
+   "about": "sessions of another folder",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "s": {
+      "from": "daemon",
+      "what": "sessions",
+      "cwd": "/home/haseeb"
+     }
+    }
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "s": {
+      "from": "daemon",
+      "what": "sessions",
+      "cwd": "."
+     }
+    }
+   },
+   "error": "sources.s.cwd: \"/home/haseeb\" isn't one; \".\" is the page's folder"
+  },
+  {
+   "about": "telemetry's config",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "t": {
+      "from": "telemetry",
+      "method": "telemetry.config"
+     }
+    }
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "t": {
+      "from": "telemetry",
+      "method": "telemetry.summary"
+     }
+    }
+   },
+   "error": "sources.t.method: telemetry's config is never a source; read a telemetry.* method"
+  },
+  {
+   "about": "a control character in a param",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "t": {
+      "from": "telemetry",
+      "method": "telemetry.session",
+      "params": {
+       "id": "a\u0007b"
+      }
+     }
+    }
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "t": {
+      "from": "telemetry",
+      "method": "telemetry.session",
+      "params": {
+       "id": "ab"
+      }
+     }
+    }
+   },
+   "error": "sources.t.params.id: holds U+0007 (a control character); remove it"
+  },
+  {
+   "about": "a bidi control in a path",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "f": {
+      "from": "file",
+      "path": "data/a‮b.json"
+     }
+    }
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "f": {
+      "from": "file",
+      "path": "data/ab.json"
+     }
+    }
+   },
+   "error": "sources.f.path: holds U+202E (a bidi control); remove it"
+  },
+  {
+   "about": "lines on a json file",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "f": {
+      "from": "file",
+      "path": "data/a.json",
+      "lines": 10
+     }
+    }
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "f": {
+      "from": "file",
+      "path": "data/a.json"
+     }
+    }
+   },
+   "error": "sources.f.lines: lines is for jsonl and tail; leave it out"
+  },
+  {
+   "about": "an empty path component",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "f": {
+      "from": "file",
+      "path": "data//a.json"
+     }
+    }
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "f": {
+      "from": "file",
+      "path": "data/a.json"
+     }
+    }
+   },
+   "error": "sources.f.path: \"data//a.json\" has an empty component; write each folder once"
+  },
+  {
+   "about": "a path that climbs",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "f": {
+      "from": "file",
+      "path": "../notes/a.json"
+     }
+    }
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "f": {
+      "from": "file",
+      "path": "/home/haseeb/Projects/notes/a.json"
+     }
+    }
+   },
+   "error": "sources.f.path: \"../notes/a.json\" climbs with ..; name the file by its absolute path, which asks the user"
+  },
+  {
+   "about": "a source called saved",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "saved": {
+      "from": "file",
+      "path": "data/a.json"
+     }
+    }
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "kept": {
+      "from": "file",
+      "path": "data/a.json"
+     }
+    }
+   },
+   "error": "sources.saved: saved is reserved: it is the page's kept form values; pick another name"
+  },
+  {
+   "about": "a file read too often",
+   "section": "§5.3",
+   "design": "sources.checks.every: 1 is under a file's 2 s",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "checks": {
+      "from": "file",
+      "path": "out/checks.json",
+      "every": 1
+     }
+    }
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "sources": {
+     "checks": {
+      "from": "file",
+      "path": "out/checks.json",
+      "every": 2
+     }
+    }
+   },
+   "error": "sources.checks.every: 1 is under a file's 2 s"
+  },
+  {
+   "about": "a ninth source",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "s1": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s2": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s3": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s4": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s5": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s6": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s7": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s8": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     }
+    }
+   ],
+   "refused": {
+    "sources": {
+     "s9": {
+      "from": "file",
+      "path": "data/a.json"
+     }
+    },
+    "base": "BASE"
+   },
+   "followed": {
+    "sources": {
+     "s9": {
+      "from": "file",
+      "path": "data/a.json"
+     },
+     "s1": null
+    },
+    "base": "BASE"
+   },
+   "error": "sources: at most 8 a page (it would have 9); remove one with null"
+  },
+  {
+   "about": "a control character in a selector",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "a": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     }
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T"
+        }
+       ]
+      },
+      "bind": {
+       "tiles.t1.value": "a.k\u0001"
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T"
+        }
+       ]
+      },
+      "bind": {
+       "tiles.t1.value": "a.k"
+      }
+     }
+    ]
+   },
+   "error": "ops[0].bind[\"tiles.t1.value\"]: holds U+0001 (a control character); remove it"
+  },
+  {
+   "about": "a selector over 160",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "a": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     }
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T"
+        }
+       ]
+      },
+      "bind": {
+       "tiles.t1.value": "a.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k"
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T"
+        }
+       ]
+      },
+      "bind": {
+       "tiles.t1.value": "a.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k"
+      }
+     }
+    ]
+   },
+   "error": "ops[0].bind[\"tiles.t1.value\"]: at most 160 characters (got 161); bind fewer steps, or shape the file"
+  },
+  {
+   "about": "7 ops in a selector",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "a": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     }
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T"
+        }
+       ]
+      },
+      "bind": {
+       "tiles.t1.value": "a|first|first|first|first|first|first|first"
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T"
+        }
+       ]
+      },
+      "bind": {
+       "tiles.t1.value": "a|first|first|first|first|first|first"
+      }
+     }
+    ]
+   },
+   "error": "ops[0].bind[\"tiles.t1.value\"]: at most 6 ops (got 7); shape the file instead"
+  },
+  {
+   "about": "an op that isn't one",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "a": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     }
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T"
+        }
+       ]
+      },
+      "bind": {
+       "tiles.t1.value": "a|uniq"
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T"
+        }
+       ]
+      },
+      "bind": {
+       "tiles.t1.value": "a|count"
+      }
+     }
+    ]
+   },
+   "error": "ops[0].bind[\"tiles.t1.value\"]: \"uniq\" isn't an op; use pick:key, where:key=text, count, sum, avg, min, max, first, last, head:n, tail:n, acc or .key"
+  },
+  {
+   "about": "a selector naming no source",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "checks": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "pr": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     }
+    }
+   ],
+   "section": "§5.3",
+   "design": "ops[2].bind[\"tiles.cost.value\"]: no source \"sess\" (sources: checks, pr)",
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "x",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "y",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "facts",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "cost",
+         "label": "Cost"
+        }
+       ]
+      },
+      "bind": {
+       "tiles.cost.value": "sess|count"
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "x",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "y",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "put",
+      "id": "facts",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "cost",
+         "label": "Cost"
+        }
+       ]
+      },
+      "bind": {
+       "tiles.cost.value": "pr|count"
+      }
+     }
+    ]
+   },
+   "error": "ops[2].bind[\"tiles.cost.value\"]: no source \"sess\" (sources: checks, pr)"
+  },
+  {
+   "about": "a second chat",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "chat",
+       "kind": "chat",
+       "body": {
+        "session": "self"
+       }
+      }
+     ]
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c2",
+      "kind": "chat",
+      "body": {
+       "session": "self"
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "chat",
+      "kind": "chat",
+      "body": {
+       "session": "self"
+      }
+     }
+    ]
+   },
+   "error": "ops[0]: a page has one chat, and this one has \"chat\"; put that id to replace it"
+  },
+  {
+   "about": "a 25th block",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "b1",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b2",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b3",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b4",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b5",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b6",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b7",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b8",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b9",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b10",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b11",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b12",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      }
+     ]
+    },
+    {
+     "base": "BASE",
+     "ops": [
+      {
+       "op": "put",
+       "id": "b13",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b14",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b15",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b16",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b17",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b18",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b19",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b20",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b21",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b22",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b23",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b24",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      }
+     ]
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "b25",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "remove",
+      "id": "b1"
+     },
+     {
+      "op": "put",
+      "id": "b25",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     }
+    ]
+   },
+   "error": "ops[0]: 24 blocks already; remove one first"
+  },
+  {
+   "about": "a block that isn't there",
+   "setup": [
+    {
+     "page": "pr-150",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "facts",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "checks",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "rounds",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "left",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "acts",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "chat",
+       "kind": "chat",
+       "body": {
+        "session": "self"
+       }
+      }
+     ]
+    }
+   ],
+   "section": "§5.3",
+   "design": "ops[1]: no block \"tests\" on pr-150 (it has: facts, checks, rounds, left, acts, chat)",
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "facts",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "move",
+      "id": "tests",
+      "after": "facts"
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "facts",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     },
+     {
+      "op": "move",
+      "id": "checks",
+      "after": "facts"
+     }
+    ]
+   },
+   "error": "ops[1]: no block \"tests\" on pr-150 (it has: facts, checks, rounds, left, acts, chat)"
+  },
+  {
+   "about": "a source taken from under its binding",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "a": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     },
+     "ops": [
+      {
+       "op": "put",
+       "id": "s",
+       "kind": "stats",
+       "body": {
+        "tiles": [
+         {
+          "id": "t1",
+          "label": "T"
+         }
+        ]
+       },
+       "bind": {
+        "tiles.t1.value": "a.k"
+       }
+      }
+     ]
+    }
+   ],
+   "refused": {
+    "sources": {
+     "a": null
+    },
+    "base": "BASE"
+   },
+   "followed": {
+    "sources": {
+     "a": null
+    },
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "patch",
+      "id": "s",
+      "bind": {
+       "tiles.t1.value": null
+      },
+      "set": {
+       "tiles.t1.value": "41"
+      }
+     }
+    ]
+   },
+   "error": "sources.a: s.tiles.t1.value is bound to a, which isn't a source (sources: none); rebind it or unbind it with null"
+  },
+  {
+   "about": "a 33rd bound path",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "a": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     },
+     "ops": [
+      {
+       "op": "put",
+       "id": "b1",
+       "kind": "stats",
+       "body": {
+        "tiles": [
+         {
+          "id": "t1",
+          "label": "T"
+         },
+         {
+          "id": "t2",
+          "label": "T"
+         }
+        ]
+       },
+       "bind": {
+        "tiles.t1.was": "a.k",
+        "tiles.t1.state": "a.k",
+        "tiles.t1.series": "a.k",
+        "tiles.t1.value": "a.k",
+        "tiles.t2.was": "a.k",
+        "tiles.t2.state": "a.k",
+        "tiles.t2.series": "a.k",
+        "tiles.t2.value": "a.k"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b2",
+       "kind": "stats",
+       "body": {
+        "tiles": [
+         {
+          "id": "t1",
+          "label": "T"
+         },
+         {
+          "id": "t2",
+          "label": "T"
+         }
+        ]
+       },
+       "bind": {
+        "tiles.t1.was": "a.k",
+        "tiles.t1.state": "a.k",
+        "tiles.t1.series": "a.k",
+        "tiles.t1.value": "a.k",
+        "tiles.t2.was": "a.k",
+        "tiles.t2.state": "a.k",
+        "tiles.t2.series": "a.k",
+        "tiles.t2.value": "a.k"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b3",
+       "kind": "stats",
+       "body": {
+        "tiles": [
+         {
+          "id": "t1",
+          "label": "T"
+         },
+         {
+          "id": "t2",
+          "label": "T"
+         }
+        ]
+       },
+       "bind": {
+        "tiles.t1.was": "a.k",
+        "tiles.t1.state": "a.k",
+        "tiles.t1.series": "a.k",
+        "tiles.t1.value": "a.k",
+        "tiles.t2.was": "a.k",
+        "tiles.t2.state": "a.k",
+        "tiles.t2.series": "a.k",
+        "tiles.t2.value": "a.k"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b4",
+       "kind": "stats",
+       "body": {
+        "tiles": [
+         {
+          "id": "t1",
+          "label": "T"
+         },
+         {
+          "id": "t2",
+          "label": "T"
+         }
+        ]
+       },
+       "bind": {
+        "tiles.t1.was": "a.k",
+        "tiles.t1.state": "a.k",
+        "tiles.t1.series": "a.k",
+        "tiles.t1.value": "a.k",
+        "tiles.t2.was": "a.k",
+        "tiles.t2.state": "a.k",
+        "tiles.t2.series": "a.k",
+        "tiles.t2.value": "a.k"
+       }
+      }
+     ]
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "e",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T"
+        }
+       ]
+      },
+      "bind": {
+       "tiles.t1.value": "a.k"
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "e",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T",
+         "value": "1"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "blocks: at most 32 bound paths a page (it would have 33); unbind some"
+  },
+  {
+   "about": "a page over 128 KiB",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "b1",
+       "kind": "markdown",
+       "body": {
+        "text": {
+         "$repeat": "x",
+         "n": 16000
+        }
+       }
+      }
+     ]
+    },
+    {
+     "base": "BASE",
+     "ops": [
+      {
+       "op": "put",
+       "id": "b2",
+       "kind": "markdown",
+       "body": {
+        "text": {
+         "$repeat": "x",
+         "n": 16000
+        }
+       }
+      }
+     ]
+    },
+    {
+     "base": "BASE",
+     "ops": [
+      {
+       "op": "put",
+       "id": "b3",
+       "kind": "markdown",
+       "body": {
+        "text": {
+         "$repeat": "x",
+         "n": 16000
+        }
+       }
+      }
+     ]
+    },
+    {
+     "base": "BASE",
+     "ops": [
+      {
+       "op": "put",
+       "id": "b4",
+       "kind": "markdown",
+       "body": {
+        "text": {
+         "$repeat": "x",
+         "n": 16000
+        }
+       }
+      }
+     ]
+    },
+    {
+     "base": "BASE",
+     "ops": [
+      {
+       "op": "put",
+       "id": "b5",
+       "kind": "markdown",
+       "body": {
+        "text": {
+         "$repeat": "x",
+         "n": 16000
+        }
+       }
+      }
+     ]
+    },
+    {
+     "base": "BASE",
+     "ops": [
+      {
+       "op": "put",
+       "id": "b6",
+       "kind": "markdown",
+       "body": {
+        "text": {
+         "$repeat": "x",
+         "n": 16000
+        }
+       }
+      }
+     ]
+    },
+    {
+     "base": "BASE",
+     "ops": [
+      {
+       "op": "put",
+       "id": "b7",
+       "kind": "markdown",
+       "body": {
+        "text": {
+         "$repeat": "x",
+         "n": 16000
+        }
+       }
+      }
+     ]
+    },
+    {
+     "base": "BASE",
+     "ops": [
+      {
+       "op": "put",
+       "id": "b8",
+       "kind": "markdown",
+       "body": {
+        "text": {
+         "$repeat": "x",
+         "n": 16000
+        }
+       }
+      }
+     ]
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "b9",
+      "kind": "markdown",
+      "body": {
+       "text": {
+        "$repeat": "x",
+        "n": 16000
+       }
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "b9",
+      "kind": "markdown",
+      "body": {
+       "text": {
+        "$repeat": "x",
+        "n": 500
+       }
+      }
+     }
+    ]
+   },
+   "error": "page: would be 146007 bytes, over 131072; remove or shorten blocks"
+  },
+  {
+   "about": "a page over 8,000 values",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "c1",
+       "kind": "chart",
+       "body": {
+        "plot": "line",
+        "series": [
+         {
+          "id": "s1",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s2",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s3",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s4",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         }
+        ]
+       }
+      },
+      {
+       "op": "put",
+       "id": "c2",
+       "kind": "chart",
+       "body": {
+        "plot": "line",
+        "series": [
+         {
+          "id": "s1",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s2",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s3",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s4",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "base": "BASE",
+     "ops": [
+      {
+       "op": "put",
+       "id": "c3",
+       "kind": "chart",
+       "body": {
+        "plot": "line",
+        "series": [
+         {
+          "id": "s1",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s2",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s3",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s4",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         }
+        ]
+       }
+      },
+      {
+       "op": "put",
+       "id": "c4",
+       "kind": "chart",
+       "body": {
+        "plot": "line",
+        "series": [
+         {
+          "id": "s1",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s2",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s3",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s4",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "base": "BASE",
+     "ops": [
+      {
+       "op": "put",
+       "id": "c5",
+       "kind": "chart",
+       "body": {
+        "plot": "line",
+        "series": [
+         {
+          "id": "s1",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s2",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s3",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s4",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         }
+        ]
+       }
+      },
+      {
+       "op": "put",
+       "id": "c6",
+       "kind": "chart",
+       "body": {
+        "plot": "line",
+        "series": [
+         {
+          "id": "s1",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s2",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s3",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s4",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "base": "BASE",
+     "ops": [
+      {
+       "op": "put",
+       "id": "c7",
+       "kind": "chart",
+       "body": {
+        "plot": "line",
+        "series": [
+         {
+          "id": "s1",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s2",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s3",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s4",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         }
+        ]
+       }
+      },
+      {
+       "op": "put",
+       "id": "c8",
+       "kind": "chart",
+       "body": {
+        "plot": "line",
+        "series": [
+         {
+          "id": "s1",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s2",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s3",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         },
+         {
+          "id": "s4",
+          "label": "S",
+          "points": {
+           "$repeat": [
+            7
+           ],
+           "n": 240
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c9",
+      "kind": "chart",
+      "body": {
+       "plot": "line",
+       "series": [
+        {
+         "id": "s1",
+         "label": "S",
+         "points": {
+          "$repeat": [
+           7
+          ],
+          "n": 240
+         }
+        },
+        {
+         "id": "s2",
+         "label": "S",
+         "points": {
+          "$repeat": [
+           7
+          ],
+          "n": 240
+         }
+        },
+        {
+         "id": "s3",
+         "label": "S",
+         "points": {
+          "$repeat": [
+           7
+          ],
+          "n": 240
+         }
+        },
+        {
+         "id": "s4",
+         "label": "S",
+         "points": {
+          "$repeat": [
+           7
+          ],
+          "n": 240
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c9",
+      "kind": "chart",
+      "body": {
+       "plot": "line",
+       "series": [
+        {
+         "id": "s1",
+         "label": "S",
+         "points": [
+          1,
+          2
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "page: would be 8904 JSON values, over 8000; remove or shorten lists"
+  },
+  {
+   "about": "removing an item that is bound",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "a": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     },
+     "ops": [
+      {
+       "op": "put",
+       "id": "c",
+       "kind": "chart",
+       "body": {
+        "plot": "line",
+        "series": [
+         {
+          "id": "s1",
+          "label": "S"
+         },
+         {
+          "id": "s2",
+          "label": "S",
+          "points": [
+           1
+          ]
+         }
+        ]
+       },
+       "bind": {
+        "series.s1.points": "a"
+       }
+      }
+     ]
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "patch",
+      "id": "c",
+      "remove": [
+       "series.s1"
+      ]
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "patch",
+      "id": "c",
+      "remove": [
+       "series.s1"
+      ],
+      "bind": {
+       "series.s1.points": null
+      }
+     }
+    ]
+   },
+   "error": "ops[0].remove[0]: series.s1.points is bound; unbind it with null to remove series.s1"
+  },
+  {
+   "about": "appending to text",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "m",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      }
+     ]
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "patch",
+      "id": "m",
+      "append": {
+       "text": [
+        "y"
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "patch",
+      "id": "m",
+      "set": {
+       "text": "y"
+      }
+     }
+    ]
+   },
+   "error": "ops[0].append.text: isn't a list; set it instead"
+  },
+  {
+   "about": "a button that tells with no chat",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "acts",
+      "kind": "actions",
+      "body": {
+       "buttons": [
+        {
+         "id": "b1",
+         "label": "B",
+         "do": {
+          "tell": "Go."
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "acts",
+      "kind": "actions",
+      "body": {
+       "buttons": [
+        {
+         "id": "b1",
+         "label": "B",
+         "do": {
+          "tell": "Go."
+         }
+        }
+       ]
+      }
+     },
+     {
+      "op": "put",
+      "id": "chat",
+      "kind": "chat",
+      "body": {
+       "session": "self"
+      }
+     }
+    ]
+   },
+   "error": "ops[0]: add a chat block: a button tells the page's chat"
+  },
+  {
+   "about": "a refresh of no source",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "a": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     }
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "acts",
+      "kind": "actions",
+      "body": {
+       "buttons": [
+        {
+         "id": "b1",
+         "label": "B",
+         "do": {
+          "refresh": [
+           "b"
+          ]
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "acts",
+      "kind": "actions",
+      "body": {
+       "buttons": [
+        {
+         "id": "b1",
+         "label": "B",
+         "do": {
+          "refresh": [
+           "a"
+          ]
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0]: acts refreshes no source \"b\" (sources: a)"
+  },
+  {
+   "about": "a kind this cards doesn't make",
+   "offer": [
+    "markdown",
+    "stats",
+    "status"
+   ],
+   "section": "§5.3",
+   "design": "ops[0].kind: this cards doesn't make \"chart\" yet (it makes: markdown, stats, status)",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c",
+      "kind": "chart",
+      "body": {
+       "plot": "line",
+       "series": [
+        {
+         "id": "s1",
+         "label": "S",
+         "points": [
+          1,
+          2
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     }
+    ]
+   },
+   "error": "ops[0].kind: this cards doesn't make \"chart\" yet (it makes: markdown, stats, status)"
+  },
+  {
+   "about": "a plan over 4 KiB",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "pl",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "s00-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s01-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s02-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s03-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s04-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s05-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s06-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s07-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s08-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s09-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s10-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s11-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s12-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s13-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s14-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s15-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s16-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s17-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s18-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s19-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "pl",
+      "kind": "plan",
+      "body": {
+       "steps": [
+        {
+         "id": "s00-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s01-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s02-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s03-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s04-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s05-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s06-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s07-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s08-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s09-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s10-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        },
+        {
+         "id": "s11-xxxxxxxxxxxxxxxxxxxx",
+         "label": {
+          "$repeat": "L",
+          "n": 100
+         },
+         "state": "done",
+         "note": {
+          "$repeat": "n",
+          "n": 80
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body: over 4096 bytes for a plan (got 5011, normalized); shorten it or split it over blocks"
+  },
+  {
+   "about": "an actions body over 4 KiB",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "chat",
+       "kind": "chat",
+       "body": {
+        "session": "self"
+       }
+      }
+     ]
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "acts",
+      "kind": "actions",
+      "body": {
+       "buttons": [
+        {
+         "id": "b0",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "note": {
+          "$repeat": "n",
+          "n": 160
+         },
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        },
+        {
+         "id": "b1",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "note": {
+          "$repeat": "n",
+          "n": 160
+         },
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        },
+        {
+         "id": "b2",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "note": {
+          "$repeat": "n",
+          "n": 160
+         },
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        },
+        {
+         "id": "b3",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "note": {
+          "$repeat": "n",
+          "n": 160
+         },
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        },
+        {
+         "id": "b4",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "note": {
+          "$repeat": "n",
+          "n": 160
+         },
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        },
+        {
+         "id": "b5",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "note": {
+          "$repeat": "n",
+          "n": 160
+         },
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "acts",
+      "kind": "actions",
+      "body": {
+       "buttons": [
+        {
+         "id": "b0",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "note": {
+          "$repeat": "n",
+          "n": 160
+         },
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        },
+        {
+         "id": "b1",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "note": {
+          "$repeat": "n",
+          "n": 160
+         },
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        },
+        {
+         "id": "b2",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "note": {
+          "$repeat": "n",
+          "n": 160
+         },
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        },
+        {
+         "id": "b3",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "note": {
+          "$repeat": "n",
+          "n": 160
+         },
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body: over 4096 bytes for an actions (got 4609, normalized); shorten it or split it over blocks"
+  },
+  {
+   "about": "a newer page record",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "a",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      }
+     ]
+    }
+   ],
+   "record": [
+    [
+     "/format",
+     2
+    ]
+   ],
+   "refused": null,
+   "followed": null,
+   "error": "format: 2 is a newer cards' format; this one reads 1"
+  },
+  {
+   "about": "a record using a block id twice",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "a",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      },
+      {
+       "op": "put",
+       "id": "b",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      }
+     ]
+    }
+   ],
+   "record": [
+    [
+     "/blocks/1/id",
+     "a"
+    ]
+   ],
+   "refused": null,
+   "followed": null,
+   "error": "blocks.a: is used twice; block ids are unique on a page"
+  },
+  {
+   "about": "a record typing a bound path",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "a": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     },
+     "ops": [
+      {
+       "op": "put",
+       "id": "s",
+       "kind": "stats",
+       "body": {
+        "tiles": [
+         {
+          "id": "t1",
+          "label": "T"
+         }
+        ]
+       },
+       "bind": {
+        "tiles.t1.value": "a.k"
+       }
+      }
+     ]
+    }
+   ],
+   "record": [
+    [
+     "/blocks/0/body/tiles/0/value",
+     "41"
+    ]
+   ],
+   "refused": null,
+   "followed": null,
+   "error": "blocks[0]: tiles.t1.value is bound to a; drop the typed value (a bound value shows — until it is read)"
+  },
+  {
+   "about": "a record with markdown over 16 KiB",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "m",
+       "kind": "markdown",
+       "body": {
+        "text": {
+         "$repeat": "x",
+         "n": 16000
+        }
+       }
+      }
+     ]
+    }
+   ],
+   "record": [
+    [
+     "/blocks/0/body/text",
+     {
+      "$repeat": "é",
+      "n": 8193
+     }
+    ]
+   ],
+   "refused": null,
+   "followed": null,
+   "error": "blocks[0].body.text: at most 16384 bytes (got 16386); split it over blocks"
+  },
+  {
+   "about": "a record with 9 sources",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "s0": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s1": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s2": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s3": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s4": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s5": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s6": {
+       "from": "file",
+       "path": "data/a.json"
+      },
+      "s7": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     }
+    }
+   ],
+   "record": [
+    [
+     "/sources/s8",
+     {
+      "from": "file",
+      "path": "data/a.json",
+      "by": "20261203-212004-9f3a"
+     }
+    ]
+   ],
+   "refused": null,
+   "followed": null,
+   "error": "sources: at most 8 a page (got 9); remove one"
+  },
+  {
+   "about": "a record whose block is past its page",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "a",
+       "kind": "markdown",
+       "body": {
+        "text": "x"
+       }
+      }
+     ]
+    }
+   ],
+   "record": [
+    [
+     "/blocks/0/rev",
+     2
+    ]
+   ],
+   "refused": null,
+   "followed": null,
+   "error": "blocks.a.rev: r2 is past the page's r1; a block's revision is at most its page's"
+  },
+  {
+   "about": "a put typing what it binds",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "a": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     }
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T",
+         "value": "1"
+        }
+       ]
+      },
+      "bind": {
+       "tiles.t1.value": "a.k"
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T"
+        }
+       ]
+      },
+      "bind": {
+       "tiles.t1.value": "a.k"
+      }
+     }
+    ]
+   },
+   "error": "ops[0]: tiles.t1.value is bound to a; drop the typed value (a bound value shows — until it is read)"
+  },
+  {
+   "about": "a tile with no value",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T",
+         "value": "1"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.tiles[0].value: required; type it, or bind it to a source"
+  },
+  {
+   "about": "a stats body over 2 KiB",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": {
+          "$repeat": "L",
+          "n": 60
+         },
+         "value": {
+          "$repeat": "v",
+          "n": 24
+         },
+         "unit": {
+          "$repeat": "u",
+          "n": 16
+         },
+         "series": {
+          "$repeat": [
+           1000.5
+          ],
+          "n": 32
+         }
+        },
+        {
+         "id": "t2",
+         "label": {
+          "$repeat": "L",
+          "n": 60
+         },
+         "value": {
+          "$repeat": "v",
+          "n": 24
+         },
+         "unit": {
+          "$repeat": "u",
+          "n": 16
+         },
+         "series": {
+          "$repeat": [
+           1000.5
+          ],
+          "n": 32
+         }
+        },
+        {
+         "id": "t3",
+         "label": {
+          "$repeat": "L",
+          "n": 60
+         },
+         "value": {
+          "$repeat": "v",
+          "n": 24
+         },
+         "unit": {
+          "$repeat": "u",
+          "n": 16
+         },
+         "series": {
+          "$repeat": [
+           1000.5
+          ],
+          "n": 32
+         }
+        },
+        {
+         "id": "t4",
+         "label": {
+          "$repeat": "L",
+          "n": 60
+         },
+         "value": {
+          "$repeat": "v",
+          "n": 24
+         },
+         "unit": {
+          "$repeat": "u",
+          "n": 16
+         },
+         "series": {
+          "$repeat": [
+           1000.5
+          ],
+          "n": 32
+         }
+        },
+        {
+         "id": "t5",
+         "label": {
+          "$repeat": "L",
+          "n": 60
+         },
+         "value": {
+          "$repeat": "v",
+          "n": 24
+         },
+         "unit": {
+          "$repeat": "u",
+          "n": 16
+         },
+         "series": {
+          "$repeat": [
+           1000.5
+          ],
+          "n": 32
+         }
+        },
+        {
+         "id": "t6",
+         "label": {
+          "$repeat": "L",
+          "n": 60
+         },
+         "value": {
+          "$repeat": "v",
+          "n": 24
+         },
+         "unit": {
+          "$repeat": "u",
+          "n": 16
+         },
+         "series": {
+          "$repeat": [
+           1000.5
+          ],
+          "n": 32
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": {
+          "$repeat": "L",
+          "n": 60
+         },
+         "value": {
+          "$repeat": "v",
+          "n": 24
+         },
+         "unit": {
+          "$repeat": "u",
+          "n": 16
+         },
+         "series": {
+          "$repeat": [
+           1000.5
+          ],
+          "n": 32
+         }
+        },
+        {
+         "id": "t2",
+         "label": {
+          "$repeat": "L",
+          "n": 60
+         },
+         "value": {
+          "$repeat": "v",
+          "n": 24
+         },
+         "unit": {
+          "$repeat": "u",
+          "n": 16
+         },
+         "series": {
+          "$repeat": [
+           1000.5
+          ],
+          "n": 32
+         }
+        },
+        {
+         "id": "t3",
+         "label": {
+          "$repeat": "L",
+          "n": 60
+         },
+         "value": {
+          "$repeat": "v",
+          "n": 24
+         },
+         "unit": {
+          "$repeat": "u",
+          "n": 16
+         },
+         "series": {
+          "$repeat": [
+           1000.5
+          ],
+          "n": 32
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body: over 2048 bytes for a stats (got 2285, normalized); shorten it or split it over blocks"
+  },
+  {
+   "about": "a tile id used twice",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T",
+         "value": "1"
+        },
+        {
+         "id": "t1",
+         "label": "T",
+         "value": "1"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T",
+         "value": "1"
+        },
+        {
+         "id": "t2",
+         "label": "T",
+         "value": "1"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.tiles[1].id: \"t1\" is used twice; ids are unique in their list"
+  },
+  {
+   "about": "13 state words",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "l",
+      "kind": "list",
+      "body": {
+       "items": [
+        {
+         "id": "i1",
+         "label": "I"
+        }
+       ],
+       "states": {
+        "w0": "ok",
+        "w1": "ok",
+        "w2": "ok",
+        "w3": "ok",
+        "w4": "ok",
+        "w5": "ok",
+        "w6": "ok",
+        "w7": "ok",
+        "w8": "ok",
+        "w9": "ok",
+        "w10": "ok",
+        "w11": "ok",
+        "w12": "ok"
+       }
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "l",
+      "kind": "list",
+      "body": {
+       "items": [
+        {
+         "id": "i1",
+         "label": "I"
+        }
+       ],
+       "states": {
+        "w0": "ok",
+        "w1": "ok",
+        "w2": "ok",
+        "w3": "ok",
+        "w4": "ok",
+        "w5": "ok",
+        "w6": "ok",
+        "w7": "ok",
+        "w8": "ok",
+        "w9": "ok",
+        "w10": "ok",
+        "w11": "ok"
+       }
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.states: at most 12 words (got 13); map the rest in the file"
+  },
+  {
+   "about": "a control character in a state word",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "l",
+      "kind": "list",
+      "body": {
+       "items": [
+        {
+         "id": "i1",
+         "label": "I"
+        }
+       ],
+       "states": {
+        "w\u0000": "ok"
+       }
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "l",
+      "kind": "list",
+      "body": {
+       "items": [
+        {
+         "id": "i1",
+         "label": "I"
+        }
+       ],
+       "states": {
+        "w": "ok"
+       }
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.states[\"w\\u0000\"]: holds U+0000 (a control character); remove it"
+  },
+  {
+   "about": "markdown of 401 lines",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "m",
+      "kind": "markdown",
+      "body": {
+       "text": "a\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na"
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "m",
+      "kind": "markdown",
+      "body": {
+       "text": "a\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na\na"
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.text: at most 400 lines (got 401); split it over blocks"
+  },
+  {
+   "about": "rows on a typed markdown",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "m",
+      "kind": "markdown",
+      "body": {
+       "text": "x",
+       "rows": 6
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "m",
+      "kind": "markdown",
+      "body": {
+       "text": "x"
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.rows: is for a bound text, which scrolls inside; leave rows out"
+  },
+  {
+   "about": "7 tiles",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T",
+         "value": "1"
+        },
+        {
+         "id": "t2",
+         "label": "T",
+         "value": "1"
+        },
+        {
+         "id": "t3",
+         "label": "T",
+         "value": "1"
+        },
+        {
+         "id": "t4",
+         "label": "T",
+         "value": "1"
+        },
+        {
+         "id": "t5",
+         "label": "T",
+         "value": "1"
+        },
+        {
+         "id": "t6",
+         "label": "T",
+         "value": "1"
+        },
+        {
+         "id": "t7",
+         "label": "T",
+         "value": "1"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T",
+         "value": "1"
+        },
+        {
+         "id": "t2",
+         "label": "T",
+         "value": "1"
+        },
+        {
+         "id": "t3",
+         "label": "T",
+         "value": "1"
+        },
+        {
+         "id": "t4",
+         "label": "T",
+         "value": "1"
+        },
+        {
+         "id": "t5",
+         "label": "T",
+         "value": "1"
+        },
+        {
+         "id": "t6",
+         "label": "T",
+         "value": "1"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.tiles: at most 6 tiles (got 7); split them over two stats blocks"
+  },
+  {
+   "about": "a tile label over 60",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": {
+          "$repeat": "L",
+          "n": 61
+         },
+         "value": "1"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": {
+          "$repeat": "L",
+          "n": 60
+         },
+         "value": "1"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.tiles[0].label: at most 60 characters (got 61); shorten it"
+  },
+  {
+   "about": "a tile value over 24",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T",
+         "value": {
+          "$repeat": "v",
+          "n": 25
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T",
+         "value": {
+          "$repeat": "v",
+          "n": 24
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.tiles[0].value: at most 24 characters (got 25); shorten it"
+  },
+  {
+   "about": "a tile series over 32",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T",
+         "value": "1",
+         "series": {
+          "$repeat": [
+           1
+          ],
+          "n": 33
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "s",
+      "kind": "stats",
+      "body": {
+       "tiles": [
+        {
+         "id": "t1",
+         "label": "T",
+         "value": "1",
+         "series": {
+          "$repeat": [
+           1
+          ],
+          "n": 32
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.tiles[0].series: at most 32 numbers (got 33); keep the last 32"
+  },
+  {
+   "about": "a status text over 80",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "st",
+      "kind": "status",
+      "body": {
+       "text": {
+        "$repeat": "t",
+        "n": 81
+       }
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "st",
+      "kind": "status",
+      "body": {
+       "text": {
+        "$repeat": "t",
+        "n": 80
+       },
+       "detail": "t"
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.text: at most 80 characters (got 81); shorten it (detail holds up to 120)"
+  },
+  {
+   "about": "progress with n missing and of bound",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "a": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     }
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "st",
+      "kind": "status",
+      "body": {
+       "text": "Porting",
+       "progress": {}
+      },
+      "bind": {
+       "progress.of": "a|count"
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "st",
+      "kind": "status",
+      "body": {
+       "text": "Porting",
+       "progress": {
+        "n": 3
+       }
+      },
+      "bind": {
+       "progress.of": "a|count"
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.progress.n: required while progress.of is bound; type it or bind it"
+  },
+  {
+   "about": "101 list items",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "l",
+      "kind": "list",
+      "body": {
+       "items": [
+        {
+         "id": "i1",
+         "label": "I"
+        },
+        {
+         "id": "i2",
+         "label": "I"
+        },
+        {
+         "id": "i3",
+         "label": "I"
+        },
+        {
+         "id": "i4",
+         "label": "I"
+        },
+        {
+         "id": "i5",
+         "label": "I"
+        },
+        {
+         "id": "i6",
+         "label": "I"
+        },
+        {
+         "id": "i7",
+         "label": "I"
+        },
+        {
+         "id": "i8",
+         "label": "I"
+        },
+        {
+         "id": "i9",
+         "label": "I"
+        },
+        {
+         "id": "i10",
+         "label": "I"
+        },
+        {
+         "id": "i11",
+         "label": "I"
+        },
+        {
+         "id": "i12",
+         "label": "I"
+        },
+        {
+         "id": "i13",
+         "label": "I"
+        },
+        {
+         "id": "i14",
+         "label": "I"
+        },
+        {
+         "id": "i15",
+         "label": "I"
+        },
+        {
+         "id": "i16",
+         "label": "I"
+        },
+        {
+         "id": "i17",
+         "label": "I"
+        },
+        {
+         "id": "i18",
+         "label": "I"
+        },
+        {
+         "id": "i19",
+         "label": "I"
+        },
+        {
+         "id": "i20",
+         "label": "I"
+        },
+        {
+         "id": "i21",
+         "label": "I"
+        },
+        {
+         "id": "i22",
+         "label": "I"
+        },
+        {
+         "id": "i23",
+         "label": "I"
+        },
+        {
+         "id": "i24",
+         "label": "I"
+        },
+        {
+         "id": "i25",
+         "label": "I"
+        },
+        {
+         "id": "i26",
+         "label": "I"
+        },
+        {
+         "id": "i27",
+         "label": "I"
+        },
+        {
+         "id": "i28",
+         "label": "I"
+        },
+        {
+         "id": "i29",
+         "label": "I"
+        },
+        {
+         "id": "i30",
+         "label": "I"
+        },
+        {
+         "id": "i31",
+         "label": "I"
+        },
+        {
+         "id": "i32",
+         "label": "I"
+        },
+        {
+         "id": "i33",
+         "label": "I"
+        },
+        {
+         "id": "i34",
+         "label": "I"
+        },
+        {
+         "id": "i35",
+         "label": "I"
+        },
+        {
+         "id": "i36",
+         "label": "I"
+        },
+        {
+         "id": "i37",
+         "label": "I"
+        },
+        {
+         "id": "i38",
+         "label": "I"
+        },
+        {
+         "id": "i39",
+         "label": "I"
+        },
+        {
+         "id": "i40",
+         "label": "I"
+        },
+        {
+         "id": "i41",
+         "label": "I"
+        },
+        {
+         "id": "i42",
+         "label": "I"
+        },
+        {
+         "id": "i43",
+         "label": "I"
+        },
+        {
+         "id": "i44",
+         "label": "I"
+        },
+        {
+         "id": "i45",
+         "label": "I"
+        },
+        {
+         "id": "i46",
+         "label": "I"
+        },
+        {
+         "id": "i47",
+         "label": "I"
+        },
+        {
+         "id": "i48",
+         "label": "I"
+        },
+        {
+         "id": "i49",
+         "label": "I"
+        },
+        {
+         "id": "i50",
+         "label": "I"
+        },
+        {
+         "id": "i51",
+         "label": "I"
+        },
+        {
+         "id": "i52",
+         "label": "I"
+        },
+        {
+         "id": "i53",
+         "label": "I"
+        },
+        {
+         "id": "i54",
+         "label": "I"
+        },
+        {
+         "id": "i55",
+         "label": "I"
+        },
+        {
+         "id": "i56",
+         "label": "I"
+        },
+        {
+         "id": "i57",
+         "label": "I"
+        },
+        {
+         "id": "i58",
+         "label": "I"
+        },
+        {
+         "id": "i59",
+         "label": "I"
+        },
+        {
+         "id": "i60",
+         "label": "I"
+        },
+        {
+         "id": "i61",
+         "label": "I"
+        },
+        {
+         "id": "i62",
+         "label": "I"
+        },
+        {
+         "id": "i63",
+         "label": "I"
+        },
+        {
+         "id": "i64",
+         "label": "I"
+        },
+        {
+         "id": "i65",
+         "label": "I"
+        },
+        {
+         "id": "i66",
+         "label": "I"
+        },
+        {
+         "id": "i67",
+         "label": "I"
+        },
+        {
+         "id": "i68",
+         "label": "I"
+        },
+        {
+         "id": "i69",
+         "label": "I"
+        },
+        {
+         "id": "i70",
+         "label": "I"
+        },
+        {
+         "id": "i71",
+         "label": "I"
+        },
+        {
+         "id": "i72",
+         "label": "I"
+        },
+        {
+         "id": "i73",
+         "label": "I"
+        },
+        {
+         "id": "i74",
+         "label": "I"
+        },
+        {
+         "id": "i75",
+         "label": "I"
+        },
+        {
+         "id": "i76",
+         "label": "I"
+        },
+        {
+         "id": "i77",
+         "label": "I"
+        },
+        {
+         "id": "i78",
+         "label": "I"
+        },
+        {
+         "id": "i79",
+         "label": "I"
+        },
+        {
+         "id": "i80",
+         "label": "I"
+        },
+        {
+         "id": "i81",
+         "label": "I"
+        },
+        {
+         "id": "i82",
+         "label": "I"
+        },
+        {
+         "id": "i83",
+         "label": "I"
+        },
+        {
+         "id": "i84",
+         "label": "I"
+        },
+        {
+         "id": "i85",
+         "label": "I"
+        },
+        {
+         "id": "i86",
+         "label": "I"
+        },
+        {
+         "id": "i87",
+         "label": "I"
+        },
+        {
+         "id": "i88",
+         "label": "I"
+        },
+        {
+         "id": "i89",
+         "label": "I"
+        },
+        {
+         "id": "i90",
+         "label": "I"
+        },
+        {
+         "id": "i91",
+         "label": "I"
+        },
+        {
+         "id": "i92",
+         "label": "I"
+        },
+        {
+         "id": "i93",
+         "label": "I"
+        },
+        {
+         "id": "i94",
+         "label": "I"
+        },
+        {
+         "id": "i95",
+         "label": "I"
+        },
+        {
+         "id": "i96",
+         "label": "I"
+        },
+        {
+         "id": "i97",
+         "label": "I"
+        },
+        {
+         "id": "i98",
+         "label": "I"
+        },
+        {
+         "id": "i99",
+         "label": "I"
+        },
+        {
+         "id": "i100",
+         "label": "I"
+        },
+        {
+         "id": "i101",
+         "label": "I"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "l",
+      "kind": "list",
+      "body": {
+       "items": [
+        {
+         "id": "i1",
+         "label": "I"
+        },
+        {
+         "id": "i2",
+         "label": "I"
+        },
+        {
+         "id": "i3",
+         "label": "I"
+        },
+        {
+         "id": "i4",
+         "label": "I"
+        },
+        {
+         "id": "i5",
+         "label": "I"
+        },
+        {
+         "id": "i6",
+         "label": "I"
+        },
+        {
+         "id": "i7",
+         "label": "I"
+        },
+        {
+         "id": "i8",
+         "label": "I"
+        },
+        {
+         "id": "i9",
+         "label": "I"
+        },
+        {
+         "id": "i10",
+         "label": "I"
+        },
+        {
+         "id": "i11",
+         "label": "I"
+        },
+        {
+         "id": "i12",
+         "label": "I"
+        },
+        {
+         "id": "i13",
+         "label": "I"
+        },
+        {
+         "id": "i14",
+         "label": "I"
+        },
+        {
+         "id": "i15",
+         "label": "I"
+        },
+        {
+         "id": "i16",
+         "label": "I"
+        },
+        {
+         "id": "i17",
+         "label": "I"
+        },
+        {
+         "id": "i18",
+         "label": "I"
+        },
+        {
+         "id": "i19",
+         "label": "I"
+        },
+        {
+         "id": "i20",
+         "label": "I"
+        },
+        {
+         "id": "i21",
+         "label": "I"
+        },
+        {
+         "id": "i22",
+         "label": "I"
+        },
+        {
+         "id": "i23",
+         "label": "I"
+        },
+        {
+         "id": "i24",
+         "label": "I"
+        },
+        {
+         "id": "i25",
+         "label": "I"
+        },
+        {
+         "id": "i26",
+         "label": "I"
+        },
+        {
+         "id": "i27",
+         "label": "I"
+        },
+        {
+         "id": "i28",
+         "label": "I"
+        },
+        {
+         "id": "i29",
+         "label": "I"
+        },
+        {
+         "id": "i30",
+         "label": "I"
+        },
+        {
+         "id": "i31",
+         "label": "I"
+        },
+        {
+         "id": "i32",
+         "label": "I"
+        },
+        {
+         "id": "i33",
+         "label": "I"
+        },
+        {
+         "id": "i34",
+         "label": "I"
+        },
+        {
+         "id": "i35",
+         "label": "I"
+        },
+        {
+         "id": "i36",
+         "label": "I"
+        },
+        {
+         "id": "i37",
+         "label": "I"
+        },
+        {
+         "id": "i38",
+         "label": "I"
+        },
+        {
+         "id": "i39",
+         "label": "I"
+        },
+        {
+         "id": "i40",
+         "label": "I"
+        },
+        {
+         "id": "i41",
+         "label": "I"
+        },
+        {
+         "id": "i42",
+         "label": "I"
+        },
+        {
+         "id": "i43",
+         "label": "I"
+        },
+        {
+         "id": "i44",
+         "label": "I"
+        },
+        {
+         "id": "i45",
+         "label": "I"
+        },
+        {
+         "id": "i46",
+         "label": "I"
+        },
+        {
+         "id": "i47",
+         "label": "I"
+        },
+        {
+         "id": "i48",
+         "label": "I"
+        },
+        {
+         "id": "i49",
+         "label": "I"
+        },
+        {
+         "id": "i50",
+         "label": "I"
+        },
+        {
+         "id": "i51",
+         "label": "I"
+        },
+        {
+         "id": "i52",
+         "label": "I"
+        },
+        {
+         "id": "i53",
+         "label": "I"
+        },
+        {
+         "id": "i54",
+         "label": "I"
+        },
+        {
+         "id": "i55",
+         "label": "I"
+        },
+        {
+         "id": "i56",
+         "label": "I"
+        },
+        {
+         "id": "i57",
+         "label": "I"
+        },
+        {
+         "id": "i58",
+         "label": "I"
+        },
+        {
+         "id": "i59",
+         "label": "I"
+        },
+        {
+         "id": "i60",
+         "label": "I"
+        },
+        {
+         "id": "i61",
+         "label": "I"
+        },
+        {
+         "id": "i62",
+         "label": "I"
+        },
+        {
+         "id": "i63",
+         "label": "I"
+        },
+        {
+         "id": "i64",
+         "label": "I"
+        },
+        {
+         "id": "i65",
+         "label": "I"
+        },
+        {
+         "id": "i66",
+         "label": "I"
+        },
+        {
+         "id": "i67",
+         "label": "I"
+        },
+        {
+         "id": "i68",
+         "label": "I"
+        },
+        {
+         "id": "i69",
+         "label": "I"
+        },
+        {
+         "id": "i70",
+         "label": "I"
+        },
+        {
+         "id": "i71",
+         "label": "I"
+        },
+        {
+         "id": "i72",
+         "label": "I"
+        },
+        {
+         "id": "i73",
+         "label": "I"
+        },
+        {
+         "id": "i74",
+         "label": "I"
+        },
+        {
+         "id": "i75",
+         "label": "I"
+        },
+        {
+         "id": "i76",
+         "label": "I"
+        },
+        {
+         "id": "i77",
+         "label": "I"
+        },
+        {
+         "id": "i78",
+         "label": "I"
+        },
+        {
+         "id": "i79",
+         "label": "I"
+        },
+        {
+         "id": "i80",
+         "label": "I"
+        },
+        {
+         "id": "i81",
+         "label": "I"
+        },
+        {
+         "id": "i82",
+         "label": "I"
+        },
+        {
+         "id": "i83",
+         "label": "I"
+        },
+        {
+         "id": "i84",
+         "label": "I"
+        },
+        {
+         "id": "i85",
+         "label": "I"
+        },
+        {
+         "id": "i86",
+         "label": "I"
+        },
+        {
+         "id": "i87",
+         "label": "I"
+        },
+        {
+         "id": "i88",
+         "label": "I"
+        },
+        {
+         "id": "i89",
+         "label": "I"
+        },
+        {
+         "id": "i90",
+         "label": "I"
+        },
+        {
+         "id": "i91",
+         "label": "I"
+        },
+        {
+         "id": "i92",
+         "label": "I"
+        },
+        {
+         "id": "i93",
+         "label": "I"
+        },
+        {
+         "id": "i94",
+         "label": "I"
+        },
+        {
+         "id": "i95",
+         "label": "I"
+        },
+        {
+         "id": "i96",
+         "label": "I"
+        },
+        {
+         "id": "i97",
+         "label": "I"
+        },
+        {
+         "id": "i98",
+         "label": "I"
+        },
+        {
+         "id": "i99",
+         "label": "I"
+        },
+        {
+         "id": "i100",
+         "label": "I"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.items: at most 100 items (got 101); split them over lists, or bind them"
+  },
+  {
+   "about": "a list label over 120",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "l",
+      "kind": "list",
+      "body": {
+       "items": [
+        {
+         "id": "i1",
+         "label": {
+          "$repeat": "L",
+          "n": 121
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "l",
+      "kind": "list",
+      "body": {
+       "items": [
+        {
+         "id": "i1",
+         "label": {
+          "$repeat": "L",
+          "n": 120
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.items[0].label: at most 120 characters (got 121); shorten it (its note holds up to 120)"
+  },
+  {
+   "about": "9 columns",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "t",
+      "kind": "table",
+      "body": {
+       "columns": [
+        {
+         "id": "c1",
+         "label": "C",
+         "key": "k1"
+        },
+        {
+         "id": "c2",
+         "label": "C",
+         "key": "k2"
+        },
+        {
+         "id": "c3",
+         "label": "C",
+         "key": "k3"
+        },
+        {
+         "id": "c4",
+         "label": "C",
+         "key": "k4"
+        },
+        {
+         "id": "c5",
+         "label": "C",
+         "key": "k5"
+        },
+        {
+         "id": "c6",
+         "label": "C",
+         "key": "k6"
+        },
+        {
+         "id": "c7",
+         "label": "C",
+         "key": "k7"
+        },
+        {
+         "id": "c8",
+         "label": "C",
+         "key": "k8"
+        },
+        {
+         "id": "c9",
+         "label": "C",
+         "key": "k9"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "t",
+      "kind": "table",
+      "body": {
+       "columns": [
+        {
+         "id": "c1",
+         "label": "C",
+         "key": "k1"
+        },
+        {
+         "id": "c2",
+         "label": "C",
+         "key": "k2"
+        },
+        {
+         "id": "c3",
+         "label": "C",
+         "key": "k3"
+        },
+        {
+         "id": "c4",
+         "label": "C",
+         "key": "k4"
+        },
+        {
+         "id": "c5",
+         "label": "C",
+         "key": "k5"
+        },
+        {
+         "id": "c6",
+         "label": "C",
+         "key": "k6"
+        },
+        {
+         "id": "c7",
+         "label": "C",
+         "key": "k7"
+        },
+        {
+         "id": "c8",
+         "label": "C",
+         "key": "k8"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.columns: at most 8 columns (got 9); split the table"
+  },
+  {
+   "about": "201 table rows",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "t",
+      "kind": "table",
+      "body": {
+       "columns": [
+        {
+         "id": "a",
+         "label": "A",
+         "key": "a"
+        }
+       ],
+       "rows": [
+        {
+         "id": "r0",
+         "a": 1
+        },
+        {
+         "id": "r1",
+         "a": 1
+        },
+        {
+         "id": "r2",
+         "a": 1
+        },
+        {
+         "id": "r3",
+         "a": 1
+        },
+        {
+         "id": "r4",
+         "a": 1
+        },
+        {
+         "id": "r5",
+         "a": 1
+        },
+        {
+         "id": "r6",
+         "a": 1
+        },
+        {
+         "id": "r7",
+         "a": 1
+        },
+        {
+         "id": "r8",
+         "a": 1
+        },
+        {
+         "id": "r9",
+         "a": 1
+        },
+        {
+         "id": "r10",
+         "a": 1
+        },
+        {
+         "id": "r11",
+         "a": 1
+        },
+        {
+         "id": "r12",
+         "a": 1
+        },
+        {
+         "id": "r13",
+         "a": 1
+        },
+        {
+         "id": "r14",
+         "a": 1
+        },
+        {
+         "id": "r15",
+         "a": 1
+        },
+        {
+         "id": "r16",
+         "a": 1
+        },
+        {
+         "id": "r17",
+         "a": 1
+        },
+        {
+         "id": "r18",
+         "a": 1
+        },
+        {
+         "id": "r19",
+         "a": 1
+        },
+        {
+         "id": "r20",
+         "a": 1
+        },
+        {
+         "id": "r21",
+         "a": 1
+        },
+        {
+         "id": "r22",
+         "a": 1
+        },
+        {
+         "id": "r23",
+         "a": 1
+        },
+        {
+         "id": "r24",
+         "a": 1
+        },
+        {
+         "id": "r25",
+         "a": 1
+        },
+        {
+         "id": "r26",
+         "a": 1
+        },
+        {
+         "id": "r27",
+         "a": 1
+        },
+        {
+         "id": "r28",
+         "a": 1
+        },
+        {
+         "id": "r29",
+         "a": 1
+        },
+        {
+         "id": "r30",
+         "a": 1
+        },
+        {
+         "id": "r31",
+         "a": 1
+        },
+        {
+         "id": "r32",
+         "a": 1
+        },
+        {
+         "id": "r33",
+         "a": 1
+        },
+        {
+         "id": "r34",
+         "a": 1
+        },
+        {
+         "id": "r35",
+         "a": 1
+        },
+        {
+         "id": "r36",
+         "a": 1
+        },
+        {
+         "id": "r37",
+         "a": 1
+        },
+        {
+         "id": "r38",
+         "a": 1
+        },
+        {
+         "id": "r39",
+         "a": 1
+        },
+        {
+         "id": "r40",
+         "a": 1
+        },
+        {
+         "id": "r41",
+         "a": 1
+        },
+        {
+         "id": "r42",
+         "a": 1
+        },
+        {
+         "id": "r43",
+         "a": 1
+        },
+        {
+         "id": "r44",
+         "a": 1
+        },
+        {
+         "id": "r45",
+         "a": 1
+        },
+        {
+         "id": "r46",
+         "a": 1
+        },
+        {
+         "id": "r47",
+         "a": 1
+        },
+        {
+         "id": "r48",
+         "a": 1
+        },
+        {
+         "id": "r49",
+         "a": 1
+        },
+        {
+         "id": "r50",
+         "a": 1
+        },
+        {
+         "id": "r51",
+         "a": 1
+        },
+        {
+         "id": "r52",
+         "a": 1
+        },
+        {
+         "id": "r53",
+         "a": 1
+        },
+        {
+         "id": "r54",
+         "a": 1
+        },
+        {
+         "id": "r55",
+         "a": 1
+        },
+        {
+         "id": "r56",
+         "a": 1
+        },
+        {
+         "id": "r57",
+         "a": 1
+        },
+        {
+         "id": "r58",
+         "a": 1
+        },
+        {
+         "id": "r59",
+         "a": 1
+        },
+        {
+         "id": "r60",
+         "a": 1
+        },
+        {
+         "id": "r61",
+         "a": 1
+        },
+        {
+         "id": "r62",
+         "a": 1
+        },
+        {
+         "id": "r63",
+         "a": 1
+        },
+        {
+         "id": "r64",
+         "a": 1
+        },
+        {
+         "id": "r65",
+         "a": 1
+        },
+        {
+         "id": "r66",
+         "a": 1
+        },
+        {
+         "id": "r67",
+         "a": 1
+        },
+        {
+         "id": "r68",
+         "a": 1
+        },
+        {
+         "id": "r69",
+         "a": 1
+        },
+        {
+         "id": "r70",
+         "a": 1
+        },
+        {
+         "id": "r71",
+         "a": 1
+        },
+        {
+         "id": "r72",
+         "a": 1
+        },
+        {
+         "id": "r73",
+         "a": 1
+        },
+        {
+         "id": "r74",
+         "a": 1
+        },
+        {
+         "id": "r75",
+         "a": 1
+        },
+        {
+         "id": "r76",
+         "a": 1
+        },
+        {
+         "id": "r77",
+         "a": 1
+        },
+        {
+         "id": "r78",
+         "a": 1
+        },
+        {
+         "id": "r79",
+         "a": 1
+        },
+        {
+         "id": "r80",
+         "a": 1
+        },
+        {
+         "id": "r81",
+         "a": 1
+        },
+        {
+         "id": "r82",
+         "a": 1
+        },
+        {
+         "id": "r83",
+         "a": 1
+        },
+        {
+         "id": "r84",
+         "a": 1
+        },
+        {
+         "id": "r85",
+         "a": 1
+        },
+        {
+         "id": "r86",
+         "a": 1
+        },
+        {
+         "id": "r87",
+         "a": 1
+        },
+        {
+         "id": "r88",
+         "a": 1
+        },
+        {
+         "id": "r89",
+         "a": 1
+        },
+        {
+         "id": "r90",
+         "a": 1
+        },
+        {
+         "id": "r91",
+         "a": 1
+        },
+        {
+         "id": "r92",
+         "a": 1
+        },
+        {
+         "id": "r93",
+         "a": 1
+        },
+        {
+         "id": "r94",
+         "a": 1
+        },
+        {
+         "id": "r95",
+         "a": 1
+        },
+        {
+         "id": "r96",
+         "a": 1
+        },
+        {
+         "id": "r97",
+         "a": 1
+        },
+        {
+         "id": "r98",
+         "a": 1
+        },
+        {
+         "id": "r99",
+         "a": 1
+        },
+        {
+         "id": "r100",
+         "a": 1
+        },
+        {
+         "id": "r101",
+         "a": 1
+        },
+        {
+         "id": "r102",
+         "a": 1
+        },
+        {
+         "id": "r103",
+         "a": 1
+        },
+        {
+         "id": "r104",
+         "a": 1
+        },
+        {
+         "id": "r105",
+         "a": 1
+        },
+        {
+         "id": "r106",
+         "a": 1
+        },
+        {
+         "id": "r107",
+         "a": 1
+        },
+        {
+         "id": "r108",
+         "a": 1
+        },
+        {
+         "id": "r109",
+         "a": 1
+        },
+        {
+         "id": "r110",
+         "a": 1
+        },
+        {
+         "id": "r111",
+         "a": 1
+        },
+        {
+         "id": "r112",
+         "a": 1
+        },
+        {
+         "id": "r113",
+         "a": 1
+        },
+        {
+         "id": "r114",
+         "a": 1
+        },
+        {
+         "id": "r115",
+         "a": 1
+        },
+        {
+         "id": "r116",
+         "a": 1
+        },
+        {
+         "id": "r117",
+         "a": 1
+        },
+        {
+         "id": "r118",
+         "a": 1
+        },
+        {
+         "id": "r119",
+         "a": 1
+        },
+        {
+         "id": "r120",
+         "a": 1
+        },
+        {
+         "id": "r121",
+         "a": 1
+        },
+        {
+         "id": "r122",
+         "a": 1
+        },
+        {
+         "id": "r123",
+         "a": 1
+        },
+        {
+         "id": "r124",
+         "a": 1
+        },
+        {
+         "id": "r125",
+         "a": 1
+        },
+        {
+         "id": "r126",
+         "a": 1
+        },
+        {
+         "id": "r127",
+         "a": 1
+        },
+        {
+         "id": "r128",
+         "a": 1
+        },
+        {
+         "id": "r129",
+         "a": 1
+        },
+        {
+         "id": "r130",
+         "a": 1
+        },
+        {
+         "id": "r131",
+         "a": 1
+        },
+        {
+         "id": "r132",
+         "a": 1
+        },
+        {
+         "id": "r133",
+         "a": 1
+        },
+        {
+         "id": "r134",
+         "a": 1
+        },
+        {
+         "id": "r135",
+         "a": 1
+        },
+        {
+         "id": "r136",
+         "a": 1
+        },
+        {
+         "id": "r137",
+         "a": 1
+        },
+        {
+         "id": "r138",
+         "a": 1
+        },
+        {
+         "id": "r139",
+         "a": 1
+        },
+        {
+         "id": "r140",
+         "a": 1
+        },
+        {
+         "id": "r141",
+         "a": 1
+        },
+        {
+         "id": "r142",
+         "a": 1
+        },
+        {
+         "id": "r143",
+         "a": 1
+        },
+        {
+         "id": "r144",
+         "a": 1
+        },
+        {
+         "id": "r145",
+         "a": 1
+        },
+        {
+         "id": "r146",
+         "a": 1
+        },
+        {
+         "id": "r147",
+         "a": 1
+        },
+        {
+         "id": "r148",
+         "a": 1
+        },
+        {
+         "id": "r149",
+         "a": 1
+        },
+        {
+         "id": "r150",
+         "a": 1
+        },
+        {
+         "id": "r151",
+         "a": 1
+        },
+        {
+         "id": "r152",
+         "a": 1
+        },
+        {
+         "id": "r153",
+         "a": 1
+        },
+        {
+         "id": "r154",
+         "a": 1
+        },
+        {
+         "id": "r155",
+         "a": 1
+        },
+        {
+         "id": "r156",
+         "a": 1
+        },
+        {
+         "id": "r157",
+         "a": 1
+        },
+        {
+         "id": "r158",
+         "a": 1
+        },
+        {
+         "id": "r159",
+         "a": 1
+        },
+        {
+         "id": "r160",
+         "a": 1
+        },
+        {
+         "id": "r161",
+         "a": 1
+        },
+        {
+         "id": "r162",
+         "a": 1
+        },
+        {
+         "id": "r163",
+         "a": 1
+        },
+        {
+         "id": "r164",
+         "a": 1
+        },
+        {
+         "id": "r165",
+         "a": 1
+        },
+        {
+         "id": "r166",
+         "a": 1
+        },
+        {
+         "id": "r167",
+         "a": 1
+        },
+        {
+         "id": "r168",
+         "a": 1
+        },
+        {
+         "id": "r169",
+         "a": 1
+        },
+        {
+         "id": "r170",
+         "a": 1
+        },
+        {
+         "id": "r171",
+         "a": 1
+        },
+        {
+         "id": "r172",
+         "a": 1
+        },
+        {
+         "id": "r173",
+         "a": 1
+        },
+        {
+         "id": "r174",
+         "a": 1
+        },
+        {
+         "id": "r175",
+         "a": 1
+        },
+        {
+         "id": "r176",
+         "a": 1
+        },
+        {
+         "id": "r177",
+         "a": 1
+        },
+        {
+         "id": "r178",
+         "a": 1
+        },
+        {
+         "id": "r179",
+         "a": 1
+        },
+        {
+         "id": "r180",
+         "a": 1
+        },
+        {
+         "id": "r181",
+         "a": 1
+        },
+        {
+         "id": "r182",
+         "a": 1
+        },
+        {
+         "id": "r183",
+         "a": 1
+        },
+        {
+         "id": "r184",
+         "a": 1
+        },
+        {
+         "id": "r185",
+         "a": 1
+        },
+        {
+         "id": "r186",
+         "a": 1
+        },
+        {
+         "id": "r187",
+         "a": 1
+        },
+        {
+         "id": "r188",
+         "a": 1
+        },
+        {
+         "id": "r189",
+         "a": 1
+        },
+        {
+         "id": "r190",
+         "a": 1
+        },
+        {
+         "id": "r191",
+         "a": 1
+        },
+        {
+         "id": "r192",
+         "a": 1
+        },
+        {
+         "id": "r193",
+         "a": 1
+        },
+        {
+         "id": "r194",
+         "a": 1
+        },
+        {
+         "id": "r195",
+         "a": 1
+        },
+        {
+         "id": "r196",
+         "a": 1
+        },
+        {
+         "id": "r197",
+         "a": 1
+        },
+        {
+         "id": "r198",
+         "a": 1
+        },
+        {
+         "id": "r199",
+         "a": 1
+        },
+        {
+         "id": "r200",
+         "a": 1
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "t",
+      "kind": "table",
+      "body": {
+       "columns": [
+        {
+         "id": "a",
+         "label": "A",
+         "key": "a"
+        }
+       ],
+       "rows": [
+        {
+         "id": "r0",
+         "a": 1
+        },
+        {
+         "id": "r1",
+         "a": 1
+        },
+        {
+         "id": "r2",
+         "a": 1
+        },
+        {
+         "id": "r3",
+         "a": 1
+        },
+        {
+         "id": "r4",
+         "a": 1
+        },
+        {
+         "id": "r5",
+         "a": 1
+        },
+        {
+         "id": "r6",
+         "a": 1
+        },
+        {
+         "id": "r7",
+         "a": 1
+        },
+        {
+         "id": "r8",
+         "a": 1
+        },
+        {
+         "id": "r9",
+         "a": 1
+        },
+        {
+         "id": "r10",
+         "a": 1
+        },
+        {
+         "id": "r11",
+         "a": 1
+        },
+        {
+         "id": "r12",
+         "a": 1
+        },
+        {
+         "id": "r13",
+         "a": 1
+        },
+        {
+         "id": "r14",
+         "a": 1
+        },
+        {
+         "id": "r15",
+         "a": 1
+        },
+        {
+         "id": "r16",
+         "a": 1
+        },
+        {
+         "id": "r17",
+         "a": 1
+        },
+        {
+         "id": "r18",
+         "a": 1
+        },
+        {
+         "id": "r19",
+         "a": 1
+        },
+        {
+         "id": "r20",
+         "a": 1
+        },
+        {
+         "id": "r21",
+         "a": 1
+        },
+        {
+         "id": "r22",
+         "a": 1
+        },
+        {
+         "id": "r23",
+         "a": 1
+        },
+        {
+         "id": "r24",
+         "a": 1
+        },
+        {
+         "id": "r25",
+         "a": 1
+        },
+        {
+         "id": "r26",
+         "a": 1
+        },
+        {
+         "id": "r27",
+         "a": 1
+        },
+        {
+         "id": "r28",
+         "a": 1
+        },
+        {
+         "id": "r29",
+         "a": 1
+        },
+        {
+         "id": "r30",
+         "a": 1
+        },
+        {
+         "id": "r31",
+         "a": 1
+        },
+        {
+         "id": "r32",
+         "a": 1
+        },
+        {
+         "id": "r33",
+         "a": 1
+        },
+        {
+         "id": "r34",
+         "a": 1
+        },
+        {
+         "id": "r35",
+         "a": 1
+        },
+        {
+         "id": "r36",
+         "a": 1
+        },
+        {
+         "id": "r37",
+         "a": 1
+        },
+        {
+         "id": "r38",
+         "a": 1
+        },
+        {
+         "id": "r39",
+         "a": 1
+        },
+        {
+         "id": "r40",
+         "a": 1
+        },
+        {
+         "id": "r41",
+         "a": 1
+        },
+        {
+         "id": "r42",
+         "a": 1
+        },
+        {
+         "id": "r43",
+         "a": 1
+        },
+        {
+         "id": "r44",
+         "a": 1
+        },
+        {
+         "id": "r45",
+         "a": 1
+        },
+        {
+         "id": "r46",
+         "a": 1
+        },
+        {
+         "id": "r47",
+         "a": 1
+        },
+        {
+         "id": "r48",
+         "a": 1
+        },
+        {
+         "id": "r49",
+         "a": 1
+        },
+        {
+         "id": "r50",
+         "a": 1
+        },
+        {
+         "id": "r51",
+         "a": 1
+        },
+        {
+         "id": "r52",
+         "a": 1
+        },
+        {
+         "id": "r53",
+         "a": 1
+        },
+        {
+         "id": "r54",
+         "a": 1
+        },
+        {
+         "id": "r55",
+         "a": 1
+        },
+        {
+         "id": "r56",
+         "a": 1
+        },
+        {
+         "id": "r57",
+         "a": 1
+        },
+        {
+         "id": "r58",
+         "a": 1
+        },
+        {
+         "id": "r59",
+         "a": 1
+        },
+        {
+         "id": "r60",
+         "a": 1
+        },
+        {
+         "id": "r61",
+         "a": 1
+        },
+        {
+         "id": "r62",
+         "a": 1
+        },
+        {
+         "id": "r63",
+         "a": 1
+        },
+        {
+         "id": "r64",
+         "a": 1
+        },
+        {
+         "id": "r65",
+         "a": 1
+        },
+        {
+         "id": "r66",
+         "a": 1
+        },
+        {
+         "id": "r67",
+         "a": 1
+        },
+        {
+         "id": "r68",
+         "a": 1
+        },
+        {
+         "id": "r69",
+         "a": 1
+        },
+        {
+         "id": "r70",
+         "a": 1
+        },
+        {
+         "id": "r71",
+         "a": 1
+        },
+        {
+         "id": "r72",
+         "a": 1
+        },
+        {
+         "id": "r73",
+         "a": 1
+        },
+        {
+         "id": "r74",
+         "a": 1
+        },
+        {
+         "id": "r75",
+         "a": 1
+        },
+        {
+         "id": "r76",
+         "a": 1
+        },
+        {
+         "id": "r77",
+         "a": 1
+        },
+        {
+         "id": "r78",
+         "a": 1
+        },
+        {
+         "id": "r79",
+         "a": 1
+        },
+        {
+         "id": "r80",
+         "a": 1
+        },
+        {
+         "id": "r81",
+         "a": 1
+        },
+        {
+         "id": "r82",
+         "a": 1
+        },
+        {
+         "id": "r83",
+         "a": 1
+        },
+        {
+         "id": "r84",
+         "a": 1
+        },
+        {
+         "id": "r85",
+         "a": 1
+        },
+        {
+         "id": "r86",
+         "a": 1
+        },
+        {
+         "id": "r87",
+         "a": 1
+        },
+        {
+         "id": "r88",
+         "a": 1
+        },
+        {
+         "id": "r89",
+         "a": 1
+        },
+        {
+         "id": "r90",
+         "a": 1
+        },
+        {
+         "id": "r91",
+         "a": 1
+        },
+        {
+         "id": "r92",
+         "a": 1
+        },
+        {
+         "id": "r93",
+         "a": 1
+        },
+        {
+         "id": "r94",
+         "a": 1
+        },
+        {
+         "id": "r95",
+         "a": 1
+        },
+        {
+         "id": "r96",
+         "a": 1
+        },
+        {
+         "id": "r97",
+         "a": 1
+        },
+        {
+         "id": "r98",
+         "a": 1
+        },
+        {
+         "id": "r99",
+         "a": 1
+        },
+        {
+         "id": "r100",
+         "a": 1
+        },
+        {
+         "id": "r101",
+         "a": 1
+        },
+        {
+         "id": "r102",
+         "a": 1
+        },
+        {
+         "id": "r103",
+         "a": 1
+        },
+        {
+         "id": "r104",
+         "a": 1
+        },
+        {
+         "id": "r105",
+         "a": 1
+        },
+        {
+         "id": "r106",
+         "a": 1
+        },
+        {
+         "id": "r107",
+         "a": 1
+        },
+        {
+         "id": "r108",
+         "a": 1
+        },
+        {
+         "id": "r109",
+         "a": 1
+        },
+        {
+         "id": "r110",
+         "a": 1
+        },
+        {
+         "id": "r111",
+         "a": 1
+        },
+        {
+         "id": "r112",
+         "a": 1
+        },
+        {
+         "id": "r113",
+         "a": 1
+        },
+        {
+         "id": "r114",
+         "a": 1
+        },
+        {
+         "id": "r115",
+         "a": 1
+        },
+        {
+         "id": "r116",
+         "a": 1
+        },
+        {
+         "id": "r117",
+         "a": 1
+        },
+        {
+         "id": "r118",
+         "a": 1
+        },
+        {
+         "id": "r119",
+         "a": 1
+        },
+        {
+         "id": "r120",
+         "a": 1
+        },
+        {
+         "id": "r121",
+         "a": 1
+        },
+        {
+         "id": "r122",
+         "a": 1
+        },
+        {
+         "id": "r123",
+         "a": 1
+        },
+        {
+         "id": "r124",
+         "a": 1
+        },
+        {
+         "id": "r125",
+         "a": 1
+        },
+        {
+         "id": "r126",
+         "a": 1
+        },
+        {
+         "id": "r127",
+         "a": 1
+        },
+        {
+         "id": "r128",
+         "a": 1
+        },
+        {
+         "id": "r129",
+         "a": 1
+        },
+        {
+         "id": "r130",
+         "a": 1
+        },
+        {
+         "id": "r131",
+         "a": 1
+        },
+        {
+         "id": "r132",
+         "a": 1
+        },
+        {
+         "id": "r133",
+         "a": 1
+        },
+        {
+         "id": "r134",
+         "a": 1
+        },
+        {
+         "id": "r135",
+         "a": 1
+        },
+        {
+         "id": "r136",
+         "a": 1
+        },
+        {
+         "id": "r137",
+         "a": 1
+        },
+        {
+         "id": "r138",
+         "a": 1
+        },
+        {
+         "id": "r139",
+         "a": 1
+        },
+        {
+         "id": "r140",
+         "a": 1
+        },
+        {
+         "id": "r141",
+         "a": 1
+        },
+        {
+         "id": "r142",
+         "a": 1
+        },
+        {
+         "id": "r143",
+         "a": 1
+        },
+        {
+         "id": "r144",
+         "a": 1
+        },
+        {
+         "id": "r145",
+         "a": 1
+        },
+        {
+         "id": "r146",
+         "a": 1
+        },
+        {
+         "id": "r147",
+         "a": 1
+        },
+        {
+         "id": "r148",
+         "a": 1
+        },
+        {
+         "id": "r149",
+         "a": 1
+        },
+        {
+         "id": "r150",
+         "a": 1
+        },
+        {
+         "id": "r151",
+         "a": 1
+        },
+        {
+         "id": "r152",
+         "a": 1
+        },
+        {
+         "id": "r153",
+         "a": 1
+        },
+        {
+         "id": "r154",
+         "a": 1
+        },
+        {
+         "id": "r155",
+         "a": 1
+        },
+        {
+         "id": "r156",
+         "a": 1
+        },
+        {
+         "id": "r157",
+         "a": 1
+        },
+        {
+         "id": "r158",
+         "a": 1
+        },
+        {
+         "id": "r159",
+         "a": 1
+        },
+        {
+         "id": "r160",
+         "a": 1
+        },
+        {
+         "id": "r161",
+         "a": 1
+        },
+        {
+         "id": "r162",
+         "a": 1
+        },
+        {
+         "id": "r163",
+         "a": 1
+        },
+        {
+         "id": "r164",
+         "a": 1
+        },
+        {
+         "id": "r165",
+         "a": 1
+        },
+        {
+         "id": "r166",
+         "a": 1
+        },
+        {
+         "id": "r167",
+         "a": 1
+        },
+        {
+         "id": "r168",
+         "a": 1
+        },
+        {
+         "id": "r169",
+         "a": 1
+        },
+        {
+         "id": "r170",
+         "a": 1
+        },
+        {
+         "id": "r171",
+         "a": 1
+        },
+        {
+         "id": "r172",
+         "a": 1
+        },
+        {
+         "id": "r173",
+         "a": 1
+        },
+        {
+         "id": "r174",
+         "a": 1
+        },
+        {
+         "id": "r175",
+         "a": 1
+        },
+        {
+         "id": "r176",
+         "a": 1
+        },
+        {
+         "id": "r177",
+         "a": 1
+        },
+        {
+         "id": "r178",
+         "a": 1
+        },
+        {
+         "id": "r179",
+         "a": 1
+        },
+        {
+         "id": "r180",
+         "a": 1
+        },
+        {
+         "id": "r181",
+         "a": 1
+        },
+        {
+         "id": "r182",
+         "a": 1
+        },
+        {
+         "id": "r183",
+         "a": 1
+        },
+        {
+         "id": "r184",
+         "a": 1
+        },
+        {
+         "id": "r185",
+         "a": 1
+        },
+        {
+         "id": "r186",
+         "a": 1
+        },
+        {
+         "id": "r187",
+         "a": 1
+        },
+        {
+         "id": "r188",
+         "a": 1
+        },
+        {
+         "id": "r189",
+         "a": 1
+        },
+        {
+         "id": "r190",
+         "a": 1
+        },
+        {
+         "id": "r191",
+         "a": 1
+        },
+        {
+         "id": "r192",
+         "a": 1
+        },
+        {
+         "id": "r193",
+         "a": 1
+        },
+        {
+         "id": "r194",
+         "a": 1
+        },
+        {
+         "id": "r195",
+         "a": 1
+        },
+        {
+         "id": "r196",
+         "a": 1
+        },
+        {
+         "id": "r197",
+         "a": 1
+        },
+        {
+         "id": "r198",
+         "a": 1
+        },
+        {
+         "id": "r199",
+         "a": 1
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.rows: at most 200 rows (got 201); bind them, or keep the newest"
+  },
+  {
+   "about": "a column label over 40",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "t",
+      "kind": "table",
+      "body": {
+       "columns": [
+        {
+         "id": "a",
+         "label": {
+          "$repeat": "L",
+          "n": 41
+         },
+         "key": "a"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "t",
+      "kind": "table",
+      "body": {
+       "columns": [
+        {
+         "id": "a",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "key": "a"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.columns[0].label: at most 40 characters (got 41); shorten it"
+  },
+  {
+   "about": "a row key no column reads",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "t",
+      "kind": "table",
+      "body": {
+       "columns": [
+        {
+         "id": "a",
+         "label": "A",
+         "key": "a"
+        }
+       ],
+       "rows": [
+        {
+         "id": "r",
+         "a": 1,
+         "z": 2
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "t",
+      "kind": "table",
+      "body": {
+       "columns": [
+        {
+         "id": "a",
+         "label": "A",
+         "key": "a"
+        }
+       ],
+       "rows": [
+        {
+         "id": "r",
+         "a": 1
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.rows[0].z: no column reads this key; leave it out (columns read: a)"
+  },
+  {
+   "about": "a cell over 120",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "t",
+      "kind": "table",
+      "body": {
+       "columns": [
+        {
+         "id": "a",
+         "label": "A",
+         "key": "a"
+        }
+       ],
+       "rows": [
+        {
+         "id": "r",
+         "a": {
+          "$repeat": "c",
+          "n": 121
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "t",
+      "kind": "table",
+      "body": {
+       "columns": [
+        {
+         "id": "a",
+         "label": "A",
+         "key": "a"
+        }
+       ],
+       "rows": [
+        {
+         "id": "r",
+         "a": {
+          "$repeat": "c",
+          "n": 120
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.rows[0].a: at most 120 characters (got 121); shorten it"
+  },
+  {
+   "about": "241 x labels",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c",
+      "kind": "chart",
+      "body": {
+       "plot": "line",
+       "series": [
+        {
+         "id": "s1",
+         "label": "S",
+         "points": [
+          1,
+          2
+         ]
+        }
+       ],
+       "x": {
+        "$repeat": [
+         "a"
+        ],
+        "n": 241
+       }
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c",
+      "kind": "chart",
+      "body": {
+       "plot": "line",
+       "series": [
+        {
+         "id": "s1",
+         "label": "S",
+         "points": [
+          1,
+          2
+         ]
+        }
+       ],
+       "x": {
+        "$repeat": [
+         "a"
+        ],
+        "n": 240
+       }
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.x: at most 240 labels (got 241); keep the last 240"
+  },
+  {
+   "about": "an x label over 16",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c",
+      "kind": "chart",
+      "body": {
+       "plot": "line",
+       "series": [
+        {
+         "id": "s1",
+         "label": "S",
+         "points": [
+          1,
+          2
+         ]
+        }
+       ],
+       "x": [
+        {
+         "$repeat": "x",
+         "n": 17
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c",
+      "kind": "chart",
+      "body": {
+       "plot": "line",
+       "series": [
+        {
+         "id": "s1",
+         "label": "S",
+         "points": [
+          1,
+          2
+         ]
+        }
+       ],
+       "x": [
+        {
+         "$repeat": "x",
+         "n": 16
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.x[0]: at most 16 characters (got 17); shorten it"
+  },
+  {
+   "about": "5 series",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c",
+      "kind": "chart",
+      "body": {
+       "plot": "line",
+       "series": [
+        {
+         "id": "s1",
+         "label": "S",
+         "points": {
+          "$repeat": [
+           1
+          ],
+          "n": 2
+         }
+        },
+        {
+         "id": "s2",
+         "label": "S",
+         "points": {
+          "$repeat": [
+           1
+          ],
+          "n": 2
+         }
+        },
+        {
+         "id": "s3",
+         "label": "S",
+         "points": {
+          "$repeat": [
+           1
+          ],
+          "n": 2
+         }
+        },
+        {
+         "id": "s4",
+         "label": "S",
+         "points": {
+          "$repeat": [
+           1
+          ],
+          "n": 2
+         }
+        },
+        {
+         "id": "s5",
+         "label": "S",
+         "points": {
+          "$repeat": [
+           1
+          ],
+          "n": 2
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c",
+      "kind": "chart",
+      "body": {
+       "plot": "line",
+       "series": [
+        {
+         "id": "s1",
+         "label": "S",
+         "points": {
+          "$repeat": [
+           1
+          ],
+          "n": 2
+         }
+        },
+        {
+         "id": "s2",
+         "label": "S",
+         "points": {
+          "$repeat": [
+           1
+          ],
+          "n": 2
+         }
+        },
+        {
+         "id": "s3",
+         "label": "S",
+         "points": {
+          "$repeat": [
+           1
+          ],
+          "n": 2
+         }
+        },
+        {
+         "id": "s4",
+         "label": "S",
+         "points": {
+          "$repeat": [
+           1
+          ],
+          "n": 2
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.series: at most 4 series (got 5); split them over charts"
+  },
+  {
+   "about": "3 marks",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c",
+      "kind": "chart",
+      "body": {
+       "plot": "line",
+       "series": [
+        {
+         "id": "s1",
+         "label": "S",
+         "points": [
+          1,
+          2
+         ]
+        }
+       ],
+       "marks": [
+        {
+         "id": "m0",
+         "y": 1,
+         "label": "M"
+        },
+        {
+         "id": "m1",
+         "y": 1,
+         "label": "M"
+        },
+        {
+         "id": "m2",
+         "y": 1,
+         "label": "M"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c",
+      "kind": "chart",
+      "body": {
+       "plot": "line",
+       "series": [
+        {
+         "id": "s1",
+         "label": "S",
+         "points": [
+          1,
+          2
+         ]
+        }
+       ],
+       "marks": [
+        {
+         "id": "m0",
+         "y": 1,
+         "label": "M"
+        },
+        {
+         "id": "m1",
+         "y": 1,
+         "label": "M"
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.marks: at most 2 marks (got 3); draw the rest as a series"
+  },
+  {
+   "about": "a series label over 40",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c",
+      "kind": "chart",
+      "body": {
+       "plot": "line",
+       "series": [
+        {
+         "id": "s",
+         "label": {
+          "$repeat": "L",
+          "n": 41
+         },
+         "points": [
+          1
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c",
+      "kind": "chart",
+      "body": {
+       "plot": "line",
+       "series": [
+        {
+         "id": "s",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "points": [
+          1
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.series[0].label: at most 40 characters (got 41); shorten it"
+  },
+  {
+   "about": "241 points",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c",
+      "kind": "chart",
+      "body": {
+       "plot": "line",
+       "series": [
+        {
+         "id": "s1",
+         "label": "S",
+         "points": {
+          "$repeat": [
+           1
+          ],
+          "n": 241
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c",
+      "kind": "chart",
+      "body": {
+       "plot": "line",
+       "series": [
+        {
+         "id": "s1",
+         "label": "S",
+         "points": {
+          "$repeat": [
+           1
+          ],
+          "n": 240
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.series[0].points: at most 240 points (got 241); keep the last 240"
+  },
+  {
+   "about": "a mark label over 16",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c",
+      "kind": "chart",
+      "body": {
+       "plot": "line",
+       "series": [
+        {
+         "id": "s1",
+         "label": "S",
+         "points": [
+          1,
+          2
+         ]
+        }
+       ],
+       "marks": [
+        {
+         "id": "m",
+         "y": 1,
+         "label": {
+          "$repeat": "M",
+          "n": 17
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c",
+      "kind": "chart",
+      "body": {
+       "plot": "line",
+       "series": [
+        {
+         "id": "s1",
+         "label": "S",
+         "points": [
+          1,
+          2
+         ]
+        }
+       ],
+       "marks": [
+        {
+         "id": "m",
+         "y": 1,
+         "label": {
+          "$repeat": "M",
+          "n": 16
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.marks[0].label: at most 16 characters (got 17); shorten it"
+  },
+  {
+   "about": "a plot that isn't one",
+   "section": "§5.3",
+   "design": "ops[0].body.plot: \"pie\" is not a plot (bars, stack, line)",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c",
+      "kind": "chart",
+      "body": {
+       "plot": "pie",
+       "series": [
+        {
+         "id": "s1",
+         "label": "S",
+         "points": [
+          1,
+          2
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "c",
+      "kind": "chart",
+      "body": {
+       "plot": "bars",
+       "series": [
+        {
+         "id": "s1",
+         "label": "S",
+         "points": [
+          1,
+          2
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.plot: \"pie\" is not a plot (bars, stack, line)"
+  },
+  {
+   "about": "101 log lines",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "g",
+      "kind": "log",
+      "body": {
+       "lines": {
+        "$repeat": [
+         "l"
+        ],
+        "n": 101
+       }
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "g",
+      "kind": "log",
+      "body": {
+       "lines": {
+        "$repeat": [
+         "l"
+        ],
+        "n": 100
+       }
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.lines: at most 100 lines (got 101); keep the last 100, or bind a file"
+  },
+  {
+   "about": "a log line over 240",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "g",
+      "kind": "log",
+      "body": {
+       "lines": [
+        {
+         "$repeat": "l",
+         "n": 241
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "g",
+      "kind": "log",
+      "body": {
+       "lines": [
+        {
+         "$repeat": "l",
+         "n": 240
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.lines[0]: at most 240 characters (got 241); shorten it"
+  },
+  {
+   "about": "a chat of another session",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "chat",
+      "kind": "chat",
+      "body": {
+       "session": "20261203-212004-9f3a"
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "chat",
+      "kind": "chat",
+      "body": {
+       "session": "self"
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.session: \"20261203-212004-9f3a\" isn't one; a page's chat is this conversation: {\"session\":\"self\"}"
+  },
+  {
+   "about": "7 buttons",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "a",
+      "kind": "actions",
+      "body": {
+       "buttons": [
+        {
+         "id": "b1",
+         "label": "B",
+         "do": {
+          "halt": true
+         }
+        },
+        {
+         "id": "b2",
+         "label": "B",
+         "do": {
+          "halt": true
+         }
+        },
+        {
+         "id": "b3",
+         "label": "B",
+         "do": {
+          "halt": true
+         }
+        },
+        {
+         "id": "b4",
+         "label": "B",
+         "do": {
+          "halt": true
+         }
+        },
+        {
+         "id": "b5",
+         "label": "B",
+         "do": {
+          "halt": true
+         }
+        },
+        {
+         "id": "b6",
+         "label": "B",
+         "do": {
+          "halt": true
+         }
+        },
+        {
+         "id": "b7",
+         "label": "B",
+         "do": {
+          "halt": true
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "a",
+      "kind": "actions",
+      "body": {
+       "buttons": [
+        {
+         "id": "b1",
+         "label": "B",
+         "do": {
+          "halt": true
+         }
+        },
+        {
+         "id": "b2",
+         "label": "B",
+         "do": {
+          "halt": true
+         }
+        },
+        {
+         "id": "b3",
+         "label": "B",
+         "do": {
+          "halt": true
+         }
+        },
+        {
+         "id": "b4",
+         "label": "B",
+         "do": {
+          "halt": true
+         }
+        },
+        {
+         "id": "b5",
+         "label": "B",
+         "do": {
+          "halt": true
+         }
+        },
+        {
+         "id": "b6",
+         "label": "B",
+         "do": {
+          "halt": true
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.buttons: at most 6 buttons (got 7); split them over two actions blocks"
+  },
+  {
+   "about": "a button label over 40",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "a",
+      "kind": "actions",
+      "body": {
+       "buttons": [
+        {
+         "id": "b",
+         "label": {
+          "$repeat": "L",
+          "n": 41
+         },
+         "do": {
+          "halt": true
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "a",
+      "kind": "actions",
+      "body": {
+       "buttons": [
+        {
+         "id": "b",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "do": {
+          "halt": true
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.buttons[0].label: at most 40 characters (got 41); shorten it (its note holds up to 160)"
+  },
+  {
+   "about": "a tell over 500",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "chat",
+       "kind": "chat",
+       "body": {
+        "session": "self"
+       }
+      }
+     ]
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "a",
+      "kind": "actions",
+      "body": {
+       "buttons": [
+        {
+         "id": "b1",
+         "label": "B",
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 501
+          }
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "a",
+      "kind": "actions",
+      "body": {
+       "buttons": [
+        {
+         "id": "b1",
+         "label": "B",
+         "do": {
+          "tell": {
+           "$repeat": "t",
+           "n": 500
+          }
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.buttons[0].do.tell: at most 500 characters (got 501); shorten it"
+  },
+  {
+   "about": "a refresh of 9 sources",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "a": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     }
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "a",
+      "kind": "actions",
+      "body": {
+       "buttons": [
+        {
+         "id": "b1",
+         "label": "B",
+         "do": {
+          "refresh": {
+           "$repeat": [
+            "a"
+           ],
+           "n": 9
+          }
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "a",
+      "kind": "actions",
+      "body": {
+       "buttons": [
+        {
+         "id": "b1",
+         "label": "B",
+         "do": {
+          "refresh": true
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.buttons[0].do.refresh: at most 8 sources (got 9); give true for every source"
+  },
+  {
+   "about": "a refresh of saved",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "sources": {
+      "a": {
+       "from": "file",
+       "path": "data/a.json"
+      }
+     }
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "a",
+      "kind": "actions",
+      "body": {
+       "buttons": [
+        {
+         "id": "b1",
+         "label": "B",
+         "do": {
+          "refresh": [
+           "saved"
+          ]
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "a",
+      "kind": "actions",
+      "body": {
+       "buttons": [
+        {
+         "id": "b1",
+         "label": "B",
+         "do": {
+          "refresh": [
+           "a"
+          ]
+         }
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.buttons[0].do.refresh[0]: saved is read with the page; name another source"
+  },
+  {
+   "about": "6 fields",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "form",
+      "body": {
+       "fields": [
+        {
+         "id": "f1",
+         "label": "F",
+         "type": "text"
+        },
+        {
+         "id": "f2",
+         "label": "F",
+         "type": "text"
+        },
+        {
+         "id": "f3",
+         "label": "F",
+         "type": "text"
+        },
+        {
+         "id": "f4",
+         "label": "F",
+         "type": "text"
+        },
+        {
+         "id": "f5",
+         "label": "F",
+         "type": "text"
+        },
+        {
+         "id": "f6",
+         "label": "F",
+         "type": "text"
+        }
+       ],
+       "submit": {
+        "save": true
+       }
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "form",
+      "body": {
+       "fields": [
+        {
+         "id": "f1",
+         "label": "F",
+         "type": "text"
+        },
+        {
+         "id": "f2",
+         "label": "F",
+         "type": "text"
+        },
+        {
+         "id": "f3",
+         "label": "F",
+         "type": "text"
+        },
+        {
+         "id": "f4",
+         "label": "F",
+         "type": "text"
+        },
+        {
+         "id": "f5",
+         "label": "F",
+         "type": "text"
+        }
+       ],
+       "submit": {
+        "save": true
+       }
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.fields: at most 5 fields (got 6); split them over two forms"
+  },
+  {
+   "about": "a field label over its cap",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "form",
+      "body": {
+       "fields": [
+        {
+         "id": "f",
+         "label": {
+          "$repeat": "L",
+          "n": 61
+         },
+         "type": "text"
+        }
+       ],
+       "submit": {
+        "save": true
+       }
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "form",
+      "body": {
+       "fields": [
+        {
+         "id": "f",
+         "label": {
+          "$repeat": "L",
+          "n": 40
+         },
+         "type": "text"
+        }
+       ],
+       "submit": {
+        "save": true
+       }
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.fields[0].label: at most 60 characters (got 61); shorten it"
+  },
+  {
+   "about": "7 choices",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "form",
+      "body": {
+       "fields": [
+        {
+         "id": "c",
+         "label": "C",
+         "type": "choice",
+         "options": [
+          "o0",
+          "o1",
+          "o2",
+          "o3",
+          "o4",
+          "o5",
+          "o6"
+         ]
+        }
+       ],
+       "submit": {
+        "save": true
+       }
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "form",
+      "body": {
+       "fields": [
+        {
+         "id": "c",
+         "label": "C",
+         "type": "choice",
+         "options": [
+          "o0",
+          "o1",
+          "o2",
+          "o3",
+          "o4",
+          "o5"
+         ]
+        }
+       ],
+       "submit": {
+        "save": true
+       }
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.fields[0].options: at most 6 options (got 7); ask in plain text or narrow the choices"
+  },
+  {
+   "about": "a choice over 60",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "form",
+      "body": {
+       "fields": [
+        {
+         "id": "c",
+         "label": "C",
+         "type": "choice",
+         "options": [
+          {
+           "$repeat": "o",
+           "n": 61
+          },
+          "b"
+         ]
+        }
+       ],
+       "submit": {
+        "save": true
+       }
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "form",
+      "body": {
+       "fields": [
+        {
+         "id": "c",
+         "label": "C",
+         "type": "choice",
+         "options": [
+          {
+           "$repeat": "o",
+           "n": 60
+          },
+          "b"
+         ]
+        }
+       ],
+       "submit": {
+        "save": true
+       }
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.fields[0].options[0]: at most 60 characters (got 61); shorten it"
+  },
+  {
+   "about": "options on a text field",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "form",
+      "body": {
+       "fields": [
+        {
+         "id": "f",
+         "label": "F",
+         "type": "text",
+         "options": [
+          "a",
+          "b"
+         ]
+        }
+       ],
+       "submit": {
+        "save": true
+       }
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "form",
+      "body": {
+       "fields": [
+        {
+         "id": "f1",
+         "label": "F",
+         "type": "text"
+        }
+       ],
+       "submit": {
+        "save": true
+       }
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.fields[0].options: options are for a choice; leave them out"
+  },
+  {
+   "about": "min on a text field",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "form",
+      "body": {
+       "fields": [
+        {
+         "id": "f",
+         "label": "F",
+         "type": "text",
+         "min": 1
+        }
+       ],
+       "submit": {
+        "save": true
+       }
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "form",
+      "body": {
+       "fields": [
+        {
+         "id": "f1",
+         "label": "F",
+         "type": "text"
+        }
+       ],
+       "submit": {
+        "save": true
+       }
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.fields[0].min: min is for a number; leave it out"
+  },
+  {
+   "about": "a save with a label",
+   "refused": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "form",
+      "body": {
+       "fields": [
+        {
+         "id": "f1",
+         "label": "F",
+         "type": "text"
+        }
+       ],
+       "submit": {
+        "save": true,
+        "label": "Keep"
+       }
+      }
+     }
+    ]
+   },
+   "followed": {
+    "page": "p",
+    "title": "P",
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "form",
+      "body": {
+       "fields": [
+        {
+         "id": "f1",
+         "label": "F",
+         "type": "text"
+        }
+       ],
+       "submit": {
+        "save": true
+       }
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.submit.label: a save's button is the desk's SAVE; leave label out"
+  },
+  {
+   "about": "a submit label over 40",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "chat",
+       "kind": "chat",
+       "body": {
+        "session": "self"
+       }
+      }
+     ]
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "form",
+      "body": {
+       "fields": [
+        {
+         "id": "f1",
+         "label": "F",
+         "type": "text"
+        }
+       ],
+       "submit": {
+        "label": {
+         "$repeat": "L",
+         "n": 41
+        },
+        "tell": "Go."
+       }
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "form",
+      "body": {
+       "fields": [
+        {
+         "id": "f1",
+         "label": "F",
+         "type": "text"
+        }
+       ],
+       "submit": {
+        "label": {
+         "$repeat": "L",
+         "n": 40
+        },
+        "tell": "Go."
+       }
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.submit.label: at most 40 characters (got 41); shorten it"
+  },
+  {
+   "about": "a submit with no tell",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "chat",
+       "kind": "chat",
+       "body": {
+        "session": "self"
+       }
+      }
+     ]
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "form",
+      "body": {
+       "fields": [
+        {
+         "id": "f1",
+         "label": "F",
+         "type": "text"
+        }
+       ],
+       "submit": {
+        "label": "Go"
+       }
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "form",
+      "body": {
+       "fields": [
+        {
+         "id": "f1",
+         "label": "F",
+         "type": "text"
+        }
+       ],
+       "submit": {
+        "save": true
+       }
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.submit.tell: required: what to tell the chat, with {id} for a field's value; or submit {\"save\":true}"
+  },
+  {
+   "about": "a submit tell over 500",
+   "setup": [
+    {
+     "page": "p",
+     "title": "P",
+     "ops": [
+      {
+       "op": "put",
+       "id": "chat",
+       "kind": "chat",
+       "body": {
+        "session": "self"
+       }
+      }
+     ]
+    }
+   ],
+   "refused": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "form",
+      "body": {
+       "fields": [
+        {
+         "id": "f1",
+         "label": "F",
+         "type": "text"
+        }
+       ],
+       "submit": {
+        "label": "Go",
+        "tell": {
+         "$repeat": "t",
+         "n": 501
+        }
+       }
+      }
+     }
+    ]
+   },
+   "followed": {
+    "base": "BASE",
+    "ops": [
+     {
+      "op": "put",
+      "id": "f",
+      "kind": "form",
+      "body": {
+       "fields": [
+        {
+         "id": "f1",
+         "label": "F",
+         "type": "text"
+        }
+       ],
+       "submit": {
+        "label": "Go",
+        "tell": {
+         "$repeat": "t",
+         "n": 500
+        }
+       }
+      }
+     }
+    ]
+   },
+   "error": "ops[0].body.submit.tell: at most 500 characters (got 501); shorten it (the values go on the message's second line)"
+  }
+ ]
+}

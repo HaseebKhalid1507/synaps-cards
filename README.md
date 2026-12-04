@@ -2,7 +2,8 @@
 
 Agent-drawn cards for Synaps: a Synaps extension (the `ui` tool, which the model sees as `cards_ui`) plus the card spec
 synaps-desk renders. No core changes. The design is [`docs/design.md`](docs/design.md); blocks, the editable
-transcript, are [`docs/blocks.md`](docs/blocks.md).
+transcript, are [`docs/blocks.md`](docs/blocks.md). Agent-made pages are [`docs/pages.md`](docs/pages.md):
+so far only their contract, `cards_spec::page`; nothing is switched on.
 
 ## What's here
 

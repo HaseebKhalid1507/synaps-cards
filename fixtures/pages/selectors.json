@@ -1,0 +1,368 @@
+{
+ "cases": [
+  {
+   "answer": {
+    "extent": "whole",
+    "value": 1
+   },
+   "selector": "checks|where:state=FAILURE|count",
+   "source": "checks"
+  },
+  {
+   "answer": {
+    "extent": "whole",
+    "value": 2
+   },
+   "selector": "checks|where:state=SUCCESS|count",
+   "source": "checks"
+  },
+  {
+   "answer": {
+    "extent": "whole",
+    "value": [
+     "build",
+     "test",
+     "lint",
+     "e2e"
+    ]
+   },
+   "selector": "checks|pick:name",
+   "source": "checks"
+  },
+  {
+   "answer": {
+    "miss": "empty"
+   },
+   "selector": "checks|where:state=MERGED|first",
+   "source": "checks"
+  },
+  {
+   "answer": {
+    "extent": "whole",
+    "value": "?"
+   },
+   "selector": "steps|pick:done|last",
+   "source": "steps"
+  },
+  {
+   "answer": {
+    "extent": "whole",
+    "n_of_m": [
+     3,
+     5
+    ],
+    "value": 8
+   },
+   "selector": "steps|pick:done|sum",
+   "source": "steps"
+  },
+  {
+   "answer": {
+    "extent": "whole",
+    "n_of_m": [
+     3,
+     5
+    ],
+    "value": [
+     1,
+     4,
+     8,
+     8,
+     8
+    ]
+   },
+   "selector": "steps|pick:done|acc",
+   "source": "steps"
+  },
+  {
+   "answer": {
+    "extent": "whole",
+    "value": [
+     1,
+     3,
+     4,
+     null,
+     "?"
+    ]
+   },
+   "selector": "steps|pick:done",
+   "source": "steps"
+  },
+  {
+   "answer": {
+    "extent": "whole",
+    "value": [
+     "22:00",
+     "22:10"
+    ]
+   },
+   "selector": "steps|tail:2|pick:t",
+   "source": "steps"
+  },
+  {
+   "answer": {
+    "extent": "whole",
+    "value": 3
+   },
+   "selector": "steps.1.done",
+   "source": "steps"
+  },
+  {
+   "answer": {
+    "miss": "no element 9"
+   },
+   "selector": "steps|.9",
+   "source": "steps"
+  },
+  {
+   "answer": {
+    "extent": "whole",
+    "value": [
+     "2026-11-01",
+     "2026-11-02",
+     "2026-11-03",
+     "2026-11-04"
+    ]
+   },
+   "selector": "month.series.0.points|pick:0",
+   "source": "month"
+  },
+  {
+   "answer": {
+    "extent": "whole",
+    "n_of_m": [
+     3,
+     4
+    ],
+    "value": [
+     41.2,
+     53.7,
+     53.7,
+     83.7
+    ]
+   },
+   "selector": "month.series.0.points|pick:1|acc",
+   "source": "month"
+  },
+  {
+   "answer": {
+    "extent": "whole",
+    "n_of_m": [
+     3,
+     4
+    ],
+    "value": 41.2
+   },
+   "selector": "month.series.0.points|pick:1|max",
+   "source": "month"
+  },
+  {
+   "answer": {
+    "extent": "whole",
+    "value": 26.85
+   },
+   "selector": "month.series.0.points|head:2|pick:1|avg",
+   "source": "month"
+  },
+  {
+   "answer": {
+    "extent": "whole",
+    "value": [
+     3.5,
+     4.25
+    ]
+   },
+   "selector": "days.series|where:key=claude-opus-4-7|first|pick:points|pick:1",
+   "source": "days"
+  },
+  {
+   "answer": {
+    "extent": "whole",
+    "value": 7.75
+   },
+   "selector": "days.series|where:key=claude-opus-4-7|first|pick:points|pick:1|sum",
+   "source": "days"
+  },
+  {
+   "answer": {
+    "miss": "empty"
+   },
+   "selector": "days.series|where:key=claude-haiku-4-5|first",
+   "source": "days"
+  },
+  {
+   "answer": {
+    "extent": "whole",
+    "value": 3
+   },
+   "selector": "here|count",
+   "source": "here"
+  },
+  {
+   "answer": {
+    "extent": "whole",
+    "value": 1.75
+   },
+   "selector": "here|where:cwd=.|pick:cost_usd|sum",
+   "source": "here"
+  },
+  {
+   "answer": {
+    "extent": "whole",
+    "value": 2
+   },
+   "selector": "here|where:cwd=.|count",
+   "source": "here"
+  },
+  {
+   "answer": {
+    "extent": "whole",
+    "value": 0.5
+   },
+   "selector": "here|pick:cost_usd|min",
+   "source": "here"
+  },
+  {
+   "answer": {
+    "extent": "whole",
+    "value": {
+     "cost_usd": 1.25,
+     "cwd": "/home/haseeb/Projects/synaps-desk",
+     "id": "a"
+    }
+   },
+   "selector": "here.0",
+   "source": "here"
+  },
+  {
+   "answer": {
+    "miss": "no element has \"nope\""
+   },
+   "selector": "here|pick:nope",
+   "source": "here"
+  },
+  {
+   "answer": {
+    "miss": "no element is a number"
+   },
+   "selector": "checks|sum",
+   "source": "checks"
+  }
+ ],
+ "folder": [
+  "/home/haseeb/Projects/synaps-desk"
+ ],
+ "sources": {
+  "checks": [
+   {
+    "name": "build",
+    "state": "SUCCESS"
+   },
+   {
+    "name": "test",
+    "state": "FAILURE"
+   },
+   {
+    "name": "lint",
+    "state": "SUCCESS"
+   },
+   {
+    "name": "e2e",
+    "state": "PENDING"
+   }
+  ],
+  "days": {
+   "series": [
+    {
+     "key": "claude-opus-4-7",
+     "points": [
+      [
+       "11-01",
+       3.5
+      ],
+      [
+       "11-02",
+       4.25
+      ]
+     ]
+    },
+    {
+     "key": "claude-sonnet-4-6",
+     "points": [
+      [
+       "11-01",
+       1
+      ],
+      [
+       "11-02",
+       0.5
+      ]
+     ]
+    }
+   ]
+  },
+  "here": [
+   {
+    "cost_usd": 1.25,
+    "cwd": "/home/haseeb/Projects/synaps-desk",
+    "id": "a"
+   },
+   {
+    "cost_usd": 9,
+    "cwd": "/tmp",
+    "id": "b"
+   },
+   {
+    "cost_usd": 0.5,
+    "cwd": "/home/haseeb/Projects/synaps-desk",
+    "id": "c"
+   }
+  ],
+  "month": {
+   "series": [
+    {
+     "key": "spend",
+     "points": [
+      [
+       "2026-11-01",
+       41.2
+      ],
+      [
+       "2026-11-02",
+       12.5
+      ],
+      [
+       "2026-11-03",
+       null
+      ],
+      [
+       "2026-11-04",
+       30
+      ]
+     ]
+    }
+   ]
+  },
+  "steps": [
+   {
+    "done": 1,
+    "t": "21:30"
+   },
+   {
+    "done": 3,
+    "t": "21:40"
+   },
+   {
+    "done": 4,
+    "t": "21:50"
+   },
+   {
+    "t": "22:00"
+   },
+   {
+    "done": "?",
+    "t": "22:10"
+   }
+  ]
+ }
+}

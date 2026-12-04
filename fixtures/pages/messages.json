@@ -1,0 +1,124 @@
+{
+ "fills": [
+  {
+   "about": "each field once, as one line",
+   "tell": "Throttle to {n} workers: {why}",
+   "text": "Throttle to 3 workers: the db is hot",
+   "values": {
+    "n": "3",
+    "why": "the db\nis hot"
+   }
+  },
+  {
+   "about": "a value is never read as a template",
+   "tell": "{a} and {b}",
+   "text": "{b} and x",
+   "values": {
+    "a": "{b}",
+    "b": "x"
+   }
+  },
+  {
+   "about": "a check, and a field with no value",
+   "tell": "ok={ok} {gone} {}",
+   "text": "ok=false {gone} {}",
+   "values": {
+    "ok": false
+   }
+  }
+ ],
+ "look_alikes": [
+  {
+   "about": "no text after the button",
+   "press": false,
+   "text": "[page pr-150 r14 acts.round] "
+  },
+  {
+   "about": "a revision that isn't one",
+   "press": false,
+   "text": "[page pr-150 rX acts.round] Go."
+  },
+  {
+   "about": "a leading zero",
+   "press": false,
+   "text": "[page pr-150 r014 acts.round] Go."
+  },
+  {
+   "about": "no page",
+   "press": false,
+   "text": "[page  r14 acts.round] Go."
+  },
+  {
+   "about": "line 2 another spelling of the same values",
+   "press": true,
+   "text": "[page p r1 f.submit] Go.\n{ \"fields\" : {\"b\":\"2\", \"a\":\"1\"} }"
+  },
+  {
+   "about": "line 2 with another key",
+   "press": false,
+   "text": "[page p r1 f.submit] Go.\n{\"fields\":{},\"x\":1}"
+  },
+  {
+   "about": "line 2 with a number",
+   "press": false,
+   "text": "[page p r1 f.submit] Go.\n{\"fields\":{\"a\":1}}"
+  },
+  {
+   "about": "a third line",
+   "press": false,
+   "text": "[page p r1 f.submit] Go.\n{\"fields\":{}}\nmore"
+  },
+  {
+   "about": "a bidi control in the text",
+   "press": false,
+   "text": "[page p r1 acts.go] Go‮."
+  },
+  {
+   "about": "text before it",
+   "press": false,
+   "text": "so [page p r1 acts.go] Go."
+  }
+ ],
+ "presses": [
+  {
+   "about": "§7.3 a button",
+   "press": {
+    "block": "acts",
+    "button": "round",
+    "page": "pr-150",
+    "rev": 14,
+    "text": "Ask shady for another round on the current head."
+   },
+   "text": "[page pr-150 r14 acts.round] Ask shady for another round on the current head."
+  },
+  {
+   "about": "§7.3 a form",
+   "press": {
+    "block": "throttle",
+    "button": "submit",
+    "fields": {
+     "n": "3",
+     "why": "the db is hot"
+    },
+    "page": "b2-war-room",
+    "rev": 31,
+    "text": "Throttle to 3 workers."
+   },
+   "text": "[page b2-war-room r31 throttle.submit] Throttle to 3 workers.\n{\"fields\":{\"n\":\"3\",\"why\":\"the db is hot\"}}"
+  },
+  {
+   "about": "a check's value",
+   "press": {
+    "block": "f",
+    "button": "submit",
+    "fields": {
+     "ok": true
+    },
+    "page": "p",
+    "rev": 1,
+    "text": "Go."
+   },
+   "text": "[page p r1 f.submit] Go.\n{\"fields\":{\"ok\":true}}"
+  }
+ ]
+}
