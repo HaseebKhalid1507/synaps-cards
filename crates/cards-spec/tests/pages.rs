@@ -957,3 +957,118 @@ fn a_repeated_key_is_refused_wherever_the_cut_lands() {
     let fine = format!("[{}{{\"a\":1,\"b\":2}}]", "0,".repeat(5_000));
     assert_eq!(answer(&fine, "s|count"), Answer::Got(Got { value: Tree::Num(5_001.0), extent: Extent::Whole, omitted: None }));
 }
+
+/// Each fit's charge, and the sum.
+fn charges(goods: &[(Fitted, Option<Omitted>)]) -> (Vec<usize>, usize) {
+    let each: Vec<usize> = goods.iter().map(|g| g.0.charge()).collect();
+    let sum = each.iter().sum();
+    (each, sum)
+}
+
+/// `budget` over a page's fits, as the desk holds them.
+fn budgeted(goods: &mut [(Fitted, Option<Omitted>)]) -> usize {
+    let mut refs: Vec<&mut Fitted> = goods.iter_mut().map(|g| &mut g.0).collect();
+    cards_spec::page::fit::budget(&mut refs)
+}
+
+/// `cut` is `whole` trimmed by the budget: the same start (a start path)
+/// or end (an end path, a text), what it says it left out counted, and its
+/// n of m as it was.
+fn trimmed_from(cut: &(Fitted, Option<Omitted>), whole: &(Fitted, Option<Omitted>)) {
+    assert_eq!(cut.1, whole.1, "n of m kept");
+    match (&cut.0, &whole.0) {
+        (Fitted::Rows { rows: a, more: ma }, Fitted::Rows { rows: b, more: mb }) => {
+            assert_eq!(a[..], b[..a.len()]);
+            let gone = b.len() - a.len();
+            let want = match mb {
+                More::None if gone == 0 => More::None,
+                More::None => More::Known(gone),
+                More::Known(n) => More::Known(n + gone),
+                More::Unknown => More::Unknown,
+            };
+            assert_eq!(*ma, want);
+        }
+        (Fitted::Numbers { xs: a, earlier: ea }, Fitted::Numbers { xs: b, earlier: eb }) => {
+            assert_eq!(a[..], b[b.len() - a.len()..]);
+            assert_eq!(*ea, eb + b.len() - a.len());
+        }
+        (Fitted::Texts { xs: a, earlier: ea }, Fitted::Texts { xs: b, earlier: eb }) => {
+            assert_eq!(a[..], b[b.len() - a.len()..]);
+            assert_eq!(*ea, eb + b.len() - a.len());
+        }
+        (Fitted::Text(a), Fitted::Text(b)) if a != b => {
+            let kept = a.strip_suffix('…').expect("a cut text ends in …");
+            assert!(b.starts_with(kept) && kept.len() < b.len());
+        }
+        (a, b) => assert_eq!(a, b, "untouched"),
+    }
+}
+
+#[test]
+fn a_pages_fitted_values_stay_inside_512_kib() {
+    // R1a-P2-2: FITTED_MAX was a constant nothing held a page to.
+    use cards_spec::page::FITTED_MAX;
+    let page = a_page_of_every_bindable_kind();
+    // Shady's: 500 objects of a 120-byte `v`, a table of 8 columns each
+    // reading `v`. A source well inside its caps; one fit past the page's
+    // budget alone.
+    let rows: Vec<Value> = (0..500).map(|_| json!({"v": "x".repeat(120)})).collect();
+    let text = Value::Array(rows).to_string();
+    let d = decode(&text, &Caps::SOURCE).unwrap();
+    assert_eq!((text.len(), d.nodes, d.charge), (64_501, 1_001, 108_548));
+    let table = fit(&answer(&text, "s"), &shape_of(&page, "tb", "rows")).unwrap();
+    assert_eq!(table.0.charge(), 560_048);
+    let mut one = vec![table.clone()];
+    let total = budgeted(&mut one);
+    assert!(total <= FITTED_MAX && total == charges(&one).1, "{total}");
+    trimmed_from(&one[0], &table);
+    let Fitted::Rows { rows, more } = &one[0].0 else { panic!() };
+    assert!(rows.len() >= 450 && *more == More::Known(500 - rows.len()), "{} {more:?}", rows.len());
+
+    // One source under several names and slots (aliases): each slot is its
+    // own fitted copy, and the page's sum is held.
+    let lines: Vec<Value> = (0..600).map(|i| json!({"v": format!("{i:04}{}", "é".repeat(118)), "n": i})).collect();
+    let text = Value::Array(lines).to_string();
+    let slots = [
+        ("tb", "rows", "s"),
+        ("ls", "items", "s"),
+        ("lg", "lines", "s|pick:v"),
+        ("ch", "x", "s|pick:v"),
+        ("ch", "series.s.points", "s|pick:n"),
+        ("st", "tiles.t.series", "s|pick:n"),
+        ("md", "text", "s.0.v"),
+        ("st", "tiles.t.value", "s|pick:n|sum"),
+    ];
+    let whole: Vec<(Fitted, Option<Omitted>)> =
+        slots.iter().map(|(b, p, sel)| fit(&answer(&text, sel), &shape_of(&page, b, p)).unwrap()).collect();
+    for k in [1, 2, 3, 4] {
+        let mut goods: Vec<_> = (0..k).flat_map(|_| whole.clone()).collect();
+        let before = charges(&goods).1;
+        let total = budgeted(&mut goods);
+        assert!(total <= FITTED_MAX, "{k}: {total}");
+        if before <= FITTED_MAX {
+            assert_eq!(goods, (0..k).flat_map(|_| whole.clone()).collect::<Vec<_>>(), "inside, untouched");
+        }
+        for (i, g) in goods.iter().enumerate() {
+            trimmed_from(g, &whole[i % whole.len()]);
+        }
+        // The same order or another, the same values; and once is enough.
+        let mut again = goods.clone();
+        assert_eq!(budgeted(&mut again), total);
+        assert_eq!(again, goods, "idempotent");
+        let mut rev: Vec<_> = (0..k).flat_map(|_| whole.clone()).rev().collect();
+        budgeted(&mut rev);
+        rev.reverse();
+        assert_eq!(rev, goods, "order doesn't matter");
+    }
+
+    // Every slot a page can bind at its largest: 24 bound markdowns of
+    // 64 KiB and 8 more paths, 32 in all.
+    let big = fit(&answer(&serde_json::to_string(&"😀".repeat(20_000)).unwrap(), "s"), &shape_of(&page, "md", "text")).unwrap();
+    let mut goods: Vec<_> = (0..24).map(|_| big.clone()).chain(whole.iter().cloned()).collect();
+    assert_eq!(goods.len(), 32);
+    assert!(budgeted(&mut goods) <= FITTED_MAX);
+    for (i, g) in goods.iter().enumerate() {
+        trimmed_from(g, if i < 24 { &big } else { &whole[i - 24] });
+    }
+}
