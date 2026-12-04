@@ -77,7 +77,7 @@ fn a_socket_write_after_the_parent_is_gone_is_refused_and_closes_pages() {
         let (a, b) = a_live_b_deleted(&mut l, &mut c);
         l.lane_to_owner();
         let before = snapshot(&store_dir(&l));
-        l.parent.store(2, Ordering::SeqCst);
+        l.parent.store(8, Ordering::SeqCst);
         let inc = if method == "pages.trash" { &a } else { &b };
         let e = c.err(method, json!({ "inc": inc }));
         assert_eq!(code(&e), "unavailable", "{method}: {e}");
@@ -114,7 +114,7 @@ fn a_socket_write_queued_while_the_parent_goes_is_refused() {
     until("the request is read", || counts.read.load(Ordering::SeqCst) >= read0 + line.len());
     // At the lock now, or about to be.
     std::thread::sleep(Duration::from_millis(100));
-    l.parent.store(2, Ordering::SeqCst);
+    l.parent.store(8, Ordering::SeqCst);
     drop(held);
     let r = c.reply();
     assert_eq!(r["id"], 7, "{r}");

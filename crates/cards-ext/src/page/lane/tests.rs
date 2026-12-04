@@ -25,7 +25,7 @@ struct L {
     pages: Option<Pages>,
     lane: Option<Lane>,
     clock: Hand,
-    /// The parent's pid as `getppid()` reads it: 1, the proven one, until a
+    /// The parent's pid as `getppid()` reads it: 7, the proven one, until a
     /// test says it is gone.
     parent: Arc<AtomicU32>,
     cwd: String,
@@ -68,7 +68,7 @@ fn unbound(hook: Option<Hook>) -> L {
     std::fs::create_dir_all(&cwd).unwrap();
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(run_of(&tmp)).unwrap();
     let clock = Hand::new(50_000, WALL0);
-    let parent = Arc::new(AtomicU32::new(1));
+    let parent = Arc::new(AtomicU32::new(7));
     let roots = Roots::from_home(Some(tmp.0.clone().into_os_string())).unwrap();
     let pages = Pages::proven(roots, None, env(&clock, &parent), hook).unwrap();
     L { cwd: cwd.to_string_lossy().into_owned(), tmp, pages: Some(pages), lane: None, clock, parent, at: Instant::now(), n: 0 }

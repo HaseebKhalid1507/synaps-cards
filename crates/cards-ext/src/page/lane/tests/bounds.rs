@@ -269,3 +269,30 @@ fn deleted_rows_page_by_bytes_too() {
     let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["p9", "p8", "p7", "p6", "p5", "p4", "p3", "p2", "p1", "p0"]);
 }
+
+/// A reply's rows fill its room exactly: with the reply limit at the head,
+/// the longest envelope and `n` rows (and a comma between each two), the
+/// index gives `n`; one byte less, `n - 1`.
+#[test]
+fn a_reply_holds_rows_up_to_exactly_its_room() {
+    let mut l = served();
+    for id in ["p0", "p1", "p2", "p3"] {
+        l.make(id);
+    }
+    let whole = l.conn().ok("pages.index", Value::Null);
+    let rows = whole["pages"].as_array().unwrap().clone();
+    let mut head = whole.clone();
+    head["pages"] = json!([]);
+    head["next"] = json!("x".repeat(PAGE_ID_MAX));
+    let len = |v: &Value| serde_json::to_vec(v).unwrap().len();
+    let envelope = r#"{"id":,"result":}"#.len() + 1 + 2 + 128 * 6;
+    let exact = |n: usize| envelope + len(&head) + rows[..n].iter().map(len).sum::<usize>() + (n - 1);
+    for (limit, n) in [(exact(3), 3), (exact(3) - 1, 2), (exact(2), 2), (exact(2) - 1, 1)] {
+        l.lane.take().unwrap().stop();
+        l.lane = Some(l.bind(cfg(Limits { reply: limit, ..LIMITS })).unwrap());
+        let r = l.conn().ok("pages.index", Value::Null);
+        assert_eq!(r["pages"].as_array().unwrap().len(), n, "{limit}: {r}");
+        assert_eq!(r["next"], rows[n - 1]["id"], "{limit}");
+        assert_eq!(r["pages"][0], rows[0]);
+    }
+}
