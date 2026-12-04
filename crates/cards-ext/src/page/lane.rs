@@ -343,6 +343,14 @@ pub struct Cfg {
     /// peer is another.
     #[cfg(test)]
     pub peers_as: Option<u32>,
+    /// A test's failed look at the socket's path in [`bind`]: this errno,
+    /// once, in place of the stat.
+    #[cfg(test)]
+    pub look_fails: Option<i32>,
+    /// A test's read errors: each read of a connection takes the first, if
+    /// any, in place of the socket's.
+    #[cfg(test)]
+    pub reads: Arc<Mutex<VecDeque<io::ErrorKind>>>,
 }
 
 impl Cfg {
@@ -355,6 +363,10 @@ impl Cfg {
             profile: p.profile.clone(),
             #[cfg(test)]
             peers_as: None,
+            #[cfg(test)]
+            look_fails: None,
+            #[cfg(test)]
+            reads: Arc::default(),
         }
     }
 
@@ -397,6 +409,16 @@ pub struct Counts {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Dormant(pub String);
 
+/// What is at the socket's path (a stat, not followed); a test can fail it.
+fn look(sock: &Path, cfg: &Cfg) -> io::Result<std::fs::Metadata> {
+    #[cfg(test)]
+    if let Some(n) = cfg.look_fails {
+        return Err(io::Error::from_raw_os_error(n));
+    }
+    let _ = cfg;
+    std::fs::symlink_metadata(sock)
+}
+
 fn same(m: &std::fs::Metadata) -> (u64, u64) {
     (m.dev(), m.ino())
 }
@@ -426,7 +448,7 @@ pub(super) fn bind(s: &Arc<Shared>, run: &Path, cfg: Cfg) -> Result<Lane, Dorman
     // What is at the path: nothing, a stale socket, or something left alone.
     // (The lock, a longer name in the same folder, was opened first: a name
     // or a permission that fails here failed there.)
-    let stale = match std::fs::symlink_metadata(&sock) {
+    let stale = match look(&sock, &cfg) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(dormant(format!("{e} on {shown}"))),
         Ok(m) if m.file_type().is_socket() => match sys::connect(&sock, Duration::from_secs(1)) {

@@ -136,11 +136,20 @@ impl Conn<'_> {
         }
     }
 
+    /// The socket's read; a test's error first, if it set one.
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        #[cfg(test)]
+        if let Some(k) = self.cfg.reads.lock().expect("reads").pop_front() {
+            return Err(k.into());
+        }
+        self.stream.read(b)
+    }
+
     /// One read, without waiting: what came is kept within the limits.
     fn read_some(&mut self) -> io::Result<()> {
         let l = self.cfg.limits;
         let mut b = vec![0u8; l.chunk];
-        let n = match self.stream.read(&mut b) {
+        let n = match self.read(&mut b) {
             Ok(0) => {
                 self.eof = true;
                 return Ok(());

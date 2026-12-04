@@ -5,7 +5,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -25,17 +25,36 @@ struct L {
     pages: Option<Pages>,
     lane: Option<Lane>,
     clock: Hand,
+    /// The parent's pid as `getppid()` reads it: 1, the proven one, until a
+    /// test says it is gone.
+    parent: Arc<AtomicU32>,
     cwd: String,
     at: Instant,
     n: u32,
 }
 
-fn env(clock: &Hand) -> Env {
-    Env { clock: Arc::new(clock.clone()), ppid: Arc::new(|| 1), version: "test", exit_when_orphaned: false, lane: false }
+fn env(clock: &Hand, parent: &Arc<AtomicU32>) -> Env {
+    let parent = parent.clone();
+    Env {
+        clock: Arc::new(clock.clone()),
+        ppid: Arc::new(move || parent.load(Ordering::SeqCst)),
+        version: "test",
+        exit_when_orphaned: false,
+        lane: false,
+    }
 }
 
 fn cfg(limits: Limits) -> Cfg {
-    Cfg { limits, me: sys::uid(), host: "test-host".into(), pid: 4242, profile: None, peers_as: None }
+    Cfg {
+        limits,
+        me: sys::uid(),
+        host: "test-host".into(),
+        pid: 4242,
+        profile: None,
+        peers_as: None,
+        look_fails: None,
+        reads: Arc::default(),
+    }
 }
 
 fn run_of(tmp: &Tmp) -> PathBuf {
@@ -49,9 +68,10 @@ fn unbound(hook: Option<Hook>) -> L {
     std::fs::create_dir_all(&cwd).unwrap();
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(run_of(&tmp)).unwrap();
     let clock = Hand::new(50_000, WALL0);
+    let parent = Arc::new(AtomicU32::new(1));
     let roots = Roots::from_home(Some(tmp.0.clone().into_os_string())).unwrap();
-    let pages = Pages::proven(roots, None, env(&clock), hook).unwrap();
-    L { cwd: cwd.to_string_lossy().into_owned(), tmp, pages: Some(pages), lane: None, clock, at: Instant::now(), n: 0 }
+    let pages = Pages::proven(roots, None, env(&clock, &parent), hook).unwrap();
+    L { cwd: cwd.to_string_lossy().into_owned(), tmp, pages: Some(pages), lane: None, clock, parent, at: Instant::now(), n: 0 }
 }
 
 use std::os::unix::fs::DirBuilderExt;
@@ -1358,3 +1378,7 @@ fn the_users_trash_at_the_cap() {
     assert_eq!(e["in_ms"], first + REPLAY_HORIZON_MS - now(&l), "{e}");
     assert_eq!(c.ok("pages.index", Value::Null)["gone_n"], GONE_MAX);
 }
+
+mod admission;
+mod bounds;
+mod seams;
