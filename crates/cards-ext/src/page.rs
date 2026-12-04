@@ -32,6 +32,7 @@
 
 pub mod clock;
 pub mod folder;
+pub mod lane;
 pub mod proof;
 pub mod roots;
 pub mod store;
@@ -102,11 +103,20 @@ pub struct Env {
     /// The real process exits when its parent is gone (§1.3); a test's
     /// doesn't.
     pub exit_when_orphaned: bool,
+    /// The real process serves the pages lane once it owns the store
+    /// (§7.2); a test binds it itself.
+    pub lane: bool,
 }
 
 impl Env {
     pub fn system() -> Self {
-        Env { clock: Arc::new(clock::System), ppid: Arc::new(sys::ppid), version: env!("CARGO_PKG_VERSION"), exit_when_orphaned: true }
+        Env {
+            clock: Arc::new(clock::System),
+            ppid: Arc::new(sys::ppid),
+            version: env!("CARGO_PKG_VERSION"),
+            exit_when_orphaned: true,
+            lane: true,
+        }
     }
 }
 
@@ -133,10 +143,25 @@ impl Disc {
 #[derive(Default)]
 struct Own {
     store: Option<Store>,
+    /// The owner's changes, counted for the lane (§7.2): with the store.
+    feed: Option<lane::Feed>,
+    /// The lane, while it is served.
+    lane: Option<lane::Lane>,
     /// Why the store can't be owned yet (another process holds it).
     busy: Option<String>,
     /// The parent is gone: closed for good.
     gone: bool,
+}
+
+impl Own {
+    /// Closed for good: the store let go, and the lane taken out, to be
+    /// stopped once the lock is let go (its connections take it).
+    fn close(&mut self) -> Option<lane::Lane> {
+        self.store = None;
+        self.feed = None;
+        self.gone = true;
+        self.lane.take()
+    }
 }
 
 struct Shared {
@@ -145,6 +170,8 @@ struct Shared {
     disc: Mutex<Disc>,
     cv: Condvar,
     own: Mutex<Own>,
+    /// What waits on the lane: parked waits, the accept loop.
+    hub: Arc<lane::Hub>,
     #[cfg(test)]
     probe: Probe,
 }
@@ -157,6 +184,7 @@ impl Shared {
             disc: Mutex::new(disc),
             cv: Condvar::new(),
             own: Mutex::new(own),
+            hub: Arc::default(),
             #[cfg(test)]
             probe: Probe::default(),
         }
@@ -203,7 +231,7 @@ impl Pages {
             proven: Some(Proven { pid, profile: profile.map(str::to_string), generation: 1, record: "test".into() }),
             ..Disc::default()
         };
-        let own = Own { store: Some(store), ..Own::default() };
+        let own = Own { feed: Some(lane::Feed::new(&store)), store: Some(store), ..Own::default() };
         let shared = Arc::new(Shared::new(roots, env, disc, own));
         Ok(Pages { shared, closed: None, started: true, rate: Rate::default() })
     }
@@ -242,7 +270,7 @@ impl Pages {
         let cwd = folder::canonical(cwd_given)
             .map_err(|why| Refusal::refused(format!("{PREFIX}this chat's folder can't be resolved ({why}); a page needs one")))?;
         let mut own = self.ready()?;
-        let parent = self.shared.disc.lock().expect("disc").proven.as_ref().map(|p| p.pid);
+        let parent = proven_parent(&self.shared);
         let at = Caller {
             conv: conv.clone(),
             cwd,
@@ -253,9 +281,13 @@ impl Pages {
         };
         let store = own.store.as_mut().expect("ready");
         let r = at.serve(store, &call);
+        lane::changed(&self.shared, &mut own);
         if matches!(&r, Err(r) if r.message == GONE_PARENT) {
-            own.store = None;
-            own.gone = true;
+            let lane = own.close();
+            drop(own);
+            if let Some(l) = lane {
+                l.stop();
+            }
         }
         r
     }
@@ -346,7 +378,7 @@ fn attempt(s: &Arc<Shared>) {
 
 /// An attempt's result, kept under `disc`; then, if it held, the store
 /// opened under `own`. Whether the keeper starts now (the first proof).
-fn publish(s: &Shared, r: Result<Proven, Found>) -> bool {
+fn publish(s: &Arc<Shared>, r: Result<Proven, Found>) -> bool {
     let (proven, keeper) = {
         let mut d = s.disc.lock().expect("disc");
         d.running = false;
@@ -379,15 +411,23 @@ fn publish(s: &Shared, r: Result<Proven, Found>) -> bool {
     keeper
 }
 
-/// Take the store's lock and run the check (§1.3), or say why not.
-fn open(s: &Shared, p: &Proven, own: &mut Own) {
+/// Take the store's lock and run the check (§1.3), or say why not. Then,
+/// and only then, the lane is bound (§7.2).
+fn open(s: &Arc<Shared>, p: &Proven, own: &mut Own) {
     #[cfg(test)]
     s.probe.opens.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let dir = s.roots.profile_dir(p.profile.as_deref());
     match Store::open(&dir, p.profile.as_deref(), s.env.clock.clone(), None) {
         Ok(store) => {
+            own.feed = Some(lane::Feed::new(&store));
             own.store = Some(store);
             own.busy = None;
+            if s.env.lane && own.lane.is_none() {
+                match lane::bind(s, &s.roots.run, lane::Cfg::of(p)) {
+                    Ok(l) => own.lane = Some(l),
+                    Err(lane::Dormant(why)) => eprintln!("cards: the pages lane isn't served: {why}"),
+                }
+            }
         }
         Err(OpenError::Busy(pid)) => {
             let pid = pid.map_or_else(String::new, |p| format!(" (pid {p})"));
@@ -420,17 +460,21 @@ fn keep(s: &Arc<Shared>) {
 /// One round of the keeper: the parent's pid read again (gone: stop
 /// serving and free the lock, and say so), a lock another process held
 /// tried again, and records past their 30 days removed when due.
-fn keep_once(s: &Shared, parent: Option<u32>) -> bool {
+fn keep_once(s: &Arc<Shared>, parent: Option<u32>) -> bool {
     let mut own = s.own.lock().expect("own");
     if Some((s.env.ppid)()) != parent {
-        own.store = None;
-        own.gone = true;
+        let lane = own.close();
+        drop(own);
+        if let Some(l) = lane {
+            l.stop();
+        }
         return false;
     }
     match own.store.as_mut() {
         Some(store) => {
             if store.expiry_due() {
                 let _ = store.check();
+                lane::changed(s, &mut own);
             }
         }
         None => {
@@ -441,6 +485,33 @@ fn keep_once(s: &Shared, parent: Option<u32>) -> bool {
         }
     }
     true
+}
+
+// ── A write's admission, from either lane ────────────────────────────────
+
+/// Why a write wasn't admitted.
+enum Fence {
+    /// The proven parent is gone: pages close for good.
+    ParentGone,
+    /// The check before it failed: nothing was written.
+    Check(StoreError),
+}
+
+/// Before each write, the tool's or the socket's, under `own` (§1.3,
+/// §1.4): the parent's pid read again against the proven one, then the
+/// check, which finishes what an earlier write left to it (a record's
+/// journal, a marker whose horizon ended) before this write reads any
+/// state. The caller keeps `own` from here to its write's end.
+fn admit(parent: Option<u32>, env: &Env, store: &mut Store) -> Result<(), Fence> {
+    if parent.is_some_and(|p| (env.ppid)() != p) {
+        return Err(Fence::ParentGone);
+    }
+    store.check().map(|_| ()).map_err(Fence::Check)
+}
+
+/// The proven parent's pid, if any (read under `own`, as each write does).
+fn proven_parent(s: &Shared) -> Option<u32> {
+    s.disc.lock().expect("disc").proven.as_ref().map(|p| p.pid)
 }
 
 // ── A call against the store ──────────────────────────────────────────────
@@ -499,12 +570,12 @@ impl Caller<'_> {
         refused(format!("page {id} belongs to {}; use another id", self.shown(cwd)))
     }
 
-    /// The parent's pid read again before a write (§1.3).
-    fn parent_here(&self) -> Result<(), Refusal> {
-        match self.parent {
-            Some(p) if (self.env.ppid)() != p => Err(Refusal::refused(GONE_PARENT.into())),
-            _ => Ok(()),
-        }
+    /// A write's admission ([`admit`]): the parent, then the check.
+    fn admit(&self, store: &mut Store) -> Result<(), Refusal> {
+        admit(self.parent, self.env, store).map_err(|f| match f {
+            Fence::ParentGone => Refusal::refused(GONE_PARENT.into()),
+            Fence::Check(e) => store_failed(e),
+        })
     }
 
     fn who(&self, w: &Who) -> &'static str {
@@ -523,16 +594,14 @@ impl Caller<'_> {
             Call::List { after } => Ok(self.list(store, after.as_ref(), digest)),
             Call::Read { page, what } => self.read(store, page, what, env),
             Call::Change(c) => {
-                self.parent_here()?;
-                store.check().map_err(store_failed)?;
+                self.admit(store)?;
                 match &c.base {
                     None => self.create(store, c, call, env),
                     Some(base) => self.change(store, c, *base, call, env),
                 }
             }
             Call::Delete { page, base } => {
-                self.parent_here()?;
-                store.check().map_err(store_failed)?;
+                self.admit(store)?;
                 self.delete(store, page, *base, call, env)
             }
         }

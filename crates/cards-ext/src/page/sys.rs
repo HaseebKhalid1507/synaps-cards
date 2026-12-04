@@ -260,6 +260,17 @@ fn set_flag(fd: i32, cmd: i32, value: i32) -> io::Result<()> {
     if unsafe { libc::fcntl(fd, cmd, value) } < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
+/// This host's name, as the lane's `info` says it.
+pub fn hostname() -> String {
+    let mut b = [0u8; 256];
+    // SAFETY: `b` is 256 bytes to write into.
+    if unsafe { libc::gethostname(b.as_mut_ptr().cast(), b.len()) } != 0 {
+        return String::new();
+    }
+    let n = b.iter().position(|c| *c == 0).unwrap_or(b.len());
+    String::from_utf8_lossy(&b[..n]).into_owned()
+}
+
 /// Random bytes, from the kernel.
 pub fn random(buf: &mut [u8]) {
     let mut f = File::open("/dev/urandom").expect("/dev/urandom");

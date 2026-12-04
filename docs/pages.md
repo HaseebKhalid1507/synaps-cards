@@ -7,7 +7,8 @@
 > for R1–R3 in Shady's review, Round 3.2). The workspace copy changes first; this
 > one follows it.
 >
-> **What is built: R1a, the contract, and R1b, the tool and its store.**
+> **What is built: R1a, the contract; R1b, the tool and its store; and R2a,
+> the pages lane.**
 > `cards_spec::page`
 > (`crates/cards-spec/src/page.rs`) holds the model and its identities, `ver`
 > among them (§1.1); the records and their formats (§1.2–§1.5, §1.10, §2.5); the
@@ -25,9 +26,17 @@
 > `initialize`, `page/proof.rs` for check 3 after it). Then the process owns the
 > profile's store (§1.3, §1.4, §1.10: `page/store.rs`). It makes `markdown`,
 > `stats` and `status`, typed, and reads no source; its schema
-> (`schema-page.json`) and description say only that. No socket and no desk code
-> yet: those are R2 and R3. **Its caps are provisional** until R3's memory
-> calibration (§8.4).
+> (`schema-page.json`) and description say only that. **Its caps are
+> provisional** until R3's memory calibration (§8.4).
+>
+> **R2a** is the pages lane (§7.2: `page/lane.rs`): the socket the owner serves
+> in the default run folder once the parent is proven and it holds the store
+> (never before), under synaps-dash's socket rules and with each peer's
+> credentials checked on accept. It serves `info`, `pages.index`, `pages.gone`,
+> `pages.get`, `pages.watch`, `pages.wait`, `pages.trash`, `pages.restore` and
+> `pages.purge`, with §7.2's limits and backpressure; it reads no file for a
+> page and takes no act (R5, R6). Its writes and the tool's are one after the
+> other, under one lock. No desk code yet: that is R2b and R3.
 >
 > **Readings R1a took** where the design leaves the choice (each module's docs
 > list its own):
@@ -135,6 +144,50 @@
 >   bytes: a release build of SynapsCLI `013d1c47` (0.13.0, protocol 3,
 >   `daemon_build` `013d1c47`). The `hello` is cards' bytes, its keys in that
 >   commit's order.
+>
+> **Readings R2a took** (`page/lane.rs` lists them all):
+>
+> - The socket is bound in a private folder (0700) made for it in the run
+>   folder, set to 0600, then moved into place, rather than under a `umask` of
+>   0177: a umask is the whole process's, and this one has other threads
+>   making files. It never exists with a wider mode where another can reach it.
+> - A connection reads more only while fewer than 16 requests and 256 KiB are
+>   read and not answered; a reply is written before the next request is worked
+>   on. So `overloaded` for bytes is only reached by a read larger than the
+>   room left, which the real limits never give; a test with smaller ones does.
+> - A parked `pages.wait` answers when any byte arrives on its connection.
+> - `pages.watch`'s grants are checked for the incarnation (`gone`) and the
+>   `def` (`changed`); one that passes both gets no lease, `why:"unsupported"`:
+>   no file reader yet, and `info.sources` is empty. A wait's `saved` and
+>   `health` are empty until R5 and R6; a save count that moves is a page entry.
+> - `in_ms` is a field of the `overloaded` error, for a purge, and for the
+>   user's trash at the cap with every place held. Other refusals of a trash or
+>   a restore are `not_allowed`, with the store's words.
+> - `pages.gone`'s `after` is the `next` it gave: `<at_ms>.<inc>` of the last
+>   row. A record being removed for good is no row, as a marker isn't.
+> - **`pages.index` and `pages.gone` are paged by bytes as well as by rows**
+>   (Shady, #21 Round 1, P2-3). A folder's path (`cwd`, `cwd_given`, a chat's
+>   `cwd_given`) is up to 4,096 bytes, which no cap of this design bounds
+>   further, and which JSON can write in six times that (`\u0001`). So §7.2's
+>   "about 1.5 KiB a row" and "256 records are four replies at most" hold for
+>   folders of usual length, not at that cap: 64 index rows at it are over
+>   4 MiB. Each reply holds the rows that keep it under the reply line's
+>   1 MiB, and says `next` when rows are left. `pages.index` takes an
+>   optional `after`, the `next` it gave: its rows are in id order, and
+>   `next` is the last one's id. Every row comes whole, its paths never cut.
+>   One row at every cap is under 80 KiB, so a reply always holds one. A
+>   reader of every page of the index waits from the first page's `seq`:
+>   what changed meanwhile comes in that wait. Without `after`, an index of
+>   folders of usual length is one reply, as §7.2 says. **The workspace
+>   spec's §7.2 table changes with this before the desk reads it (R2b).**
+> - Each write from the socket is admitted as the tool's is (Shady, #21
+>   Round 1, P2-1 and P2-2): under the owner's lock, the parent's pid read
+>   again against the proven one (§1.3), then the check (§1.4), before any
+>   state is read for it. The parent gone, the write is `unavailable`,
+>   nothing changes, and pages close for good: the store is let go, the
+>   lane stops and its path goes. A write committed whose later step failed
+>   is finished by the next write's check; a restore left so answers
+>   `unavailable` and is finished when sent again.
 
 ---
 
