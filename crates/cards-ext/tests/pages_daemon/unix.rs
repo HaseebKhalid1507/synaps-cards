@@ -451,9 +451,9 @@ fn no_record_at_all() {
 /// lock with no call to prompt it, and its next call makes the page at
 /// r1. The first owns the store before the second starts (its call made
 /// it), so which owns it isn't a race of two discoveries (CI at 352271b:
-/// the second's won). That race is
-/// `two_cards_processes_discover_together`'s, and the store's first-open
-/// tests force each of its interleavings.
+/// the second's won). That race's interleavings are forced by the store's
+/// first-open tests; `two_cards_processes_discover_together` only checks,
+/// end to end, that two discoveries close together leave one owner.
 ///
 /// The timing, as it is (Shady, Round 3): the lock is read 5.6 s after the
 /// kill, a keeper round (5 s) and 0.6 s. That bounds the takeover by
@@ -491,13 +491,17 @@ fn two_cards_processes_one_store() {
     assert!(!text(c[2]).contains("already applied"), "{}", text(c[2]));
 }
 
-/// Two cards processes started together on a profile with no store, both
-/// proven at once, so both first opens run together (Shady R3-P3-1).
-/// Whichever wins, exactly one owns the store: one call makes its page,
-/// the other's is refused naming the winner's pid, the lock names it, and
-/// there is one store with that one page. Nothing here forces an
-/// interleaving or which wins; the store's first-open tests force each
-/// one (`a_competing_creation_after_each_absence_...`).
+/// Two cards processes on a profile with no store, both running before
+/// either is initialized. They're initialized one after the other, with
+/// no barrier: the first's `initialize` is answered, and its discovery
+/// begun in the background, before the second's is sent. So the two first
+/// opens may overlap, but nothing makes them, and the first has a head
+/// start. This isn't deterministic concurrent-start coverage (Shady, on
+/// #20): the store's first-open tests force each interleaving
+/// (`a_competing_creation_after_each_absence_...`). What this checks, end
+/// to end, is that whichever wins, exactly one owns the store: one call
+/// makes its page, the other's is refused naming the winner's pid, the
+/// lock names it, and there is one store with that one page.
 fn two_cards_processes_discover_together() {
     let home = Home::new("together");
     let cwd = home.cwd();
