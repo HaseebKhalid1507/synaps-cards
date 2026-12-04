@@ -1,0 +1,640 @@
+//! The tool against a proven store (§5): what a call does and says, and
+//! §5.4's list, each with the reply lost and the call sent again.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use cards_spec::page::REPLAY_HORIZON_MS;
+use cards_spec::page::record::By;
+use serde_json::{Value, json};
+
+use super::clock::Hand;
+use super::store::tests::Tmp;
+use super::store::{Purged, Step};
+use super::*;
+
+const WALL0: u64 = 1_796_396_534_218;
+const MIN: u64 = 60_000;
+
+struct T {
+    tmp: Tmp,
+    pages: Option<Pages>,
+    clock: Hand,
+    cwd: String,
+    at: Instant,
+    n: u32,
+}
+
+fn t() -> T {
+    let tmp = Tmp::new("tool");
+    let cwd = tmp.0.join("Projects/x");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(tmp.0.join("Projects/y")).unwrap();
+    let clock = Hand::new(50_000, WALL0);
+    let mut t = T { cwd: cwd.to_string_lossy().into_owned(), tmp, pages: None, clock, at: Instant::now(), n: 0 };
+    t.restart();
+    t
+}
+
+impl T {
+    fn env(&self) -> Env {
+        Env { clock: Arc::new(self.clock.clone()), ppid: Arc::new(|| 1), version: "test", exit_when_orphaned: false }
+    }
+
+    fn roots(&self) -> Roots {
+        Roots::from_home(Some(self.tmp.0.clone().into_os_string())).unwrap()
+    }
+
+    /// The owner stops and another starts on the same store.
+    fn restart(&mut self) {
+        self.pages = None;
+        std::fs::create_dir_all(self.tmp.0.join(".synaps-cli")).unwrap();
+        self.pages = Some(Pages::proven(self.roots(), None, self.env(), None).unwrap());
+    }
+
+    fn restart_with(&mut self, hook: store::Hook) {
+        self.pages = None;
+        self.pages = Some(Pages::proven(self.roots(), None, self.env(), Some(hook)).unwrap());
+    }
+
+    fn pages(&mut self) -> &mut Pages {
+        self.pages.as_mut().unwrap()
+    }
+
+    /// A call from `conv` in `cwd`; each call 7 s after the last, inside
+    /// the rate.
+    fn call_as(&mut self, conv: &str, cwd: &str, input: Value) -> Result<String, String> {
+        self.n += 1;
+        self.clock.pass(1000);
+        let now = self.at + Duration::from_secs(7 * u64::from(self.n));
+        let params = json!({ "name": "page", "input": input, "session_id": conv, "cwd": cwd });
+        self.pages().call(&params, now).map_err(|r| r.message)
+    }
+
+    fn call(&mut self, input: Value) -> Result<String, String> {
+        let cwd = self.cwd.clone();
+        self.call_as("s1", &cwd, input)
+    }
+
+    fn ok(&mut self, input: Value) -> String {
+        self.call(input.clone()).unwrap_or_else(|e| panic!("{input}: {e}"))
+    }
+
+    fn store<R>(&mut self, f: impl FnOnce(&mut Store) -> R) -> R {
+        self.pages().with_store(f).unwrap()
+    }
+
+    fn page(&mut self, id: &str) -> Option<Page> {
+        self.store(|s| s.read_page(&PageId::parse(id).unwrap()))
+    }
+
+    fn inc(&mut self, id: &str) -> Inc {
+        self.store(|s| s.entry(&PageId::parse(id).unwrap()).unwrap().inc)
+    }
+}
+
+fn base(result: &str) -> String {
+    let line = result.lines().next().unwrap();
+    line.split(" base=").nth(1).unwrap().split(' ').next().unwrap().to_string()
+}
+
+fn make(id: &str, title: &str) -> Value {
+    json!({ "page": id, "title": title, "ops": [{ "op": "put", "id": "m", "kind": "markdown", "body": { "text": "hi" } }] })
+}
+
+fn retitle(id: &str, base: &str, title: &str) -> Value {
+    json!({ "page": id, "base": base, "title": title })
+}
+
+fn delete(id: &str, base: &str) -> Value {
+    json!({ "page": id, "base": base, "delete": true })
+}
+
+fn line2(r: &str) -> &str {
+    r.lines().nth(1).unwrap_or_default()
+}
+
+// ── The tool ──────────────────────────────────────────────────────────────
+
+/// The manifest declares the gate (§5.1): `pages`, a switch, off.
+#[test]
+fn the_manifest_declares_the_gate_off() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.synaps-plugin/plugin.json");
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let entry = manifest["extension"]["config"].as_array().unwrap().iter().find(|e| e["key"] == GATE).unwrap().clone();
+    assert_eq!((entry["type"].as_str(), entry["default"].as_bool()), (Some("bool"), Some(false)));
+    assert!(!gate(Some(&json!({ GATE: entry["default"] }))));
+    for on in [json!(true), json!("true"), json!(" ON "), json!("1")] {
+        assert!(gate(Some(&json!({ GATE: on }))), "{on}");
+    }
+    for off in [json!(false), json!("off"), json!("0"), json!("maybe"), json!(1)] {
+        assert!(!gate(Some(&json!({ GATE: off }))), "{off}");
+    }
+}
+
+/// R1b's definition names only what it makes (§5.6, §10): three kinds, no
+/// source, no bind; the catalog line is one sentence under 100 characters.
+#[test]
+fn the_definition_says_only_what_this_build_makes() {
+    let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+    assert_eq!(schema["properties"]["ops"]["items"]["properties"]["kind"]["enum"], json!(["markdown", "stats", "status"]));
+    for gone in ["sources", "bind"] {
+        assert!(!SCHEMA.contains(&format!("\"{gone}\"")), "{gone}");
+    }
+    let first = DESCRIPTION.split(". ").next().unwrap();
+    assert!(first.len() < 100, "{first}");
+    assert!(DESCRIPTION.contains("markdown, stats and status"));
+    for gone in ["source", "bind", "chart", "chat block", "form", "telemetry", "button"] {
+        assert!(!DESCRIPTION.to_lowercase().contains(gone), "{gone}");
+    }
+    // A budget of 1,500 input tokens for the whole definition (§5.6): at
+    // about 4 bytes a token, far inside.
+    let bytes = DESCRIPTION.len() + SCHEMA.split_whitespace().map(str::len).sum::<usize>();
+    println!("the definition: {bytes} bytes");
+    assert!(bytes < 4 * 1500 / 2, "{bytes}");
+}
+
+#[test]
+fn a_create_a_change_no_change_and_a_conflict() {
+    let mut t = t();
+    let r = t.ok(make("notes", "Notes"));
+    assert!(r.starts_with("ok notes r1 base="), "{r}");
+    assert_eq!(r.lines().skip(1).collect::<Vec<_>>(), ["New page.", "No desk is showing pages now."]);
+    assert!(r.lines().next().unwrap().len() <= cards_spec::page::RESULT_MAX_BYTES);
+    let v1 = base(&r);
+    let r = t.ok(retitle("notes", &v1, "Notes 2"));
+    assert!(r.starts_with("ok notes r2 base="), "{r}");
+    let v2 = base(&r);
+    let r = t.ok(retitle("notes", &v2, "Notes 2"));
+    assert!(r.starts_with("ok notes r2 no change base="), "{r}");
+    // Another chat in the folder changed it: the conflict.
+    let cwd = t.cwd.clone();
+    t.call_as("s2", &cwd, retitle("notes", &v2, "Theirs")).unwrap();
+    let e = t.call(retitle("notes", &v2, "Mine")).unwrap_err();
+    assert_eq!(
+        e,
+        "cards_page: notes is at r3, not r2 (changed 15:02 UTC by another chat in this folder). read it, then send your change with its base"
+    );
+    // A base that isn't a version of this page.
+    let e = t.call(retitle("notes", "5b1e0c9a77d24f08a3c61e2d.3", "x")).unwrap_err();
+    assert_eq!(e, "cards_page: base isn't a version of any page here; read notes");
+    let e = t.call(make("notes", "Again")).unwrap_err();
+    assert_eq!(e, "cards_page: page notes exists. read it, then change it with its base");
+}
+
+#[test]
+fn it_makes_three_kinds_and_reads_no_source() {
+    let mut t = t();
+    let e = t.call(json!({ "page": "p", "title": "P", "ops": [{ "op": "put", "id": "c", "kind": "chart", "body": { "plot": "bars", "series": [] } }] })).unwrap_err();
+    assert!(e.starts_with("cards_page: ops[0].kind: this cards doesn't make \"chart\" yet (it makes: markdown, stats, status)"), "{e}");
+    let e = t.call(json!({ "page": "p", "title": "P", "sources": { "s": { "from": "file", "path": "data/a.json" } } })).unwrap_err();
+    assert!(e.starts_with("cards_page: sources.s"), "{e}");
+    let r = t.ok(json!({ "page": "p", "title": "Three", "ops": [
+        { "op": "put", "id": "m", "kind": "markdown", "body": { "text": "# hi" } },
+        { "op": "put", "id": "s", "kind": "stats", "body": { "tiles": [{ "id": "cost", "label": "Cost", "value": "$3" }] } },
+        { "op": "put", "id": "st", "kind": "status", "body": { "text": "Building" } },
+    ] }));
+    assert!(r.starts_with("ok p r1 "), "{r}");
+}
+
+#[test]
+fn who_may_call() {
+    let mut t = t();
+    let params = |input: Value, session: Value, caller: Option<Value>, cwd: Value| {
+        let mut p = json!({ "name": "page", "input": input, "session_id": session, "cwd": cwd });
+        if let Some(c) = caller {
+            p["caller"] = c;
+        }
+        p
+    };
+    let cwd = json!(t.cwd.clone());
+    let now = Instant::now();
+    let worker = params(make("a", "A"), json!(null), Some(json!({ "actor": "a", "group": "g", "parent": "p" })), cwd.clone());
+    assert_eq!(t.pages().call(&worker, now).unwrap_err().message, WORKER);
+    let none = params(make("a", "A"), json!(null), Some(json!({ "actor": "a", "group": "g" })), cwd.clone());
+    assert_eq!(t.pages().call(&none, now).unwrap_err().message, NO_CHAT);
+    for (cwd, why) in [
+        (json!(null), "the host gave none"),
+        (json!("Projects/x"), "\"Projects/x\" isn't absolute"),
+        (json!("/no/such/folder"), "/no/such/folder doesn't exist"),
+    ] {
+        let p = params(make("a", "A"), json!("s1"), None, cwd);
+        let e = t.pages().call(&p, now).unwrap_err().message;
+        assert_eq!(e, format!("cards_page: this chat's folder can't be resolved ({why}); a page needs one"));
+    }
+    // Another folder: nothing, the page named as the owner's.
+    t.ok(make("a", "A"));
+    let other = t.tmp.0.join("Projects/y").to_string_lossy().into_owned();
+    let e = t.call_as("s1", &other, json!({ "page": "a", "read": true })).unwrap_err();
+    assert_eq!(e, "cards_page: page a belongs to ~/Projects/x; use another id");
+    let r = t.call_as("s1", &other, json!({ "list": true })).unwrap();
+    assert!(r.starts_with("ok 0 pages "), "{r}");
+    // A link to the folder is the folder: resolved, not compared as text.
+    let link = t.tmp.0.join("link");
+    std::os::unix::fs::symlink(&t.cwd, &link).unwrap();
+    let r = t.call_as("s1", &link.to_string_lossy(), json!({ "page": "a", "read": true })).unwrap();
+    assert!(r.starts_with("ok a r1 base="), "{r}");
+}
+
+#[test]
+fn read_outlines_and_gives_blocks_in_parts() {
+    let mut t = t();
+    let text: String = (0..200).map(|i| format!("line {i} of a long note, which runs on for a while\n")).collect();
+    let r = t.ok(json!({ "page": "p", "title": "Long", "ops": [
+        { "op": "put", "id": "long", "kind": "markdown", "body": { "text": text } },
+        { "op": "put", "id": "s", "kind": "stats", "body": { "tiles": [{ "id": "a", "label": "A", "value": "1" }, { "id": "b", "label": "B", "value": "2" }] } },
+    ] }));
+    let v = base(&r);
+    let r = t.ok(json!({ "page": "p", "read": true }));
+    assert_eq!(r.lines().next().unwrap().split(" base=").nth(1).unwrap().split(' ').next().unwrap(), v);
+    assert_eq!(r.lines().skip(1).collect::<Vec<_>>(), ["\"Long\"", "long markdown · r1", "s stats 2 · r1"]);
+    // The stats block alone; the long one, named: it doesn't fit beside.
+    let r = t.ok(json!({ "page": "p", "read": ["s", "long"] }));
+    let lines: Vec<&str> = r.lines().collect();
+    assert!(lines[1].starts_with("{\"id\":\"s\",\"kind\":\"stats\""), "{}", lines[1]);
+    assert_eq!(lines[2], "long not shown (11 KiB): read [\"long\"] alone");
+    // Alone, in parts that end with the call for the next, to the end.
+    let mut r = t.ok(json!({ "page": "p", "read": ["long"] }));
+    let mut got = String::new();
+    let mut parts = 0;
+    loop {
+        parts += 1;
+        let lines: Vec<&str> = r.lines().collect();
+        assert!(r.len() < text::BLOCKS_MAX + 400, "{}", r.len());
+        let block: Value = serde_json::from_str(lines[1]).unwrap();
+        got.push_str(block["body"]["text"].as_str().unwrap());
+        match lines.iter().find_map(|l| l.strip_prefix("more: ")) {
+            Some(next) => {
+                let mut next: Value = serde_json::from_str(next).unwrap();
+                next["page"] = json!("p");
+                r = t.ok(next);
+            }
+            None => break,
+        }
+    }
+    assert_eq!(got, text);
+    assert!(parts >= 2, "{parts}");
+    let e = t.call(json!({ "page": "p", "read": ["nope"] })).unwrap_err();
+    assert_eq!(e, "cards_page: read: no block \"nope\" on p (it has: long, s)");
+}
+
+#[test]
+fn list_pages_by_sixteen() {
+    let mut t = t();
+    for n in 0..20 {
+        t.ok(make(&format!("p{n:02}"), "P"));
+    }
+    let r = t.ok(json!({ "list": true }));
+    let lines: Vec<&str> = r.lines().collect();
+    assert!(lines[0].starts_with("ok 20 pages (pages/1 #"), "{}", lines[0]);
+    assert_eq!(lines.len(), 1 + 16 + 1);
+    assert!(lines[1].starts_with("p00 base="), "{}", lines[1]);
+    assert_eq!(lines[17], "more: {\"list\":{\"after\":\"p15\"}}");
+    let r = t.ok(json!({ "list": { "after": "p15" } }));
+    let lines: Vec<&str> = r.lines().collect();
+    assert_eq!(lines.len(), 1 + 4);
+    assert!(lines[4].starts_with("p19 base="));
+}
+
+#[test]
+fn sixty_four_pages_and_no_more() {
+    let mut t = t();
+    for n in 0..64 {
+        t.ok(make(&format!("p{n:02}"), "P"));
+        t.clock.pass(1000);
+    }
+    let e = t.call(make("one-more", "P")).unwrap_err();
+    assert_eq!(e, "cards_page: 64 pages already; delete one first (untouched longest: p00, p01, p02)");
+    let other = t.tmp.0.join("Projects/y").to_string_lossy().into_owned();
+    let e = t.call_as("s1", &other, make("one-more", "P")).unwrap_err();
+    assert_eq!(e, "cards_page: 64 pages already, none of them this folder's; ask the user to delete some");
+}
+
+#[test]
+fn the_rate() {
+    let mut t = t();
+    let cwd = t.cwd.clone();
+    let now = Instant::now();
+    let p = |n: u32| json!({ "name": "page", "input": { "list": true }, "session_id": "s1", "cwd": cwd.clone(), "n": n });
+    for n in 0..20 {
+        t.pages().call(&p(n), now).unwrap();
+    }
+    assert_eq!(
+        t.pages().call(&p(20), now).unwrap_err().message,
+        "cards_page: 21 calls in the last minute; put more in one call (up to 16 ops)"
+    );
+    // Another chat has its own.
+    let q = json!({ "name": "page", "input": { "list": true }, "session_id": "s2", "cwd": cwd });
+    t.pages().call(&q, now).unwrap();
+    let mut at = now + Duration::from_secs(60);
+    for n in 0..100 {
+        at += Duration::from_secs(4);
+        t.pages().call(&p(n), at).unwrap();
+    }
+    assert_eq!(
+        t.pages().call(&p(0), at + Duration::from_secs(4)).unwrap_err().message,
+        "cards_page: 121 calls in the last 10 minutes; put more in one call (up to 16 ops)"
+    );
+}
+
+#[test]
+fn a_newer_or_damaged_page_is_refused_by_name() {
+    let mut t = t();
+    t.ok(make("a", "A"));
+    t.ok(make("b", "B"));
+    let root = t.tmp.0.join(".synaps-cli/pages");
+    std::fs::write(root.join("a/page.json"), json!({ "format": 2, "id": "a" }).to_string()).unwrap();
+    std::fs::write(root.join("b/page.json"), b"{").unwrap();
+    t.store(|s| s.check().unwrap());
+    let e = t.call(json!({ "page": "a", "read": true })).unwrap_err();
+    assert_eq!(e, "cards_page: page a was written by a newer cards (format 2); this one can't read it");
+    let e = t.call(make("a", "A")).unwrap_err();
+    assert_eq!(e, "cards_page: page a was written by a newer cards (format 2); this one can't change it");
+    let e = t.call(make("b", "B")).unwrap_err();
+    assert_eq!(e, "cards_page: b's file is damaged (kept beside it); use another id, or ask the user to delete it");
+    let r = t.ok(json!({ "list": true }));
+    assert!(r.contains("\na made by a newer cards (format 2)"), "{r}");
+    assert!(r.contains("\nb damaged"), "{r}");
+}
+
+/// §1.4: the folder's sync failing after the rename: `ok` with its warning,
+/// the retry `already applied`, and the next check syncs.
+#[test]
+fn the_folders_sync_failing_after_the_rename() {
+    let mut t = t();
+    let v = base(&t.ok(make("a", "A")));
+    let fail_once = std::sync::atomic::AtomicBool::new(false);
+    t.restart_with(Box::new(move |step, p| {
+        (step == Step::SyncDir && p.ends_with("pages/a") && !fail_once.swap(true, std::sync::atomic::Ordering::SeqCst))
+            .then_some(store::Fault::Errno(5))
+    }));
+    let r = t.ok(retitle("a", &v, "A2"));
+    assert!(r.starts_with("ok a r2 base="), "{r}");
+    assert_eq!(line2(&r), "Stored, but the disk didn't confirm it (Input/output error (os error 5)): a power loss now could undo it");
+    assert!(t.store(|s| s.unsynced()));
+    let r = t.ok(retitle("a", &v, "A2"));
+    assert!(r.starts_with("ok a r2 already applied base="), "{r}");
+    assert!(!t.store(|s| s.unsynced()), "the check before that write synced it");
+}
+
+#[test]
+fn a_failure_before_the_commit_is_refused() {
+    let mut t = t();
+    t.restart_with(Box::new(|step, _| (step == Step::Write).then_some(store::Fault::Errno(28))));
+    let e = t.call(make("a", "A")).unwrap_err();
+    assert!(e.starts_with("cards_page: couldn't store the page (No space left on device (os error 28) on /"), "{e}");
+    assert!(e.ends_with("); nothing changed"), "{e}");
+    t.restart();
+    assert!(t.page("a").is_none());
+}
+
+// ── §5.4, each with the reply lost and the call sent again ────────────────
+
+#[test]
+fn a_change_then_another_chats_write() {
+    let mut t = t();
+    let v1 = base(&t.ok(make("a", "A")));
+    let x = retitle("a", &v1, "Mine");
+    t.ok(x.clone());
+    let v2 = base(&t.ok(json!({ "page": "a", "read": true })));
+    let cwd = t.cwd.clone();
+    t.call_as("s2", &cwd, retitle("a", &v2, "Theirs")).unwrap();
+    let r = t.ok(x);
+    assert!(r.starts_with("ok a r3 already applied base="), "{r}");
+    assert_eq!(t.page("a").unwrap().title, "Theirs");
+}
+
+#[test]
+fn a_change_then_the_page_deleted_and_the_id_made_again() {
+    let mut t = t();
+    let v1 = base(&t.ok(make("a", "A")));
+    let x = retitle("a", &v1, "Mine");
+    let v2 = base(&t.ok(x.clone()));
+    t.ok(delete("a", &v2));
+    t.ok(make("a", "Another"));
+    let r = t.ok(x);
+    assert!(r.starts_with("ok a r2 already applied base="), "{r}");
+    assert!(line2(&r).starts_with("already applied · that page was deleted "), "{r}");
+    let p = t.page("a").unwrap();
+    assert_eq!((p.title.as_str(), p.rev), ("Another", 1));
+}
+
+#[test]
+fn a_delete_then_the_id_made_again() {
+    let mut t = t();
+    let v1 = base(&t.ok(make("a", "A")));
+    let d = delete("a", &v1);
+    t.ok(d.clone());
+    t.ok(make("a", "B"));
+    let r = t.ok(d);
+    assert!(r.starts_with("ok a deleted (pages/1 #"), "{r}");
+    assert_eq!(line2(&r), "already applied");
+    assert_eq!(t.page("a").unwrap().title, "B");
+}
+
+#[test]
+fn a_create_then_an_agents_delete() {
+    let mut t = t();
+    let c = make("a", "A");
+    let v1 = base(&t.ok(c.clone()));
+    t.ok(delete("a", &v1));
+    let r = t.ok(c);
+    assert_eq!(r.lines().next().unwrap().split(" (").next().unwrap(), format!("ok a r1 already applied base={v1}"));
+    assert_eq!(line2(&r), "already applied · that page was deleted 15:02 UTC");
+    assert!(t.page("a").is_none());
+}
+
+#[test]
+fn a_create_replayed_at_14_and_at_16_minutes() {
+    let mut t = t();
+    let c = make("a", "A");
+    let v1 = base(&t.ok(c.clone()));
+    t.clock.pass(14 * MIN);
+    let r = t.ok(c.clone());
+    assert!(r.starts_with(&format!("ok a r1 already applied base={v1}")), "{r}");
+    t.clock.pass(2 * MIN);
+    assert_eq!(t.call(c.clone()).unwrap_err(), "cards_page: page a exists. read it, then change it with its base");
+    // Deleted, and past the horizon: the same input is a new create.
+    t.ok(delete("a", &v1));
+    let r = t.ok(c);
+    assert!(r.starts_with("ok a r1 base="), "{r}");
+    assert_ne!(base(&r), v1);
+}
+
+#[test]
+fn a_delete_then_the_users_restore_then_a_late_retry() {
+    let mut t = t();
+    let v1 = base(&t.ok(make("a", "A")));
+    let v2 = base(&t.ok(retitle("a", &v1, "A2")));
+    let d = delete("a", &v2);
+    t.ok(d.clone());
+    let inc = t.store(|s| s.gone().next().unwrap().inc);
+    t.store(|s| s.restore(&inc).unwrap());
+    let p = t.page("a").unwrap();
+    assert_eq!(p.rev, 3);
+    let r = t.ok(d.clone());
+    assert!(r.starts_with("ok a r3 already applied base="), "{r}");
+    assert_eq!(line2(&r), "already applied · restored since");
+    // Changed since by another chat: still not deleted again.
+    let cwd = t.cwd.clone();
+    t.call_as("s2", &cwd, retitle("a", &p.ver().to_string(), "Theirs")).unwrap();
+    let r = t.ok(d);
+    assert_eq!(line2(&r), "already applied · restored since");
+    assert_eq!(t.page("a").unwrap().title, "Theirs");
+}
+
+#[test]
+fn a_call_from_another_folder_that_would_match_a_receipt() {
+    let mut t = t();
+    let c = make("a", "A");
+    let v1 = base(&t.ok(c.clone()));
+    let x = retitle("a", &v1, "A2");
+    t.ok(x.clone());
+    let other = t.tmp.0.join("Projects/y").to_string_lossy().into_owned();
+    for input in [c, x, delete("a", &v1)] {
+        let e = t.call_as("s1", &other, input).unwrap_err();
+        assert_eq!(e, "cards_page: page a belongs to ~/Projects/x; use another id");
+    }
+}
+
+#[test]
+fn a_create_then_the_users_trash_and_purge() {
+    let mut t = t();
+    let c = make("a", "A");
+    t.ok(c.clone());
+    let inc = t.inc("a");
+    t.store(|s| {
+        s.delete(&PageId::parse("a").unwrap(), By::User, None).unwrap();
+        assert_eq!(s.purge(&inc).unwrap(), Purged::Removed { marker: true });
+    });
+    let r = t.ok(c);
+    assert!(r.starts_with("ok a r1 already applied base="), "{r}");
+    assert_eq!(line2(&r), "already applied · that page was deleted 15:02 UTC and removed for good");
+    assert!(t.page("a").is_none());
+}
+
+/// The same, the user's delete at the cap doing the removing.
+#[test]
+fn a_create_then_the_users_delete_at_the_cap_removes_it() {
+    let mut t = t();
+    let c = make("a", "A");
+    t.ok(c.clone());
+    let a = PageId::parse("a").unwrap();
+    t.store(|s| s.delete(&a, By::User, None).unwrap());
+    for n in 0..cards_spec::page::GONE_MAX {
+        let id = format!("f{n}");
+        t.ok(make(&id, "F"));
+        t.store(|s| s.delete(&PageId::parse(&id).unwrap(), By::User, None).unwrap());
+    }
+    // The 257th made room: the oldest, `a`, is removed for good.
+    assert!(t.store(|s| s.gone().any(|g| g.id == a && g.state == cards_spec::page::record::GoneState::Purged)));
+    let r = t.ok(c);
+    assert_eq!(line2(&r), "already applied · that page was deleted 15:02 UTC and removed for good");
+    assert!(t.page("a").is_none());
+}
+
+#[test]
+fn the_owner_restarted_inside_the_horizon() {
+    let mut t = t();
+    let c = make("a", "A");
+    let v1 = base(&t.ok(c.clone()));
+    t.ok(delete("a", &v1));
+    t.clock.pass(14 * MIN);
+    t.restart();
+    t.clock.pass(14 * MIN);
+    let r = t.ok(c.clone());
+    assert_eq!(line2(&r), "already applied · that page was deleted 15:02 UTC");
+    assert!(t.page("a").is_none());
+    t.clock.pass(2 * MIN);
+    assert!(t.ok(c).starts_with("ok a r1 base="));
+}
+
+#[test]
+fn the_wall_clock_an_hour_forward_and_back() {
+    for jump in [3_600_000i64, -3_600_000] {
+        let mut t = t();
+        let c = make("a", "A");
+        let v1 = base(&t.ok(c.clone()));
+        t.ok(delete("a", &v1));
+        t.clock.pass(MIN);
+        t.clock.set_wall((WALL0 as i64 + jump) as u64);
+        let r = t.ok(c);
+        assert!(line2(&r).starts_with("already applied · that page was deleted"), "{jump}: {r}");
+        assert!(t.page("a").is_none());
+    }
+}
+
+/// A suspend: the wall moves an hour and the horizon's clock doesn't.
+#[test]
+fn a_suspend_shaped_jump() {
+    let mut t = t();
+    let c = make("a", "A");
+    let v1 = base(&t.ok(c.clone()));
+    t.ok(delete("a", &v1));
+    t.clock.pass(14 * MIN);
+    t.clock.set_wall(WALL0 + 14 * MIN + 3_600_000);
+    let r = t.ok(c);
+    assert!(line2(&r).starts_with("already applied · that page was deleted"), "{r}");
+    assert!(t.page("a").is_none());
+}
+
+/// Three restarts in a row inside one horizon, the page removed for good:
+/// the retry is answered each time, and the page never comes back.
+#[test]
+fn three_restarts_in_a_row() {
+    let mut t = t();
+    let c = make("a", "A");
+    let v1 = base(&t.ok(c.clone()));
+    t.ok(delete("a", &v1));
+    let inc = t.store(|s| s.gone().next().unwrap().inc);
+    t.store(|s| assert_eq!(s.purge(&inc).unwrap(), Purged::Removed { marker: true }));
+    for boot in 1..=3u64 {
+        t.clock.pass(10 * MIN);
+        t.clock.reboot(boot * 7);
+        t.restart();
+        let r = t.ok(c.clone());
+        assert_eq!(line2(&r), "already applied · that page was deleted 15:02 UTC and removed for good", "boot {boot}");
+        assert!(t.page("a").is_none());
+    }
+    t.clock.pass(REPLAY_HORIZON_MS);
+    t.store(|s| s.check().unwrap());
+    assert!(t.store(|s| s.gone_of(&inc).is_none()), "the marker goes when its horizon ends");
+}
+
+/// A crash after `purging` is committed, a start with every place taken,
+/// then the retry: the record answers, and the count stays 256.
+#[test]
+fn a_crash_after_purging_then_a_full_start_then_the_retry() {
+    let mut t = t();
+    let c = make("a", "A");
+    t.ok(c.clone());
+    let a = t.inc("a");
+    t.store(|s| s.delete(&PageId::parse("a").unwrap(), By::User, None).unwrap());
+    for n in 0..cards_spec::page::MARKERS_MAX - 1 {
+        let id = format!("f{n}");
+        t.ok(make(&id, "F"));
+        let inc = t.inc(&id);
+        t.store(|s| {
+            s.delete(&PageId::parse(&id).unwrap(), By::User, None).unwrap();
+            assert_eq!(s.purge(&inc).unwrap(), Purged::Removed { marker: true });
+        });
+    }
+    t.restart_with(Box::new(|step, p| (step == Step::Remove && p.to_string_lossy().contains(".trash")).then_some(store::Fault::Crash)));
+    assert!(t.store(|s| s.purge(&a)).is_err());
+    t.clock.reboot(3);
+    t.restart();
+    assert_eq!(t.store(|s| s.places()), cards_spec::page::MARKERS_MAX);
+    let r = t.ok(c);
+    assert_eq!(line2(&r), "already applied · that page was deleted 15:02 UTC and removed for good");
+    assert_eq!(t.store(|s| s.places()), cards_spec::page::MARKERS_MAX);
+    assert!(t.page("a").is_none());
+}
+
+#[test]
+fn a_users_hold() {
+    let mut t = t();
+    t.ok(make("a", "A"));
+    t.store(|s| s.delete(&PageId::parse("a").unwrap(), By::User, None).unwrap());
+    let e = t.call(make("a", "Again")).unwrap_err();
+    assert_eq!(e, "cards_page: the user deleted page a. Don't make it again unless they ask; a new page needs another id");
+}

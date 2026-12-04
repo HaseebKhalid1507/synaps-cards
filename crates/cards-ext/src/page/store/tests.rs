@@ -1,0 +1,792 @@
+//! The store's state machine (§1.3, §1.4, §1.10): every write's
+//! boundaries, crashed and failed; the check; damaged and newer records;
+//! deleting, restoring and removing for good; the places.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use cards_spec::digest::Digest;
+use cards_spec::page::call::{Call, Change, Offer, parse_call};
+use cards_spec::page::ids::{Conv, Inc, REV_MAX};
+use cards_spec::page::model::{Actor, Did, Owner, Page, Receipt};
+use cards_spec::page::record::{By, CWD_MAX, Created, Gone, GoneState, Ident, Kept as KeptForm, MARKER_MAX_BESIDE_CWD, Saved};
+use cards_spec::page::{GONE_MAX, MARKERS_MAX, PageId, REPLAY_HORIZON_MS};
+use serde_json::json;
+
+use super::*;
+use crate::page::clock::Hand;
+
+pub(crate) static N: AtomicUsize = AtomicUsize::new(0);
+
+/// A folder of its own under the temp dir, removed when dropped.
+pub(crate) struct Tmp(pub PathBuf);
+
+impl Tmp {
+    pub fn new(name: &str) -> Tmp {
+        let n = N.fetch_add(1, Ordering::SeqCst);
+        let d = std::env::temp_dir().join(format!("cards-store-{}-{name}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Tmp(std::fs::canonicalize(&d).unwrap())
+    }
+}
+
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+const WALL0: u64 = 1_796_396_534_218;
+
+fn hand() -> Hand {
+    Hand::new(10_000, WALL0)
+}
+
+fn open(t: &Tmp, h: &Hand) -> Store {
+    Store::open(&t.0, None, Arc::new(h.clone()), None).unwrap()
+}
+
+fn open_with(t: &Tmp, h: &Hand, hook: Hook) -> Store {
+    Store::open(&t.0, None, Arc::new(h.clone()), Some(hook)).unwrap()
+}
+
+fn conv(s: &str) -> Conv {
+    Conv::parse(s).unwrap()
+}
+
+const OFFER: Offer = crate::page::OFFER;
+
+fn change(v: serde_json::Value) -> (Change, Digest) {
+    let call = parse_call(&v, &OFFER).unwrap();
+    let d = call.digest();
+    match call {
+        Call::Change(c) => (c, d),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn actor(c: &str, at: u64) -> Actor {
+    Actor { conv: conv(c), cwd_given: "/p".into(), at_ms: at, random: [7; 8] }
+}
+
+/// A page and its identity, as a create makes them.
+fn made(id: &str, title: &str, inc: u8) -> (Ident, Page) {
+    let (c, d) =
+        change(json!({ "page": id, "title": title, "ops": [{ "op": "put", "id": "m", "kind": "markdown", "body": { "text": "hi" } }] }));
+    let owner = Owner { conv: conv("s1"), cwd: "/p".into(), cwd_given: "/p".into() };
+    let inc = Inc::mint([inc; 12]);
+    let page = Page::create(PageId::parse(id).unwrap(), inc, owner.clone(), &c, d, &actor("s1", WALL0)).unwrap();
+    let ident = Ident {
+        id: page.id.clone(),
+        inc,
+        created_ms: WALL0,
+        owner,
+        created: Created::Kept { digest: d, conv: conv("s1"), at_ms: WALL0 },
+        recovered: false,
+    };
+    (ident, page)
+}
+
+fn changed(page: &Page, title: &str) -> Page {
+    let (c, d) = change(json!({ "page": page.id.as_str(), "base": page.ver().to_string(), "title": title }));
+    page.apply(&c, d, &actor("s1", WALL0 + 1)).unwrap().page
+}
+
+fn pid(s: &str) -> PageId {
+    PageId::parse(s).unwrap()
+}
+
+/// Every file and folder under the store but `.lock`, with its bytes.
+fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+            if rel == LOCK {
+                continue;
+            }
+            if p.is_dir() {
+                out.insert(format!("{rel}/"), Vec::new());
+                stack.push(p);
+            } else {
+                out.insert(rel, std::fs::read(&p).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// What the records say, the index aside: a store's truth.
+fn truth(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    // `store.json` aside too: each setup mints its own store id.
+    tree(root).into_iter().filter(|(k, _)| k != INDEX && k != STORE && !k.starts_with(".trash/") && k != ".trash/").collect()
+}
+
+fn temporaries(root: &Path) -> Vec<String> {
+    tree(root).into_keys().filter(|k| k.contains(".tmp.") || k.contains(".new.")).collect()
+}
+
+/// A hook that crashes, or fails with `errno`, at the `k`th step (from 1).
+fn at_step(k: usize, fault: Fault, steps: Arc<Mutex<Vec<(Step, PathBuf)>>>) -> Hook {
+    let n = Arc::new(AtomicUsize::new(0));
+    Box::new(move |step, path| {
+        steps.lock().unwrap().push((step, path.to_path_buf()));
+        (n.fetch_add(1, Ordering::SeqCst) + 1 == k).then_some(fault)
+    })
+}
+
+/// One write of each kind, from a store holding page `a` (and `b` deleted,
+/// for the restore), and what it is before and after.
+#[derive(Clone, Copy, Debug)]
+enum Write {
+    Create,
+    Change,
+    Save,
+    Delete,
+    Restore,
+}
+
+fn setup(t: &Tmp, h: &Hand) -> Inc {
+    let mut s = open(t, h);
+    let (i, p) = made("a", "A", 1);
+    s.create(&i, &p).unwrap();
+    let (i, p) = made("b", "B", 2);
+    s.create(&i, &p).unwrap();
+    s.delete(&pid("b"), By::User, None).unwrap();
+    i.inc
+}
+
+fn saved(inc: Inc, n: u32) -> Saved {
+    let mut forms = BTreeMap::new();
+    forms.insert(
+        "f".to_string(),
+        KeptForm {
+            schema: Digest::parse("0123456789abcdef").unwrap(),
+            n,
+            values: [("limit".to_string(), json!(format!("{n}")))].into(),
+            at_ms: WALL0,
+        },
+    );
+    Saved { inc, sgen: u64::from(n), forms }
+}
+
+fn write(s: &mut Store, w: Write, b_inc: Inc) -> Result<(), StoreError> {
+    match w {
+        Write::Create => {
+            let (i, p) = made("c", "C", 3);
+            s.create(&i, &p).map(drop)
+        }
+        Write::Change => {
+            let p = s.read_page(&pid("a")).unwrap();
+            s.write_page(&changed(&p, "A2")).map(drop)
+        }
+        Write::Save => {
+            let inc = s.entry(&pid("a")).unwrap().inc;
+            s.save(&pid("a"), &saved(inc, 1)).map(drop)
+        }
+        Write::Delete => s.delete(&pid("a"), By::Agent, None).map(drop),
+        Write::Restore => s.restore(&b_inc).map(drop),
+    }
+}
+
+/// §1.4: a crash before and after each rename and each sync, for each
+/// write. After it, a restart's check leaves exactly the old state or the
+/// new one, no temporary, and an index that the next check doesn't change.
+#[test]
+fn a_crash_at_every_step_of_every_write_leaves_the_old_state_or_the_new() {
+    let mut counted = BTreeMap::new();
+    for w in [Write::Create, Write::Change, Write::Save, Write::Delete, Write::Restore] {
+        // The two states: before, and after the write runs whole.
+        let (before, after) = {
+            let t = Tmp::new("whole");
+            let h = hand();
+            let b = setup(&t, &h);
+            let root = t.0.join("pages");
+            let before = truth(&root);
+            let mut s = open(&t, &h);
+            write(&mut s, w, b).unwrap();
+            drop(s);
+            let _ = open(&t, &h);
+            (before, truth(&root))
+        };
+        assert_ne!(before, after, "{w:?} changed nothing");
+        let mut k = 1;
+        loop {
+            let t = Tmp::new("crash");
+            let h = hand();
+            let b = setup(&t, &h);
+            let root = t.0.join("pages");
+            let steps = Arc::new(Mutex::new(Vec::new()));
+            let mut s = open(&t, &h);
+            s.set_hook(at_step(k, Fault::Crash, steps.clone()));
+            let r = write(&mut s, w, b);
+            drop(s);
+            let at = steps.lock().unwrap().get(k - 1).cloned();
+            if r.is_ok() {
+                assert!(at.is_none(), "{w:?}: step {k} was reached but didn't crash");
+                break;
+            }
+            assert!(matches!(r, Err(StoreError::Crashed)), "{w:?} at {k}: {r:?}");
+            // The restart, and its check.
+            let s = open(&t, &h);
+            let now = truth(&root);
+            assert!(
+                now == before || now == after,
+                "{w:?}: a crash at step {k} {at:?} left neither state:\n{:#?}",
+                diff(&before, &after, &now)
+            );
+            assert!(temporaries(&root).is_empty(), "{w:?} at {k}: {:?}", temporaries(&root));
+            let index = std::fs::read(root.join(INDEX)).unwrap();
+            drop(s);
+            let mut s = open(&t, &h);
+            assert!(!s.check().unwrap(), "{w:?} at {k}: a second check changed something");
+            assert_eq!(std::fs::read(root.join(INDEX)).unwrap(), index, "{w:?} at {k}: the index moved");
+            k += 1;
+        }
+        counted.insert(format!("{w:?}"), k - 1);
+    }
+    println!("a crash at every step: {counted:?} steps");
+}
+
+fn diff(before: &BTreeMap<String, Vec<u8>>, after: &BTreeMap<String, Vec<u8>>, now: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
+    let keys: std::collections::BTreeSet<&String> = before.keys().chain(after.keys()).chain(now.keys()).collect();
+    keys.into_iter()
+        .filter_map(|k| {
+            let (b, a, n) = (before.get(k), after.get(k), now.get(k));
+            (n != b && n != a).then(|| format!("{k}: before {:?} after {:?} now {:?}", b.map(Vec::len), a.map(Vec::len), n.map(Vec::len)))
+        })
+        .collect()
+}
+
+/// §1.4's table: a failure before the commit is refused and changes
+/// nothing; after it the answer is `ok`: a folder's sync that failed says
+/// so and is tried again by the next check, and any later step (the index,
+/// a deletion record's move) is finished by the next check, which comes to
+/// the write's whole result.
+#[test]
+fn a_failure_before_the_commit_changes_nothing_and_after_it_is_ok() {
+    let mut seen = (0, 0, 0);
+    for w in [Write::Create, Write::Change, Write::Save, Write::Delete, Write::Restore] {
+        let after = {
+            let t = Tmp::new("whole");
+            let h = hand();
+            let b = setup(&t, &h);
+            let mut s = open(&t, &h);
+            write(&mut s, w, b).unwrap();
+            drop(s);
+            let _ = open(&t, &h);
+            truth(&t.0.join("pages"))
+        };
+        let mut k = 1;
+        loop {
+            let t = Tmp::new("eio");
+            let h = hand();
+            let b = setup(&t, &h);
+            let root = t.0.join("pages");
+            let before = truth(&root);
+            let steps = Arc::new(Mutex::new(Vec::new()));
+            let mut s = open(&t, &h);
+            s.set_hook(at_step(k, Fault::Errno(5), steps.clone()));
+            let r = write(&mut s, w, b);
+            let at = steps.lock().unwrap().get(k - 1).cloned();
+            let Some((step, path)) = at else {
+                assert!(r.is_ok());
+                break;
+            };
+            match r {
+                Err(StoreError::Before { error, .. }) => {
+                    assert_eq!(error.raw_os_error(), Some(5));
+                    drop(s);
+                    let _ = open(&t, &h);
+                    let now = truth(&root);
+                    assert!(
+                        now == before,
+                        "{w:?}: a failure at {step:?} (step {k}) changed something: {:#?}",
+                        diff(&before, &before, &now)
+                    );
+                    seen.0 += 1;
+                }
+                Ok(()) => {
+                    if step == Step::SyncDir {
+                        assert!(s.unsynced(), "{w:?} at {k}: {path:?}");
+                        s.check().unwrap();
+                        assert!(!s.unsynced(), "{w:?} at {k}: the next check syncs");
+                        seen.1 += 1;
+                    } else {
+                        seen.2 += 1;
+                    }
+                    drop(s);
+                    let _ = open(&t, &h);
+                    let now = truth(&root);
+                    assert!(
+                        now == after,
+                        "{w:?}: after a failure at {step:?} (step {k}) the check didn't finish: {:#?}",
+                        diff(&after, &after, &now)
+                    );
+                }
+                Err(e) => panic!("{w:?} at {k}: {e:?}"),
+            }
+            k += 1;
+        }
+    }
+    println!("failures: {} before a commit, {} of a folder's sync after it, {} of a later step", seen.0, seen.1, seen.2);
+    assert!(seen.0 > 10 && seen.1 > 5 && seen.2 >= 5, "{seen:?}");
+}
+
+/// A full disk: refused with the error and the folder, nothing changed.
+#[test]
+fn a_full_disk_is_refused_and_changes_nothing() {
+    let t = Tmp::new("full");
+    let h = hand();
+    setup(&t, &h);
+    let root = t.0.join("pages");
+    let before = truth(&root);
+    let mut s = open_with(&t, &h, Box::new(|step, _| (step == Step::Write).then_some(Fault::Errno(28))));
+    let (i, p) = made("c", "C", 3);
+    match s.create(&i, &p) {
+        Err(StoreError::Before { error, dir }) => {
+            assert_eq!(error.raw_os_error(), Some(28));
+            assert!(dir.starts_with(&root), "{dir:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    drop(s);
+    let _ = open(&t, &h);
+    assert_eq!(truth(&root), before);
+}
+
+#[test]
+fn the_index_missing_stale_or_corrupt_is_rebuilt_from_the_records() {
+    let t = Tmp::new("index");
+    let h = hand();
+    setup(&t, &h);
+    let root = t.0.join("pages");
+    let good = std::fs::read(root.join(INDEX)).unwrap();
+    let rows = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).unwrap()["pages"].clone();
+    // Missing.
+    std::fs::remove_file(root.join(INDEX)).unwrap();
+    drop(open(&t, &h));
+    assert_eq!(rows(&std::fs::read(root.join(INDEX)).unwrap()), rows(&good));
+    // Corrupt.
+    std::fs::write(root.join(INDEX), b"{not json").unwrap();
+    drop(open(&t, &h));
+    assert_eq!(rows(&std::fs::read(root.join(INDEX)).unwrap()), rows(&good));
+    // Stale: a row for a page that isn't there, and none for one that is.
+    let mut s = open(&t, &h);
+    let (i, p) = made("c", "C", 3);
+    s.create(&i, &p).unwrap();
+    let with_c = std::fs::read(root.join(INDEX)).unwrap();
+    drop(s);
+    std::fs::write(root.join(INDEX), &good).unwrap();
+    let s = open(&t, &h);
+    assert_eq!(s.entry(&pid("c")).map(|e| e.state.clone()), Some(State::Live));
+    assert_eq!(rows(&std::fs::read(root.join(INDEX)).unwrap()), rows(&with_c));
+    drop(s);
+    std::fs::remove_dir_all(root.join("c")).unwrap();
+    let s = open(&t, &h);
+    assert!(s.entry(&pid("c")).is_none());
+    // A row whose stats match a changed record is never trusted over it:
+    // the stats are of the record as it was read.
+    assert_eq!(rows(&std::fs::read(root.join(INDEX)).unwrap()), rows(&good));
+}
+
+/// A page damaged, then the index lost, then a restart: still damaged,
+/// the same `inc`, and the user can delete it, which frees the id.
+#[test]
+fn a_damaged_page_stays_damaged_across_the_index_and_a_restart() {
+    let t = Tmp::new("damaged");
+    let h = hand();
+    setup(&t, &h);
+    let root = t.0.join("pages");
+    let inc = open(&t, &h).entry(&pid("a")).unwrap().inc;
+    std::fs::write(root.join("a").join(PAGE), b"{\"format\":1,\"broken\":").unwrap();
+    let s = open(&t, &h);
+    assert_eq!(s.entry(&pid("a")).unwrap().state, State::Damaged);
+    assert_eq!(s.entry(&pid("a")).unwrap().inc, inc);
+    let bad: Vec<String> = tree(&root.join("a")).into_keys().filter(|k| k.starts_with("page.json.bad.")).collect();
+    assert_eq!(bad.len(), 1, "{bad:?}");
+    drop(s);
+    std::fs::remove_file(root.join(INDEX)).unwrap();
+    let mut s = open(&t, &h);
+    let e = s.entry(&pid("a")).unwrap().clone();
+    assert_eq!((e.state.clone(), e.inc), (State::Damaged, inc));
+    s.delete(&pid("a"), By::User, None).unwrap();
+    let g = s.gone_of(&inc).unwrap();
+    assert!(!g.content.as_ref().unwrap().hold, "a damaged page the user deletes holds no id");
+    assert!(s.entry(&pid("a")).is_none());
+}
+
+/// Both records unreadable: a new identity, marked recovered, with a new
+/// `inc`; nothing of the lost incarnation applies.
+#[test]
+fn both_records_unreadable_make_a_recovered_identity() {
+    let t = Tmp::new("bothbad");
+    let h = hand();
+    setup(&t, &h);
+    let root = t.0.join("pages");
+    let inc = open(&t, &h).entry(&pid("a")).unwrap().inc;
+    std::fs::write(root.join("a").join(IDENT), b"nope").unwrap();
+    std::fs::write(root.join("a").join(PAGE), b"nope").unwrap();
+    let s = open(&t, &h);
+    let e = s.entry(&pid("a")).unwrap();
+    assert_eq!(e.state, State::Damaged);
+    assert_ne!(e.inc, inc);
+    let i = e.ident.as_ref().unwrap();
+    assert!(i.recovered);
+    assert_eq!(i.created, Created::Lost);
+    assert_eq!(i.owner.conv.as_str(), "recovered");
+}
+
+/// The identity lost, the page record whole: the identity is written again
+/// from the page's spare copy, its create receipt lost.
+#[test]
+fn a_lost_identity_is_rebuilt_from_the_page_record() {
+    let t = Tmp::new("identlost");
+    let h = hand();
+    setup(&t, &h);
+    let root = t.0.join("pages");
+    let inc = open(&t, &h).entry(&pid("a")).unwrap().inc;
+    std::fs::remove_file(root.join("a").join(IDENT)).unwrap();
+    let s = open(&t, &h);
+    let e = s.entry(&pid("a")).unwrap();
+    assert_eq!((e.state.clone(), e.inc), (State::Live, inc));
+    assert_eq!(e.ident.as_ref().unwrap().created, Created::Lost);
+    assert!(!e.ident.as_ref().unwrap().recovered);
+}
+
+/// One owner a store: a second process finds the lock held and writes
+/// nothing; it takes the store once the first stops.
+#[test]
+fn a_second_owner_finds_the_lock_held() {
+    let t = Tmp::new("second");
+    let h = hand();
+    let s = open(&t, &h);
+    let root = t.0.join("pages");
+    let before = tree(&root);
+    match Store::open(&t.0, None, Arc::new(h.clone()), None) {
+        Err(OpenError::Busy(pid)) => assert_eq!(pid, Some(std::process::id())),
+        Err(other) => panic!("{other:?}"),
+        Ok(_) => panic!("two owners"),
+    }
+    assert_eq!(tree(&root), before);
+    drop(s);
+    assert!(Store::open(&t.0, None, Arc::new(h), None).is_ok());
+}
+
+/// A newer format of each record: the store refuses to open, a page is
+/// unsupported and left exactly as it is, a deletion record is left alone.
+#[test]
+fn a_newer_format_of_each_record_is_left_alone() {
+    let h = hand();
+    // store.json
+    let t = Tmp::new("newer-store");
+    drop(open(&t, &h));
+    std::fs::write(t.0.join("pages").join(STORE), json!({ "format": 2, "store": "st-x" }).to_string()).unwrap();
+    assert!(
+        matches!(Store::open(&t.0, None, Arc::new(h.clone()), None), Err(OpenError::NotAStore(m)) if m.contains("newer cards (format 2)"))
+    );
+    // ident.json, page.json
+    for name in [IDENT, PAGE] {
+        let t = Tmp::new("newer-page");
+        setup(&t, &h);
+        let root = t.0.join("pages");
+        let inc = open(&t, &h).entry(&pid("a")).unwrap().inc;
+        let newer = json!({ "format": 2, "id": "a", "inc": inc, "whatever": [1, 2, 3] }).to_string();
+        std::fs::write(root.join("a").join(name), &newer).unwrap();
+        let before = tree(&root.join("a"));
+        let s = open(&t, &h);
+        let e = s.entry(&pid("a")).unwrap();
+        assert_eq!((e.state.clone(), e.inc), (State::Unsupported(2), inc), "{name}");
+        assert_eq!(tree(&root.join("a")), before, "{name}: an unsupported page was touched");
+    }
+    // .gone/<inc>.json
+    let t = Tmp::new("newer-gone");
+    let b = setup(&t, &h);
+    let root = t.0.join("pages");
+    let path = root.join(GONE).join(format!("{b}.json"));
+    let newer = json!({ "format": 2, "id": "b", "inc": b }).to_string();
+    std::fs::write(&path, &newer).unwrap();
+    let mut s = open(&t, &h);
+    assert!(s.gone_of(&b).is_none());
+    s.check().unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
+}
+
+/// A `pages/` that isn't a store, or isn't private, isn't used.
+#[test]
+fn a_pages_folder_that_isnt_a_store_or_isnt_private_is_left_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = hand();
+    let t = Tmp::new("notastore");
+    std::fs::create_dir(t.0.join("pages")).unwrap();
+    std::fs::set_permissions(t.0.join("pages"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(t.0.join("pages/notes.txt"), b"a profile named pages").unwrap();
+    assert!(matches!(Store::open(&t.0, None, Arc::new(h.clone()), None), Err(OpenError::NotAStore(_))));
+    assert!(!t.0.join("pages/.lock").exists());
+    let t = Tmp::new("wide");
+    std::fs::create_dir(t.0.join("pages")).unwrap();
+    std::fs::set_permissions(t.0.join("pages"), std::fs::Permissions::from_mode(0o750)).unwrap();
+    assert!(matches!(Store::open(&t.0, None, Arc::new(h), None), Err(OpenError::NotPrivate(_))));
+    assert!(!t.0.join("pages/.lock").exists());
+}
+
+// ── §1.10 ─────────────────────────────────────────────────────────────────
+
+/// Recovery finishes whichever step a deletion record's state says is left.
+#[test]
+fn recovery_finishes_each_state() {
+    let h = hand();
+    // `deleting`, the folder still at <id>/: moved.
+    let t = Tmp::new("deleting");
+    let mut s = open(&t, &h);
+    let (i, p) = made("a", "A", 1);
+    s.create(&i, &p).unwrap();
+    drop(s);
+    let into_trash =
+        Box::new(|step: Step, p: &Path| (step == Step::Rename && p.to_string_lossy().contains("/.trash/")).then_some(Fault::Crash));
+    let mut s = open_with(&t, &h, into_trash);
+    assert!(matches!(s.delete(&pid("a"), By::Agent, None), Err(StoreError::Crashed)));
+    drop(s);
+    assert_eq!(
+        Gone::parse(&serde_json::from_slice(&std::fs::read(t.0.join(format!("pages/.gone/{}.json", i.inc))).unwrap()).unwrap())
+            .unwrap()
+            .state,
+        GoneState::Deleting
+    );
+    assert!(t.0.join("pages/a").is_dir());
+    let s = open(&t, &h);
+    assert!(s.entry(&pid("a")).is_none());
+    assert_eq!(s.gone_of(&i.inc).unwrap().state, GoneState::Gone);
+    assert!(t.0.join(format!("pages/.trash/{}", i.inc)).is_dir());
+    // `restoring`, the folder in the trash, then back at its rev: step 3.
+    drop(s);
+    let mut k = 1;
+    loop {
+        let t2 = Tmp::new("restoring");
+        let mut s = open(&t2, &h);
+        s.create(&i, &p).unwrap();
+        s.delete(&pid("a"), By::User, None).unwrap();
+        drop(s);
+        let steps = Arc::new(Mutex::new(Vec::new()));
+        let mut s = open(&t2, &h);
+        s.set_hook(at_step(k, Fault::Crash, steps.clone()));
+        let r = s.restore(&i.inc);
+        drop(s);
+        if r.is_ok() {
+            break;
+        }
+        let s = open(&t2, &h);
+        let gone = s.gone_of(&i.inc).cloned();
+        match gone {
+            // Before the commit: still deleted.
+            Some(g) if g.state == GoneState::Gone => assert!(s.entry(&pid("a")).is_none()),
+            Some(g) => panic!("a restore left {:?} after a restart", g.state),
+            // After it: restored, one revision on, the record gone.
+            None => assert_eq!(s.read_page(&pid("a")).unwrap().rev, 2, "a restore crashed at {k}"),
+        }
+        k += 1;
+    }
+}
+
+/// Delete A, make the id again as B, delete B: two records, two trash
+/// folders, each restorable; a restore needs the id free.
+#[test]
+fn several_incarnations_of_one_id() {
+    let t = Tmp::new("incs");
+    let h = hand();
+    let mut s = open(&t, &h);
+    let (ia, pa) = made("a", "A", 1);
+    s.create(&ia, &pa).unwrap();
+    s.delete(&pid("a"), By::User, None).unwrap();
+    let (ib, pb) = made("a", "B", 2);
+    s.create(&ib, &pb).unwrap();
+    assert!(matches!(s.restore(&ia.inc), Err(StoreError::Refused(m)) if m == "a is in use by a newer page"));
+    s.delete(&pid("a"), By::User, None).unwrap();
+    assert_eq!(s.deleted_n(), 2);
+    s.restore(&ia.inc).unwrap();
+    let back = s.read_page(&pid("a")).unwrap();
+    assert_eq!((back.inc, back.title.as_str(), back.rev), (ia.inc, "A", 2));
+    assert!(matches!(s.restore(&ib.inc), Err(StoreError::Refused(_))));
+    assert!(s.gone_of(&ib.inc).is_some());
+}
+
+/// An agent's delete at the cap removes for good the oldest agent-deleted
+/// page past the horizon, and says which; with none, it is refused. The
+/// user's removes the oldest deleted page.
+#[test]
+fn a_delete_at_the_cap() {
+    let t = Tmp::new("cap");
+    let h = hand();
+    let mut s = open(&t, &h);
+    for n in 0..GONE_MAX {
+        let (i, p) = made(&format!("p{n}"), "P", 0);
+        let i = Ident { inc: Inc::mint(inc_bytes(n)), ..i };
+        let p = Page { inc: i.inc, ..p };
+        s.create(&i, &p).unwrap();
+        h.pass(1);
+        s.delete(&p.id, if n == 0 { By::User } else { By::Agent }, None).unwrap();
+    }
+    let (i, p) = made("z", "Z", 0);
+    let i = Ident { inc: Inc::mint(inc_bytes(9999)), ..i };
+    let p = Page { inc: i.inc, ..p };
+    s.create(&i, &p).unwrap();
+    // Every agent-deleted page is inside the horizon: refused.
+    match s.delete(&pid("z"), By::Agent, None) {
+        Err(StoreError::Refused(m)) => assert!(m.contains("256 deleted pages are kept already"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(s.entry(&pid("z")).is_some());
+    // Past the horizon: the oldest agent-deleted one (p1, not the user's p0).
+    h.pass(REPLAY_HORIZON_MS);
+    let d = s.delete(&pid("z"), By::Agent, None).unwrap();
+    assert_eq!(d.made_room.as_ref().map(|(id, _)| id.as_str()), Some("p1"));
+    assert_eq!(s.deleted_n(), GONE_MAX);
+    assert_eq!(s.places(), 0, "past the horizon, no marker");
+}
+
+fn inc_bytes(n: usize) -> [u8; 12] {
+    let mut b = [0u8; 12];
+    b[..8].copy_from_slice(&(n as u64 + 1).to_be_bytes());
+    b
+}
+
+/// The places (§1.10): at 256 a removal waits and says how long; a crash
+/// after `purging` is committed, then a start with every place taken, keeps
+/// that record's fence and place, and the count is never 257.
+#[test]
+fn the_places_are_counted_before_anything_is_removed() {
+    let t = Tmp::new("places");
+    let h = hand();
+    let mut s = open(&t, &h);
+    let mut incs = Vec::new();
+    for n in 0..MARKERS_MAX + 1 {
+        let (i, p) = made(&format!("p{n}"), "P", 0);
+        let i = Ident { inc: Inc::mint(inc_bytes(n)), ..i };
+        let p = Page { inc: i.inc, ..p };
+        s.create(&i, &p).unwrap();
+        s.delete(&p.id, By::User, None).unwrap();
+        incs.push(i.inc);
+        if n < MARKERS_MAX - 1 {
+            assert_eq!(s.purge(&i.inc).unwrap(), Purged::Removed { marker: true });
+        }
+    }
+    assert_eq!(s.places(), MARKERS_MAX - 1);
+    // The 256th: crashed after its `purging` is committed.
+    let last = incs[MARKERS_MAX - 1];
+    drop(s);
+    let crash = Box::new(|step: Step, p: &Path| (step == Step::Remove && p.to_string_lossy().contains(".trash")).then_some(Fault::Crash));
+    let mut s = open_with(&t, &h, crash);
+    assert!(matches!(s.purge(&last), Err(StoreError::Crashed)));
+    drop(s);
+    // A restart: every horizon starts again; the record holds its place.
+    h.reboot(5);
+    let mut s = open(&t, &h);
+    assert_eq!(s.gone_of(&last).unwrap().state, GoneState::Purged, "recovery made it a marker");
+    assert_eq!(s.places(), MARKERS_MAX);
+    // The 257th waits, and says how long, on the horizon's clock.
+    let waits = s.purge(&incs[MARKERS_MAX]).unwrap();
+    assert_eq!(waits, Purged::Wait { in_ms: REPLAY_HORIZON_MS });
+    assert_eq!(s.places(), MARKERS_MAX);
+    assert_eq!(s.gone_of(&incs[MARKERS_MAX]).unwrap().state, GoneState::Gone);
+    // When the horizon ends, the markers go at the next check, and it can.
+    h.pass(REPLAY_HORIZON_MS);
+    s.check().unwrap();
+    assert_eq!(s.places(), 0);
+    assert_eq!(s.purge(&incs[MARKERS_MAX]).unwrap(), Purged::Removed { marker: false });
+}
+
+/// The largest marker: the longest folder a create accepts, at its widest
+/// escaping, and nine receipts at their longest. Beside its `cwd` it is at
+/// most 2 KiB, and never larger than its record.
+#[test]
+fn the_largest_marker_is_inside_its_bound() {
+    let t = Tmp::new("marker");
+    let h = hand();
+    let mut s = open(&t, &h);
+    let cwd: String = format!("/{}", "\u{1}".repeat(CWD_MAX - 1));
+    let long = conv(&"c".repeat(64));
+    let (i, p) = made("a", &"T".repeat(80), 1);
+    let owner = Owner { conv: long.clone(), cwd: cwd.clone(), cwd_given: cwd.clone() };
+    let receipt = |did| Receipt {
+        digest: Digest::parse("fedcba9876543210").unwrap(),
+        conv: long.clone(),
+        base: REV_MAX,
+        rev: REV_MAX,
+        did,
+        at_ms: u64::MAX,
+    };
+    let mut p = Page { owner: owner.clone(), rev: REV_MAX, ..p };
+    p.receipts = vec![receipt(Did::Change); 8];
+    let i = Ident {
+        owner,
+        created: Created::Kept { digest: Digest::parse("00112233aabbccdd").unwrap(), conv: long.clone(), at_ms: u64::MAX },
+        ..i
+    };
+    s.create(&i, &p).unwrap();
+    s.delete(&pid("a"), By::Agent, Some(receipt(Did::Delete))).unwrap();
+    let path = t.0.join("pages").join(GONE).join(format!("{}.json", i.inc));
+    let record = std::fs::read(&path).unwrap();
+    assert_eq!(s.purge(&i.inc).unwrap(), Purged::Removed { marker: true });
+    let marker = std::fs::read(&path).unwrap();
+    let cwd_json = serde_json::to_string(&cwd).unwrap().len();
+    let beside = marker.len() - cwd_json;
+    println!(
+        "the largest marker: {} bytes, {beside} beside its cwd ({cwd_json} bytes escaped); its record {} bytes",
+        marker.len(),
+        record.len()
+    );
+    assert!(beside <= MARKER_MAX_BESIDE_CWD, "{beside}");
+    assert!(marker.len() <= record.len());
+    let g: Gone = Gone::parse(&serde_json::from_slice(&marker).unwrap()).unwrap();
+    assert_eq!(g.receipts.len(), 9);
+}
+
+/// Records past their 30 days are removed 15 minutes after the owner's
+/// start, and daily: not at the start, where every horizon has just begun
+/// again and a removal would leave a marker for each.
+#[test]
+fn records_past_their_thirty_days_go_after_the_start() {
+    let t = Tmp::new("expiry");
+    let h = hand();
+    let mut s = open(&t, &h);
+    let (i, p) = made("a", "A", 1);
+    s.create(&i, &p).unwrap();
+    s.delete(&pid("a"), By::User, None).unwrap();
+    drop(s);
+    h.set_wall(WALL0 + cards_spec::page::GONE_MS + 1);
+    h.reboot(0);
+    let mut s = open(&t, &h);
+    assert_eq!(s.gone_of(&i.inc).unwrap().state, GoneState::Gone, "not at the start");
+    h.pass(EXPIRY_AFTER_START_MS - 1);
+    assert!(!s.expiry_due());
+    h.pass(1);
+    assert!(s.expiry_due());
+    s.check().unwrap();
+    // Every horizon this owner gave has ended by then: no marker is left.
+    assert!(s.gone_of(&i.inc).is_none());
+    assert!(!t.0.join(format!("pages/.trash/{}", i.inc)).exists());
+    assert!(!s.expiry_due());
+}
+
+/// The horizon's clock is named, and it is the one that stands still in a
+/// suspend (§5.4).
+#[test]
+fn the_horizon_clock_is_named() {
+    let (id, name) = sys::HORIZON_CLOCK;
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        assert_eq!((id, name), (libc::CLOCK_MONOTONIC, "CLOCK_MONOTONIC"));
+    }
+    if cfg!(target_vendor = "apple") {
+        assert_eq!(name, "CLOCK_UPTIME_RAW");
+    }
+    let a = sys::mono_ms();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert!(sys::mono_ms() >= a + 20);
+}

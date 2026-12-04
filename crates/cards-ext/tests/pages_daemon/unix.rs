@@ -1,0 +1,1093 @@
+//! The cases, the parent they run under, and the listener process.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+const EXE: &str = env!("CARGO_BIN_EXE_cards-ext");
+const SESSION: &str = "20261204-102700-a06f";
+
+fn root() -> PathBuf {
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+}
+
+fn fixture(rel: &str) -> String {
+    fs::read_to_string(root().join("fixtures/pages").join(rel)).unwrap()
+}
+
+pub fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("daemon") => return daemon(Path::new(&args[2])),
+        Some("listener") => return listener(Path::new(&args[2]), &args[3]),
+        Some("hold") => return std::thread::sleep(Duration::from_secs(20)),
+        _ => {}
+    }
+    let filters: Vec<&String> = args.iter().skip(1).filter(|a| !a.starts_with('-')).collect();
+    let wanted = |n: &&str| filters.is_empty() || filters.iter().any(|f| n.contains(f.as_str()));
+    let cases: Vec<(&str, fn())> = CASES.iter().copied().filter(|(n, _)| wanted(n)).collect();
+    let heavy: Vec<(&str, fn())> = HEAVY.iter().copied().filter(|(n, _)| wanted(n)).collect();
+    if std::env::var_os("CARDS_PINNED_DAEMON").is_none() {
+        println!("pages_daemon: pinned_daemon skipped (CARDS_PINNED_DAEMON names no binary)");
+    }
+    println!("running {} cases together, then {} alone", cases.len(), heavy.len());
+    let handles: Vec<_> = cases
+        .into_iter()
+        .map(|(name, f)| {
+            let t = Instant::now();
+            (name, t, std::thread::Builder::new().name(name.into()).spawn(f).unwrap())
+        })
+        .collect();
+    let mut failed = Vec::new();
+    let mut done = |name: &'static str, t: Instant, ok: bool| {
+        println!("case {name} ... {} ({:.1} s)", if ok { "ok" } else { "FAILED" }, t.elapsed().as_secs_f64());
+        if !ok {
+            failed.push(name);
+        }
+    };
+    for (name, t, h) in handles {
+        done(name, t, h.join().is_ok());
+    }
+    // The ones that read many megabytes in the attempt's 2 s, alone.
+    for (name, f) in heavy {
+        let t = Instant::now();
+        done(name, t, std::thread::spawn(f).join().is_ok());
+    }
+    if !failed.is_empty() {
+        println!("failed: {failed:?}");
+        std::process::exit(101);
+    }
+    println!("test result: ok");
+}
+
+// ── The setups ────────────────────────────────────────────────────────────
+
+/// A home of its own, with `<base>/plugins/cards` the plugin's folder.
+struct Home {
+    dir: PathBuf,
+}
+
+impl Home {
+    fn new(name: &str) -> Home {
+        let dir = std::env::temp_dir().join(format!("cards-pages-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let dir = fs::canonicalize(&dir).unwrap();
+        let h = Home { dir };
+        for d in [h.base(), h.run(), h.base().join("plugins/cards"), h.project()] {
+            fs::create_dir_all(&d).unwrap();
+        }
+        fs::set_permissions(h.run(), fs::Permissions::from_mode(0o700)).unwrap();
+        h
+    }
+
+    fn base(&self) -> PathBuf {
+        self.dir.join(".synaps-cli")
+    }
+
+    fn run(&self) -> PathBuf {
+        self.base().join("run")
+    }
+
+    fn plugin(&self) -> String {
+        self.base().join("plugins/cards").to_string_lossy().into_owned()
+    }
+
+    fn project(&self) -> PathBuf {
+        self.dir.join("Projects/x")
+    }
+
+    fn cwd(&self) -> String {
+        self.project().to_string_lossy().into_owned()
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+/// A record the parent writes: `pid: None` is the parent's own pid.
+fn record(dir: &Path, stem: &str, profile: Option<&str>, answer: &str) -> Value {
+    json!({ "dir": dir, "stem": stem, "profile": profile, "answer": answer, "generation": 1, "protocol": 3, "at_ms": 0 })
+}
+
+fn plan(home: &Home, records: Vec<Value>, steps: Vec<Value>) -> Value {
+    json!({ "home": home.dir, "plugin_root": home.plugin(), "records": records, "steps": steps, "out": home.dir.join("events.jsonl") })
+}
+
+fn call(input: Value, cwd: &str) -> Value {
+    json!({ "call": 0, "input": input, "cwd": cwd })
+}
+
+fn make(id: &str) -> Value {
+    json!({ "page": id, "title": "Notes", "ops": [{ "op": "put", "id": "m", "kind": "markdown", "body": { "text": "hi" } }] })
+}
+
+/// Run the parent on a plan to its end: the events it logged.
+fn run(plan: &Value) -> Vec<Value> {
+    let path = PathBuf::from(plan["home"].as_str().unwrap()).join("plan.json");
+    fs::write(&path, plan.to_string()).unwrap();
+    let _ = fs::remove_file(plan["out"].as_str().unwrap());
+    let me = std::env::current_exe().unwrap();
+    let mut child = Command::new(me).arg("daemon").arg(&path).stdin(Stdio::null()).spawn().unwrap();
+    let start = Instant::now();
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(150), "the parent didn't finish");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    events(plan)
+}
+
+fn events(plan: &Value) -> Vec<Value> {
+    let out = fs::read_to_string(plan["out"].as_str().unwrap()).unwrap_or_default();
+    // A line a listener thread was writing as the parent exited is cut: it
+    // is the last, and only a hello's.
+    out.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
+fn calls(ev: &[Value]) -> Vec<&Value> {
+    ev.iter().filter(|e| e["ev"] == "call").collect()
+}
+
+fn text(e: &Value) -> &str {
+    e["text"].as_str().unwrap()
+}
+
+fn ok(e: &Value) -> bool {
+    e["ok"] == true
+}
+
+/// Everything under a folder: path, inode, size, mode, mtime and bytes.
+/// A file's inode, size, mode, mtime (s, ns) and bytes.
+type Seen = BTreeMap<String, (u64, u64, u32, i64, i64, Vec<u8>)>;
+
+fn snapshot(dir: &Path) -> Seen {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            let m = fs::symlink_metadata(&p).unwrap();
+            let bytes = if m.is_file() { fs::read(&p).unwrap() } else { Vec::new() };
+            out.insert(
+                p.strip_prefix(dir).unwrap().to_string_lossy().into_owned(),
+                (m.ino(), m.size(), m.mode(), m.mtime(), m.mtime_nsec(), bytes),
+            );
+            if m.is_dir() {
+                stack.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// A profile's store as a stale daemon's would be: a page, a lock.
+fn stale_store(home: &Home, profile: &str) -> PathBuf {
+    let pages = home.base().join(profile).join("pages");
+    fs::create_dir_all(pages.join("old-page/data")).unwrap();
+    for d in [home.base().join(profile), pages.clone(), pages.join("old-page"), pages.join("old-page/data")] {
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::write(
+        pages.join("store.json"),
+        json!({ "format": 1, "store": "st-00112233445566778899aabbccddeeff", "profile": profile, "created_ms": 1 }).to_string(),
+    )
+    .unwrap();
+    fs::write(pages.join(".lock"), "").unwrap();
+    fs::write(pages.join("old-page/page.json"), "{\"not\":\"read\"}").unwrap();
+    pages
+}
+
+/// The stale store is byte for byte and inode for inode as it was, and
+/// its lock can be taken.
+fn untouched(pages: &Path, before: &Seen) {
+    assert_eq!(&snapshot(pages), before, "the stale profile's store changed");
+    let lock = File::open(pages.join(".lock")).unwrap();
+    lock.try_lock().expect("the stale store's lock is free");
+}
+
+fn closed(e: &Value, why: &str) {
+    assert!(!ok(e), "{e}");
+    let t = text(e);
+    assert!(t.starts_with("cards_page: pages need"), "{t}");
+    assert!(t.contains(why), "{t:?} doesn't say {why:?}");
+    assert!(t.ends_with("Nothing was made"), "{t}");
+}
+
+// ── The cases ─────────────────────────────────────────────────────────────
+
+const CASES: &[(&str, fn())] = &[
+    ("off_is_todays_initialize_byte_for_byte", off_is_todays_initialize_byte_for_byte),
+    ("no_home_no_tool", no_home_no_tool),
+    ("default_profile", default_profile),
+    ("named_profile", named_profile),
+    ("moved_base", moved_base),
+    ("moved_run_folder", moved_run_folder),
+    ("moved_base_and_run_folder", moved_base_and_run_folder),
+    ("moved_base_default_run_folder", moved_base_default_run_folder),
+    ("project_copy_without_users", project_copy_without_users),
+    ("project_copy_beside_users", project_copy_beside_users),
+    ("users_copy_through_a_link", users_copy_through_a_link),
+    ("no_record_at_all", no_record_at_all),
+    ("two_cards_processes_one_store", two_cards_processes_one_store),
+    ("reused_pid_alone", reused_pid_alone),
+    ("reused_pid_beside_the_parents", reused_pid_beside_the_parents),
+    ("parents_record_late_8s", parents_record_late_8s),
+    ("parents_record_late_70s", parents_record_late_70s),
+    ("moved_run_folder_dead_record_closed_for_good", moved_run_folder_dead_record_closed_for_good),
+    ("another_daemon_answers", another_daemon_answers),
+    ("welcome_a_generation_on_then_next_attempt", welcome_a_generation_on_then_next_attempt),
+    ("listener_not_the_parent", listener_not_the_parent),
+    ("unknown_protocol", unknown_protocol),
+    ("initialize_never_waits", initialize_never_waits),
+    ("parent_gone_after_the_proof", parent_gone_after_the_proof),
+    ("in_process", in_process),
+    ("hello_is_the_fixture", hello_is_the_fixture),
+    ("pinned_daemon", pinned_daemon),
+];
+
+const HEAVY: &[(&str, fn())] = &[
+    ("welcome_of_5000_sessions_in_bounded_memory", welcome_of_5000_sessions_in_bounded_memory),
+    ("welcome_over_the_frame_limit", welcome_over_the_frame_limit),
+];
+
+/// With `pages` off, `initialize` is main's (7a63f79), byte for byte:
+/// absent, false or "off", with blocks on or off.
+fn off_is_todays_initialize_byte_for_byte() {
+    let want: Value = serde_json::from_str(&fixture("initialize-off.json")).unwrap();
+    let home = Home::new("off");
+    for (name, config) in
+        [("default", json!({})), ("default", json!({ "pages": false })), ("blocks", json!({ "blocks": true, "pages": "off" }))]
+    {
+        let mut c = Ext::spawn(&home, Some(&home.dir));
+        let raw = c.request_raw("initialize", init_params(&home.plugin(), config));
+        assert_eq!(raw, want[name].as_str().unwrap(), "{name}");
+    }
+    assert!(!home.base().join("pages").exists());
+}
+
+/// No `HOME`: the tool isn't declared (check 1).
+fn no_home_no_tool() {
+    let home = Home::new("nohome");
+    let mut c = Ext::spawn(&home, None);
+    let raw = c.request_raw("initialize", init_params(&home.plugin(), json!({ "pages": true })));
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    let names: Vec<&str> = v["result"]["capabilities"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["ui"]);
+}
+
+fn default_profile() {
+    let home = Home::new("default");
+    let cwd = home.cwd();
+    let ev = run(&plan(&home, vec![record(&home.run(), "daemon", None, "welcome")], vec![json!({ "init": 0 }), call(make("notes"), &cwd)]));
+    let c = calls(&ev);
+    assert!(ok(c[0]), "{}", c[0]);
+    assert!(text(c[0]).starts_with("ok notes r1 base="), "{}", text(c[0]));
+    assert!(home.base().join("pages/notes/page.json").is_file());
+    let m = fs::metadata(home.base().join("pages")).unwrap();
+    assert_eq!(m.mode() & 0o777, 0o700);
+    assert_eq!(fs::metadata(home.base().join("pages/notes/page.json")).unwrap().mode() & 0o777, 0o600);
+}
+
+fn named_profile() {
+    let home = Home::new("named");
+    let cwd = home.cwd();
+    let ev = run(&plan(
+        &home,
+        vec![record(&home.run(), "daemon-work", Some("work"), "welcome")],
+        vec![json!({ "init": 0 }), call(make("notes"), &cwd)],
+    ));
+    assert!(ok(calls(&ev)[0]), "{}", calls(&ev)[0]);
+    assert!(home.base().join("work/pages/notes/page.json").is_file());
+    assert!(!home.base().join("pages").exists());
+}
+
+fn check2_moved(home: &Home) -> Value {
+    let moved = home.dir.join("data/synaps/plugins/cards");
+    fs::create_dir_all(&moved).unwrap();
+    json!(moved)
+}
+
+fn moved_base() {
+    let home = Home::new("movedbase");
+    let mut p = plan(&home, vec![], vec![json!({ "init": 0 }), call(make("notes"), &home.cwd())]);
+    let moved_run = home.dir.join("data/synaps/run");
+    fs::create_dir_all(&moved_run).unwrap();
+    fs::set_permissions(&moved_run, fs::Permissions::from_mode(0o700)).unwrap();
+    p["records"] = json!([record(&moved_run, "daemon", None, "welcome")]);
+    p["plugin_root"] = check2_moved(&home);
+    let ev = run(&p);
+    closed(calls(&ev)[0], "This one loads its plugins from ~/data/synaps/plugins, not ~/.synaps-cli/plugins");
+    assert!(!home.base().join("pages").exists());
+}
+
+fn moved_run_folder() {
+    let home = Home::new("movedrun");
+    let moved_run = home.dir.join("xdg/synaps");
+    fs::create_dir_all(&moved_run).unwrap();
+    fs::set_permissions(&moved_run, fs::Permissions::from_mode(0o700)).unwrap();
+    let ev = run(&plan(
+        &home,
+        vec![record(&moved_run, "daemon", None, "welcome")],
+        vec![json!({ "init": 0 }), call(make("notes"), &home.cwd())],
+    ));
+    closed(calls(&ev)[0], "no record in ~/.synaps-cli/run names this one");
+    assert!(!home.base().join("pages").exists());
+}
+
+fn moved_base_and_run_folder() {
+    let home = Home::new("movedboth");
+    let moved_run = home.dir.join("data/synaps/run");
+    fs::create_dir_all(&moved_run).unwrap();
+    fs::set_permissions(&moved_run, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut p =
+        plan(&home, vec![record(&moved_run, "daemon", None, "welcome")], vec![json!({ "init": 0 }), call(make("notes"), &home.cwd())]);
+    p["plugin_root"] = check2_moved(&home);
+    let ev = run(&p);
+    closed(calls(&ev)[0], "loads its plugins from ~/data/synaps/plugins");
+    assert!(!home.base().join("pages").exists());
+}
+
+/// A moved base, its run folder pointed back at the default one: the right
+/// daemon and the wrong folder for its profiles. Check 2 refuses.
+fn moved_base_default_run_folder() {
+    let home = Home::new("movedbasedefrun");
+    let mut p =
+        plan(&home, vec![record(&home.run(), "daemon", None, "welcome")], vec![json!({ "init": 0 }), call(make("notes"), &home.cwd())]);
+    p["plugin_root"] = check2_moved(&home);
+    let ev = run(&p);
+    closed(calls(&ev)[0], "loads its plugins from ~/data/synaps/plugins");
+    assert!(!home.base().join("pages").exists());
+}
+
+fn project_copy(beside: bool) {
+    let home = Home::new(if beside { "projbeside" } else { "projalone" });
+    let copy = home.project().join(".synaps/plugins/cards");
+    fs::create_dir_all(&copy).unwrap();
+    if !beside {
+        fs::remove_dir_all(home.base().join("plugins/cards")).unwrap();
+    }
+    let mut p =
+        plan(&home, vec![record(&home.run(), "daemon", None, "welcome")], vec![json!({ "init": 0 }), call(make("notes"), &home.cwd())]);
+    p["plugin_root"] = json!(copy);
+    let ev = run(&p);
+    let e = calls(&ev)[0];
+    assert!(!ok(e));
+    assert_eq!(
+        text(e),
+        "cards_page: pages need the cards installed for the user (~/.synaps-cli/plugins/cards). This chat runs a project's copy, \
+         ~/Projects/x/.synaps/plugins/cards, and that copy takes the user's place while it is there. Nothing was made"
+    );
+    assert!(!home.base().join("pages").exists());
+}
+
+fn project_copy_without_users() {
+    project_copy(false)
+}
+
+fn project_copy_beside_users() {
+    project_copy(true)
+}
+
+/// `<base>/plugins/cards` a link to a checkout: the text is compared, not
+/// where it leads.
+fn users_copy_through_a_link() {
+    let home = Home::new("link");
+    let checkout = home.dir.join("src/synaps-cards");
+    fs::create_dir_all(&checkout).unwrap();
+    fs::remove_dir_all(home.base().join("plugins/cards")).unwrap();
+    std::os::unix::fs::symlink(&checkout, home.base().join("plugins/cards")).unwrap();
+    let ev = run(&plan(
+        &home,
+        vec![record(&home.run(), "daemon", None, "welcome")],
+        vec![json!({ "init": 0 }), call(make("notes"), &home.cwd())],
+    ));
+    assert!(ok(calls(&ev)[0]), "{}", calls(&ev)[0]);
+    // And the resolved path, given as the plugin root, isn't the base's.
+    let mut p =
+        plan(&home, vec![record(&home.run(), "daemon", None, "welcome")], vec![json!({ "init": 0 }), call(make("other"), &home.cwd())]);
+    p["plugin_root"] = json!(checkout);
+    let ev = run(&p);
+    closed(calls(&ev)[0], "loads its plugins from ~/src");
+}
+
+fn no_record_at_all() {
+    let home = Home::new("norecord");
+    let ev = run(&plan(&home, vec![], vec![json!({ "init": 0 }), call(make("notes"), &home.cwd())]));
+    closed(calls(&ev)[0], "no record in ~/.synaps-cli/run names this one");
+    assert!(!home.base().join("pages").exists());
+}
+
+/// Two cards processes on one store: the second writes nothing and says
+/// who owns it, and takes over within 5 s of the first stopping.
+fn two_cards_processes_one_store() {
+    let home = Home::new("two");
+    let cwd = home.cwd();
+    let ev = run(&plan(
+        &home,
+        vec![record(&home.run(), "daemon", None, "welcome")],
+        vec![
+            json!({ "spawn": 1 }),
+            json!({ "init": 0 }),
+            json!({ "init": 1 }),
+            call(make("one"), &cwd),
+            json!({ "call": 1, "input": make("two"), "cwd": cwd }),
+            json!({ "kill": 0 }),
+            json!({ "sleep": 5600 }),
+            json!({ "call": 1, "input": make("two"), "cwd": cwd }),
+        ],
+    ));
+    let c = calls(&ev);
+    let first_pid = ev.iter().find(|e| e["ev"] == "pid" && e["child"] == 0).unwrap()["pid"].as_u64().unwrap();
+    assert!(ok(c[0]), "{}", c[0]);
+    assert_eq!(text(c[1]), format!("cards_page: another cards process owns this profile's pages (pid {first_pid})"));
+    // Nothing was written then: the takeover's call makes it, at r1.
+    assert!(ok(c[2]), "{}", c[2]);
+    assert!(text(c[2]).starts_with("ok two r1 base="), "{}", text(c[2]));
+    assert!(!text(c[2]).contains("already applied"), "{}", text(c[2]));
+}
+
+/// Proof case 1, alone: a dead daemon's record of another profile names
+/// the parent's pid. Closed, and nothing of that profile's store touched.
+fn reused_pid_alone() {
+    let home = Home::new("reusedalone");
+    let stale = stale_store(&home, "old");
+    let before = snapshot(&stale);
+    let ev = run(&plan(
+        &home,
+        vec![record(&home.run(), "daemon-old", Some("old"), "none")],
+        vec![json!({ "init": 0 }), call(make("notes"), &home.cwd())],
+    ));
+    closed(calls(&ev)[0], "daemon-old.json names this process, but nothing answers on daemon-old.sock. That record is a dead daemon's");
+    untouched(&stale, &before);
+    assert!(!home.base().join("pages").exists());
+}
+
+/// Proof case 1, beside the parent's own: the parent's is proven, and its
+/// store is the one opened.
+fn reused_pid_beside_the_parents() {
+    let home = Home::new("reusedbeside");
+    let stale = stale_store(&home, "old");
+    let before = snapshot(&stale);
+    let ev = run(&plan(
+        &home,
+        vec![record(&home.run(), "daemon-old", Some("old"), "none"), record(&home.run(), "daemon", None, "welcome")],
+        vec![json!({ "init": 0 }), call(make("notes"), &home.cwd())],
+    ));
+    assert!(ok(calls(&ev)[0]), "{}", calls(&ev)[0]);
+    assert!(home.base().join("pages/notes").is_dir());
+    untouched(&stale, &before);
+}
+
+/// Proof case 2: that dead record, and the parent's own only after `at`.
+fn late(name: &str, at_ms: u64) {
+    let home = Home::new(name);
+    let stale = stale_store(&home, "old");
+    let before = snapshot(&stale);
+    let mut own = record(&home.run(), "daemon", None, "welcome");
+    own["at_ms"] = json!(at_ms);
+    let cwd = home.cwd();
+    let ev = run(&plan(
+        &home,
+        vec![record(&home.run(), "daemon-old", Some("old"), "none"), own],
+        vec![
+            json!({ "init": 0 }),
+            json!({ "at": 1000 }),
+            call(make("early"), &cwd),
+            json!({ "at": at_ms + 1500 }),
+            call(make("late"), &cwd),
+        ],
+    ));
+    let c = calls(&ev);
+    closed(c[0], "daemon-old.json names this process");
+    untouched(&stale, &before);
+    assert!(ok(c[1]), "{}", c[1]);
+    assert!(home.base().join("pages/late").is_dir());
+    assert!(!home.base().join("pages/early").exists());
+    untouched(&stale, &before);
+}
+
+fn parents_record_late_8s() {
+    late("late8", 8000)
+}
+
+/// Past discovery's minute: proven at the next call.
+fn parents_record_late_70s() {
+    late("late70", 70_000)
+}
+
+/// Proof case 3: the parent keeps its record elsewhere; only the dead one
+/// is under the default folder. Closed for good, and says why.
+fn moved_run_folder_dead_record_closed_for_good() {
+    let home = Home::new("movedrundead");
+    let stale = stale_store(&home, "old");
+    let before = snapshot(&stale);
+    let elsewhere = home.dir.join("xdg/synaps");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o700)).unwrap();
+    let cwd = home.cwd();
+    let ev = run(&plan(
+        &home,
+        vec![record(&home.run(), "daemon-old", Some("old"), "none"), record(&elsewhere, "daemon", None, "welcome")],
+        vec![json!({ "init": 0 }), call(make("a"), &cwd), json!({ "sleep": 2500 }), call(make("b"), &cwd)],
+    ));
+    for e in calls(&ev) {
+        closed(e, "daemon-old.json names this process, but nothing answers on daemon-old.sock");
+    }
+    untouched(&stale, &before);
+    assert!(!home.base().join("pages").exists());
+}
+
+fn another_daemon_answers() {
+    let home = Home::new("another");
+    let ev =
+        run(&plan(&home, vec![record(&home.run(), "daemon", None, "other")], vec![json!({ "init": 0 }), call(make("notes"), &home.cwd())]));
+    let parent = ev.iter().find(|e| e["ev"] == "parent").unwrap()["pid"].as_u64().unwrap();
+    let e = calls(&ev)[0];
+    closed(e, &format!("which isn't this chat's daemon (pid {parent})"));
+    assert!(text(e).contains("daemon.sock answers as pid "), "{}", text(e));
+    assert!(!home.base().join("pages").exists());
+}
+
+fn welcome_a_generation_on_then_next_attempt() {
+    let home = Home::new("generation");
+    let mut r = record(&home.run(), "daemon", None, "welcome");
+    r["welcome_generation"] = json!(2);
+    let mut fixed = r.clone();
+    fixed["generation"] = json!(2);
+    let cwd = home.cwd();
+    let ev = run(&plan(
+        &home,
+        vec![r],
+        vec![json!({ "init": 0 }), call(make("a"), &cwd), json!({ "record": fixed }), json!({ "sleep": 2200 }), call(make("b"), &cwd)],
+    ));
+    let c = calls(&ev);
+    closed(c[0], "this one is restarting (its record says generation 1, and it answers 2). Try again in a moment");
+    assert!(ok(c[1]), "{}", c[1]);
+}
+
+/// A listener that claims the parent's pid in its `welcome`, from another
+/// process: the peer's pid, where the platform gives it, refuses it.
+fn listener_not_the_parent() {
+    let home = Home::new("forged");
+    let ev = run(&plan(
+        &home,
+        vec![record(&home.run(), "daemon", None, "forged")],
+        vec![json!({ "init": 0 }), call(make("notes"), &home.cwd())],
+    ));
+    let e = calls(&ev)[0];
+    if cfg!(any(target_os = "linux", target_os = "android", target_vendor = "apple")) {
+        closed(e, "which isn't this chat's daemon");
+        assert!(!home.base().join("pages").exists());
+    }
+}
+
+fn unknown_protocol() {
+    let home = Home::new("protocol");
+    let mut r = record(&home.run(), "daemon", None, "welcome");
+    r["protocol"] = json!(4);
+    let ev = run(&plan(&home, vec![r], vec![json!({ "init": 0 }), call(make("notes"), &home.cwd())]));
+    closed(calls(&ev)[0], "this cards doesn't know daemon protocol 4");
+    assert!(ev.iter().all(|e| e["ev"] != "hello"), "a hello was sent at an unknown protocol");
+}
+
+/// 5,000 sessions, and then 8 MiB of them: proven, and the process's peak
+/// memory doesn't grow with the frame. (A debug build reads 8 MiB inside
+/// the attempt's 2 s; the frame limit itself is `page::proof`'s test.)
+fn welcome_of_5000_sessions_in_bounded_memory() {
+    let mut peaks = Vec::new();
+    for (name, sessions) in [("s5000", 5000), ("s8m", 28_000)] {
+        let home = Home::new(name);
+        let mut r = record(&home.run(), "daemon", None, "welcome");
+        r["sessions"] = json!(sessions);
+        let ev = run(&plan(
+            &home,
+            vec![r],
+            vec![json!({ "init": 0 }), json!({ "sleep": 2500 }), call(make("notes"), &home.cwd()), json!({ "mem": 0 })],
+        ));
+        assert!(ok(calls(&ev)[0]), "{}", calls(&ev)[0]);
+        let sent = ev.iter().filter(|e| e["ev"] == "welcome").map(|e| e["bytes"].as_u64().unwrap()).max().unwrap();
+        let hwm = ev.iter().find(|e| e["ev"] == "mem").unwrap()["hwm_kb"].as_u64().unwrap();
+        println!("welcome_of_{sessions}_sessions: {sent} bytes sent, peak {hwm} KiB");
+        peaks.push((sent, hwm));
+    }
+    let ((small, p0), (big, p1)) = (peaks[0], peaks[1]);
+    assert!(big > 7 << 20 && small < 2 << 20, "{peaks:?}");
+    if cfg!(target_os = "linux") {
+        assert!(p1 <= p0 + 1024, "the peak grew from {p0} KiB to {p1} KiB with a welcome {} KiB larger", (big - small) / 1024);
+    }
+}
+
+fn welcome_over_the_frame_limit() {
+    let home = Home::new("overframe");
+    let mut r = record(&home.run(), "daemon", None, "welcome");
+    r["sessions"] = json!(240_000);
+    let ev = run(&plan(&home, vec![r], vec![json!({ "init": 0 }), json!({ "sleep": 2500 }), call(make("notes"), &home.cwd())]));
+    let sent = ev.iter().find(|e| e["ev"] == "welcome").map(|e| e["bytes"].as_u64().unwrap());
+    let e = calls(&ev)[0];
+    assert!(!ok(e), "{e} (sent {sent:?})");
+    // Past 64 MiB, or past the 2 s it has to get there: either fails it.
+    // (`page::proof`'s tests read past a smaller limit at once.)
+    assert!(
+        text(e).contains("answered a frame over 67108864 bytes, not a welcome") || text(e).contains("didn't answer with a welcome in 2 s"),
+        "{}",
+        text(e)
+    );
+}
+
+/// `initialize` is answered in its usual time with no daemon socket at all.
+fn initialize_never_waits() {
+    let home = Home::new("nowait");
+    let ev = run(&plan(&home, vec![record(&home.run(), "daemon", None, "silent")], vec![json!({ "init": 0 })]));
+    let ms = ev.iter().find(|e| e["ev"] == "init").unwrap()["ms"].as_u64().unwrap();
+    assert!(ms < 500, "initialize took {ms} ms");
+    let ev = run(&plan(&home, vec![], vec![json!({ "init": 0 })]));
+    let ms = ev.iter().find(|e| e["ev"] == "init").unwrap()["ms"].as_u64().unwrap();
+    assert!(ms < 500, "initialize took {ms} ms");
+}
+
+/// The parent gone after the proof: the owner stops, frees the lock, exits.
+fn parent_gone_after_the_proof() {
+    let home = Home::new("orphan");
+    let ev = run(&plan(
+        &home,
+        vec![record(&home.run(), "daemon", None, "welcome")],
+        vec![json!({ "init": 0 }), call(make("notes"), &home.cwd()), json!({ "exit": true })],
+    ));
+    assert!(ok(calls(&ev)[0]));
+    let pid = ev.iter().find(|e| e["ev"] == "pid").unwrap()["pid"].as_u64().unwrap();
+    let start = Instant::now();
+    let alive = || Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().unwrap().success();
+    while alive() {
+        assert!(start.elapsed() < Duration::from_secs(8), "cards-ext {pid} still runs after its parent left");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    println!("parent_gone_after_the_proof: cards-ext exited {:.1} s after its parent", start.elapsed().as_secs_f64());
+    let lock = File::open(home.base().join("pages/.lock")).unwrap();
+    lock.try_lock().expect("the lock is free once the owner exits");
+}
+
+/// Started straight under this test, whose argv says no `daemon`: on Linux
+/// the refusal says in-process.
+fn in_process() {
+    let home = Home::new("inproc");
+    let mut c = Ext::spawn(&home, Some(&home.dir));
+    c.request_raw("initialize", init_params(&home.plugin(), json!({ "pages": true })));
+    let (ok, t) = c.call(&make("notes"), &home.cwd());
+    assert!(!ok);
+    if cfg!(target_os = "linux") {
+        assert_eq!(t, "cards_page: pages need the Synaps daemon, and this chat runs in-process. Nothing was made");
+    } else {
+        assert!(t.starts_with("cards_page: pages need"), "{t}");
+    }
+}
+
+/// The `hello` cards sends is the fixture's, but for its uuid and version.
+fn hello_is_the_fixture() {
+    let home = Home::new("hello");
+    let ev = run(&plan(
+        &home,
+        vec![record(&home.run(), "daemon", None, "welcome")],
+        vec![json!({ "init": 0 }), call(make("notes"), &home.cwd())],
+    ));
+    let line = ev.iter().find(|e| e["ev"] == "hello").unwrap()["line"].as_str().unwrap().to_string();
+    assert!(line.ends_with('\n'));
+    let mut v: Value = serde_json::from_str(&line).unwrap();
+    let uuid = v["client"]["instance"].as_str().unwrap().to_string();
+    assert_eq!(uuid.len(), 36);
+    assert_eq!(&uuid[14..15], "4");
+    v["client"]["instance"] = json!("00000000-0000-4000-8000-000000000000");
+    v["client_version"] = json!("cards VERSION");
+    let want: Value = serde_json::from_str(&fixture("daemon/hello.json")).unwrap();
+    assert_eq!(v, want);
+    assert_eq!(line.matches('\n').count(), 1);
+}
+
+/// One run under the pinned daemon itself (`CARDS_PINNED_DAEMON`): this
+/// plugin installed in a home of its own, the daemon started there, and
+/// the store made by the proof.
+fn pinned_daemon() {
+    let Some(bin) = std::env::var_os("CARDS_PINNED_DAEMON") else { return };
+    let home = Home::new("pinned");
+    let plugin = home.base().join("plugins/cards");
+    fs::remove_dir_all(&plugin).unwrap();
+    fs::create_dir_all(plugin.join(".synaps-plugin")).unwrap();
+    let manifest: Value = serde_json::from_str(&fs::read_to_string(root().join(".synaps-plugin/plugin.json")).unwrap()).unwrap();
+    let mut manifest = manifest;
+    manifest["extension"]["command"] = json!(EXE);
+    manifest["extension"]["args"] = json!([]);
+    fs::write(plugin.join(".synaps-plugin/plugin.json"), manifest.to_string()).unwrap();
+    let mut daemon = Command::new(&bin)
+        .args(["daemon", "start", "--foreground", "--idle-exit", "20"])
+        .env_clear()
+        .env("HOME", &home.dir)
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("SYNAPS_EXTENSION_CARDS_PAGES", "true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(File::create(home.dir.join("daemon.log")).unwrap())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let store = home.base().join("pages/store.json");
+    while !store.exists() && start.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let made = store.exists();
+    let lock_held = File::open(home.base().join("pages/.lock")).map(|f| f.try_lock().is_err()).unwrap_or(false);
+    let _ = Command::new(&bin).args(["daemon", "stop"]).env("HOME", &home.dir).status();
+    let _ = daemon.wait();
+    let log = fs::read_to_string(home.dir.join("daemon.log")).unwrap_or_default();
+    assert!(made, "the proof under the pinned daemon made no store; its log:\n{log}");
+    assert!(lock_held, "the owner didn't hold the store's lock");
+    println!("pinned_daemon: proven under {}, store made in {:.1} s", Path::new(&bin).display(), start.elapsed().as_secs_f64());
+}
+
+// ── The extension, as the host starts it ──────────────────────────────────
+
+struct Ext {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next: u64,
+}
+
+fn init_params(plugin_root: &str, config: Value) -> Value {
+    json!({ "synaps_version": "0.13.0", "extension_protocol_version": 1, "plugin_id": "cards", "plugin_root": plugin_root, "config": config, "features": [] })
+}
+
+impl Ext {
+    /// In a cleared environment with the host's five variables (§1.3).
+    fn spawn(home: &Home, home_var: Option<&Path>) -> Ext {
+        let mut cmd = Command::new(EXE);
+        cmd.env_clear().env("PATH", std::env::var_os("PATH").unwrap_or_default()).env("LANG", "C.UTF-8").env("TERM", "dumb");
+        cmd.env("XDG_RUNTIME_DIR", home.dir.join("xdg"));
+        if let Some(h) = home_var {
+            cmd.env("HOME", h);
+        }
+        let mut child = cmd.current_dir(&home.dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        Ext { child, stdin, stdout, next: 1 }
+    }
+
+    fn request_raw(&mut self, method: &str, params: Value) -> String {
+        let id = self.next;
+        self.next += 1;
+        let body = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string();
+        write!(self.stdin, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        self.stdin.flush().unwrap();
+        let mut len = 0;
+        loop {
+            let mut line = String::new();
+            assert!(self.stdout.read_line(&mut line).unwrap() > 0, "cards-ext closed its output");
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(n) = line.strip_prefix("Content-Length: ") {
+                len = n.parse().unwrap();
+            }
+        }
+        let mut body = vec![0; len];
+        self.stdout.read_exact(&mut body).unwrap();
+        String::from_utf8(body).unwrap()
+    }
+
+    fn call(&mut self, input: &Value, cwd: &str) -> (bool, String) {
+        let raw = self.request_raw("tool.call", json!({ "name": "page", "input": input, "session_id": SESSION, "cwd": cwd }));
+        let v: Value = serde_json::from_str(&raw).unwrap();
+        match v.get("result") {
+            Some(r) => (true, r["content"].as_str().unwrap().to_string()),
+            None => (false, v["error"]["message"].as_str().unwrap().to_string()),
+        }
+    }
+}
+
+impl Drop for Ext {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+// ── The parent ────────────────────────────────────────────────────────────
+
+struct Log {
+    out: Mutex<File>,
+    start: Instant,
+}
+
+impl Log {
+    fn ev(&self, mut v: Value) {
+        v["t"] = json!(self.start.elapsed().as_millis() as u64);
+        let line = format!("{v}\n");
+        let mut f = self.out.lock().unwrap();
+        f.write_all(line.as_bytes()).unwrap();
+    }
+}
+
+/// The pinned daemon's `welcome`, as this parent says it.
+fn welcome(pid: u32, profile: Option<&str>, generation: u64, sessions: u64) -> String {
+    let raw = fixture("daemon/welcome.json");
+    let mut s = raw.trim_end().to_string();
+    s = s.replacen("\"pid\":1793052", &format!("\"pid\":{pid}"), 1);
+    s = s.replacen("\"profile\":null", &format!("\"profile\":{}", json!(profile)), 1);
+    s = s.replacen("\"generation\":1", &format!("\"generation\":{generation}"), 1);
+    if sessions > 0 {
+        let one = |i: u64| {
+            json!({ "id": format!("20261204-1027{:02}-{:04x}", i % 60, i % 65536), "name": null, "cwd": "/home/u/Projects/a-rather-long-project-name/and/a/subfolder", "model": "claude-opus-4", "clients": 0, "state": "idle", "created_at": "2026-12-04T15:27:42.518409509Z", "pinned": false, "title": "Some session title that runs a little long, as titles do" })
+                .to_string()
+        };
+        let list: Vec<String> = (0..sessions).map(one).collect();
+        s = s.replacen("\"sessions\":[]", &format!("\"sessions\":[{}]", list.join(",")), 1);
+    }
+    s.push('\n');
+    s
+}
+
+fn write_record(r: &Value, parent: u32) {
+    let dir = PathBuf::from(r["dir"].as_str().unwrap());
+    let stem = r["stem"].as_str().unwrap();
+    let pid = r["pid"].as_u64().map_or(parent, |p| p as u32);
+    let rec = json!({
+        "pid": pid, "protocol_version": r["protocol"], "daemon_version": "0.13.0", "profile": r["profile"],
+        "started_at": "2026-12-04T15:27:42.518409509Z", "socket": dir.join(format!("{stem}.sock")), "exe": "/usr/bin/synaps",
+        "generation": r["generation"],
+    });
+    let tmp = dir.join(format!(".{stem}.json.tmp"));
+    fs::write(&tmp, serde_json::to_string_pretty(&rec).unwrap()).unwrap();
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::rename(&tmp, dir.join(format!("{stem}.json"))).unwrap();
+}
+
+/// Serve a record's socket as its `answer` says.
+fn serve(r: &Value, parent: u32, log: &Arc<Log>, held: &mut Vec<Child>) {
+    let dir = PathBuf::from(r["dir"].as_str().unwrap());
+    let stem = r["stem"].as_str().unwrap();
+    let sock = dir.join(format!("{stem}.sock"));
+    let profile = r["profile"].as_str().map(str::to_string);
+    let generation = r["welcome_generation"].as_u64().unwrap_or(r["generation"].as_u64().unwrap());
+    let sessions = r["sessions"].as_u64().unwrap_or(0);
+    match r["answer"].as_str().unwrap() {
+        "none" => {}
+        "welcome" | "silent" => {
+            let _ = fs::remove_file(&sock);
+            let l = UnixListener::bind(&sock).unwrap();
+            let silent = r["answer"] == "silent";
+            let w = welcome(parent, profile.as_deref(), generation, sessions);
+            let log = log.clone();
+            std::thread::spawn(move || {
+                for s in l.incoming() {
+                    let Ok(mut s) = s else { continue };
+                    let log = log.clone();
+                    let w = w.clone();
+                    std::thread::spawn(move || {
+                        let mut line = String::new();
+                        let _ = BufReader::new(&s).read_line(&mut line);
+                        log.ev(json!({ "ev": "hello", "line": line }));
+                        if silent {
+                            std::thread::sleep(Duration::from_secs(5));
+                            return;
+                        }
+                        let n = s.write_all(w.as_bytes()).map(|()| w.len()).unwrap_or(0);
+                        log.ev(json!({ "ev": "welcome", "bytes": n }));
+                    });
+                }
+            });
+        }
+        "other" | "forged" => {
+            // Another process: it says its own pid ("other") or the
+            // parent's ("forged").
+            let _ = fs::remove_file(&sock);
+            let wfile = dir.join(format!(".{stem}.welcome"));
+            let pid = if r["answer"] == "forged" { parent } else { 0 };
+            fs::write(&wfile, welcome(pid, profile.as_deref(), generation, sessions)).unwrap();
+            let me = std::env::current_exe().unwrap();
+            let child = Command::new(me).arg("listener").arg(&sock).arg(&wfile).spawn().unwrap();
+            let start = Instant::now();
+            while !sock.exists() && start.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            held.push(child);
+        }
+        other => panic!("answer {other}"),
+    }
+}
+
+/// `listener <sock> <welcome>`: answer every `hello` with that welcome,
+/// `"pid":0` made this process's own.
+fn listener(sock: &Path, wfile: &str) {
+    let w = fs::read_to_string(wfile).unwrap().replacen("\"pid\":0,", &format!("\"pid\":{},", std::process::id()), 1);
+    let l = UnixListener::bind(sock).unwrap();
+    for s in l.incoming() {
+        let Ok(mut s) = s else { continue };
+        let mut line = String::new();
+        let _ = BufReader::new(&s).read_line(&mut line);
+        let _ = s.write_all(w.as_bytes());
+    }
+}
+
+struct Kid {
+    child: Child,
+    ext_in: ChildStdin,
+    ext_out: BufReader<ChildStdout>,
+    next: u64,
+}
+
+/// `daemon <plan>`: the parent.
+fn daemon(plan_path: &Path) {
+    let plan: Value = serde_json::from_str(&fs::read_to_string(plan_path).unwrap()).unwrap();
+    let home = PathBuf::from(plan["home"].as_str().unwrap());
+    let out = OpenOptions::new().create(true).append(true).open(plan["out"].as_str().unwrap()).unwrap();
+    let log = Arc::new(Log { out: Mutex::new(out), start: Instant::now() });
+    let me = std::process::id();
+    log.ev(json!({ "ev": "parent", "pid": me }));
+    let mut held = Vec::new();
+    let mut later = Vec::new();
+    for r in plan["records"].as_array().unwrap() {
+        if r["at_ms"].as_u64().unwrap() == 0 {
+            write_record(r, me);
+            serve(r, me, &log, &mut held);
+        } else {
+            later.push(r.clone());
+        }
+    }
+    {
+        let log = log.clone();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for r in later {
+                let at = Duration::from_millis(r["at_ms"].as_u64().unwrap());
+                if let Some(w) = at.checked_sub(log.start.elapsed()) {
+                    std::thread::sleep(w);
+                }
+                write_record(&r, me);
+                serve(&r, me, &log, &mut held);
+                log.ev(json!({ "ev": "record", "stem": r["stem"] }));
+            }
+            std::mem::forget(held);
+        });
+    }
+    let spawn = |log: &Log| -> Kid {
+        let mut cmd = Command::new(EXE);
+        cmd.env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &home)
+            .env("LANG", "C.UTF-8")
+            .env("TERM", "dumb")
+            .env("XDG_RUNTIME_DIR", home.join("xdg"));
+        let mut child = cmd.current_dir(&home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+        let _ = log;
+        Kid { ext_in: child.stdin.take().unwrap(), ext_out: BufReader::new(child.stdout.take().unwrap()), child, next: 1 }
+    };
+    let mut kids: Vec<Option<Kid>> = vec![Some(spawn(&log))];
+    log.ev(json!({ "ev": "pid", "child": 0, "pid": kids[0].as_ref().unwrap().child.id() }));
+    let request = |k: &mut Kid, method: &str, params: Value| -> Option<Value> {
+        let id = k.next;
+        k.next += 1;
+        let body = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string();
+        write!(k.ext_in, "Content-Length: {}\r\n\r\n{body}", body.len()).ok()?;
+        k.ext_in.flush().ok()?;
+        let mut len = 0;
+        loop {
+            let mut line = String::new();
+            if k.ext_out.read_line(&mut line).ok()? == 0 {
+                return None;
+            }
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(n) = line.strip_prefix("Content-Length: ") {
+                len = n.parse().ok()?;
+            }
+        }
+        let mut body = vec![0; len];
+        k.ext_out.read_exact(&mut body).ok()?;
+        serde_json::from_slice(&body).ok()
+    };
+    for step in plan["steps"].as_array().unwrap() {
+        if let Some(k) = step.get("spawn").and_then(Value::as_u64) {
+            let kid = spawn(&log);
+            log.ev(json!({ "ev": "pid", "child": k, "pid": kid.child.id() }));
+            kids.push(Some(kid));
+        } else if let Some(k) = step.get("init").and_then(Value::as_u64) {
+            let t = Instant::now();
+            let r = request(
+                kids[k as usize].as_mut().unwrap(),
+                "initialize",
+                init_params(plan["plugin_root"].as_str().unwrap(), json!({ "pages": true })),
+            );
+            log.ev(json!({ "ev": "init", "child": k, "ms": t.elapsed().as_millis() as u64, "result": r }));
+        } else if let Some(k) = step.get("call").and_then(Value::as_u64) {
+            let params = json!({ "name": "page", "input": step["input"], "session_id": SESSION, "cwd": step["cwd"] });
+            let r = request(kids[k as usize].as_mut().unwrap(), "tool.call", params);
+            let (ok, text) = match &r {
+                Some(v) if v.get("result").is_some() => (true, v["result"]["content"].clone()),
+                Some(v) => (false, v["error"]["message"].clone()),
+                None => (false, json!("(no answer)")),
+            };
+            log.ev(json!({ "ev": "call", "child": k, "ok": ok, "text": text }));
+        } else if let Some(ms) = step.get("sleep").and_then(Value::as_u64) {
+            std::thread::sleep(Duration::from_millis(ms));
+        } else if let Some(ms) = step.get("at").and_then(Value::as_u64) {
+            if let Some(w) = Duration::from_millis(ms).checked_sub(log.start.elapsed()) {
+                std::thread::sleep(w);
+            }
+        } else if let Some(r) = step.get("record") {
+            write_record(r, me);
+        } else if let Some(k) = step.get("kill").and_then(Value::as_u64) {
+            if let Some(mut kid) = kids[k as usize].take() {
+                let _ = kid.child.kill();
+                let _ = kid.child.wait();
+            }
+        } else if let Some(k) = step.get("mem").and_then(Value::as_u64) {
+            let pid = kids[k as usize].as_ref().unwrap().child.id();
+            let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+            let hwm = status
+                .lines()
+                .find_map(|l| l.strip_prefix("VmHWM:"))
+                .and_then(|v| v.trim().trim_end_matches(" kB").trim().parse::<u64>().ok());
+            // Elsewhere, no figure: the case says what it can.
+            log.ev(json!({ "ev": "mem", "child": k, "hwm_kb": hwm.unwrap_or(0) }));
+        } else if step.get("exit").is_some() {
+            // Leave the children, their input held open by another process,
+            // so only their parent's going can stop them.
+            for k in kids.into_iter().flatten() {
+                let fd = std::os::fd::OwnedFd::from(k.ext_in);
+                let me = std::env::current_exe().unwrap();
+                let _ = Command::new(me).arg("hold").stdin(Stdio::from(fd)).stdout(Stdio::null()).spawn();
+                std::mem::forget(k.child);
+                std::mem::forget(k.ext_out);
+            }
+            for mut h in held {
+                let _ = h.kill();
+            }
+            std::process::exit(0);
+        }
+    }
+    for kid in kids.iter_mut().flatten() {
+        let _ = kid.child.kill();
+        let _ = kid.child.wait();
+    }
+    for mut h in held {
+        let _ = h.kill();
+        let _ = h.wait();
+    }
+}
