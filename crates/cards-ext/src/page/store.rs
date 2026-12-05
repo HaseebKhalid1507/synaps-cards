@@ -846,7 +846,10 @@ impl Store {
 
     fn check_all(&mut self) -> Result<bool, StoreError> {
         // A horizon that has ended is dropped: the start's, its floor,
-        // ended before it, so it answers nothing (Shady P3-1).
+        // ended before it, so it answers nothing (Shady P3-1). (One ending
+        // now, kept or dropped, answers the same: `deadline` is only held
+        // against now, by `<` or a wait that stops at 0, and it is at or
+        // before now either way. So `>=` here is an equivalent mutant.)
         let mono = self.clock.mono_ms();
         self.deadlines.retain(|_, d| *d > mono);
         let mut changed = self.sweep()?;
@@ -975,8 +978,9 @@ impl Store {
     fn finish_moves(&mut self) -> Result<bool, StoreError> {
         let mut changed = false;
         let (mono, wall) = self.now();
-        let expire =
-            mono.saturating_sub(self.start) >= EXPIRY_AFTER_START_MS && self.last_expiry.is_none_or(|t| mono.saturating_sub(t) >= DAY_MS);
+        // Due as the keeper sees it, by the one rule: a check that the
+        // keeper ran because it was due is the day's pass.
+        let expire = self.expiry_due();
         let mut records: Vec<Gone> = self.gone().cloned().collect();
         records.sort_by_key(|g| (g.at_ms, g.inc));
         for g in records {
