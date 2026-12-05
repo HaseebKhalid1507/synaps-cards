@@ -235,3 +235,38 @@ fn a_mark_lasts_while_the_store_holds_its_incarnation() {
     assert_eq!(marks(&l), 1);
     assert_eq!(c.row("keep")["state"], "live");
 }
+
+/// The page record replaced by its own earlier revision and the identity
+/// record lost with it (missing, or unreadable): damaged to this owner as
+/// with the identity there. Nothing is written or set aside, the identity
+/// record's loss included, and the tool says §1.4's words. The index marks
+/// the row, so the next owner reads the folder again and takes it, live at
+/// r4, its identity written from the page record's spare copy (pin 1; a
+/// mutant of R2a.1b's wider pass dropped the mark in this branch).
+#[test]
+fn an_earlier_revision_with_its_identity_lost_is_damaged_to_this_owner() {
+    for lost in ["missing", "not json"] {
+        let mut l = served();
+        let mut c = l.conn();
+        let (a, r4, _, _) = to_r7(&mut l);
+        let v = l.make("b");
+        let dir = l.dir("a");
+        std::fs::write(dir.join("page.json"), &r4).unwrap();
+        match lost {
+            "missing" => std::fs::remove_file(dir.join("ident.json")).unwrap(),
+            _ => std::fs::write(dir.join("ident.json"), "not json").unwrap(),
+        }
+        let left = files(&dir);
+        l.call(json!({ "page": "b", "base": v, "title": "B1" })).unwrap();
+        let row = c.row("a");
+        assert_eq!((&row["state"], &row["inc"], &row["rev"]), (&json!("damaged"), &json!(a), &Value::Null), "{lost}: {row}");
+        assert_eq!(l.call(json!({ "page": "a", "read": true })), Err(words("a", 4, 7)), "{lost}");
+        assert_eq!(files(&dir), left, "{lost}: the folder was touched");
+        drop(c);
+        l.reopen(None);
+        c = l.conn();
+        let row = c.row("a");
+        assert_eq!((&row["state"], &row["inc"], &row["rev"]), (&json!("live"), &json!(a), &json!(4)), "{lost}: {row}");
+        assert_eq!(c.ok("pages.get", json!({ "inc": a }))["page"]["rev"], 4, "{lost}");
+    }
+}

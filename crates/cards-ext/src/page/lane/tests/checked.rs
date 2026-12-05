@@ -426,3 +426,70 @@ fn an_index_without_fingerprints_is_read_again_once() {
     let (read, _) = opened(&f.steps());
     assert!(read.is_empty(), "the next start read {read:?}");
 }
+
+/// A content change that no read met (§7.2): the check that takes its
+/// bytes counts `{id, inc, rev}` for it by its fingerprint alone, with the
+/// row equal field for field, at the same `rev` and `sgen`, and no mark to
+/// clear (a mutant of R2a.1b's wider pass: with no fingerprint in the feed,
+/// only a refused read's mark made that entry).
+#[test]
+fn a_change_no_read_met_is_an_entry_by_its_fingerprint() {
+    for what in [Behind::Text, Behind::Value] {
+        let mut l = served_with(LIMITS, None);
+        let mut c = l.conn();
+        let (a, ..) = three(&mut l);
+        let (boot, seq) = at(&mut c);
+        let row = c.row("a");
+        let disk = change(&l, what, "");
+        // Another page's write: its admission's check reads `a` again.
+        let k = l.checks();
+        l.make("d");
+        assert_eq!(l.checks(), k + 1, "{what:?}");
+        let entries = since(&mut c, &boot, seq);
+        let mine: Vec<&Value> = entries.iter().filter(|e| e["id"] == "a").collect();
+        assert_eq!(mine.len(), 1, "{what:?}: {entries:?}");
+        assert_eq!((&mine[0]["inc"], &mine[0]["rev"]), (&json!(a), &row["rev"]), "{what:?}");
+        assert_eq!(c.row("a"), row, "{what:?}: the row differs");
+        assert!(c.ok("pages.get", json!({ "inc": a })).to_string().contains(&disk), "{what:?}");
+    }
+}
+
+/// A create whose read back is made to fail has no entry until a check
+/// reads it: a read of it by its id (the tool) or by its `inc` (the lane)
+/// says it is stored, not that there is no such page, and an `inc` that
+/// isn't stored is still `not_found`. The next write's check reads it back,
+/// and a change whose own read back fails is stored in its turn until the
+/// keeper's tick (a mutant of R2a.1b's wider pass: only a change's read
+/// back was tested).
+#[test]
+fn a_create_not_read_back_is_refused_as_stored_until_a_check() {
+    let f = Stuck::default();
+    let mut l = served_with(LIMITS, Some(f.hook()));
+    let mut c = l.conn();
+    let v = l.make("a");
+    let a = l.inc("a");
+    f.once(Step::Read, "/pages/n/ident.json");
+    let n = base(&l.call(make("n", "N")).unwrap());
+    // A base is `<inc's hex>.<rev>`.
+    let n = format!("pg-{}", n.split('.').next().unwrap());
+    assert_eq!(f.hits(), 1, "the read back didn't fail");
+    assert!(l.pages.as_ref().unwrap().with_store(|s| s.entry(&PageId::parse("n").unwrap()).is_none()).unwrap());
+    let stored = "cards_page: n's last change is stored. It can't be read until the store's next check passes; try again in a moment";
+    assert_eq!(l.call(json!({ "page": "n", "read": true })).unwrap_err(), stored);
+    let e = c.err("pages.get", json!({ "inc": n }));
+    assert_eq!(code(&e), "unavailable", "{e}");
+    assert!(e["message"].as_str().unwrap().starts_with("page n's last change is stored"), "{e}");
+    assert_eq!(code(&c.err("pages.get", json!({ "inc": "pg-000000000000000000000001" }))), "not_found");
+    // The next write's check reads n back; that write's own read back fails.
+    f.once(Step::Read, "/pages/a/ident.json");
+    assert!(l.call(json!({ "page": "a", "base": v, "title": "A2" })).is_ok());
+    assert_eq!(f.hits(), 2, "a's read back didn't fail");
+    assert_eq!(c.ok("pages.get", json!({ "inc": n }))["page"]["title"], "N");
+    assert!(l.call(json!({ "page": "n", "read": true })).is_ok());
+    let e = c.err("pages.get", json!({ "inc": a }));
+    assert!(e["message"].as_str().unwrap().starts_with("page a's last change is stored"), "{e}");
+    let k = l.checks();
+    l.tick();
+    assert_eq!(l.checks(), k + 1, "the keeper's tick didn't check");
+    assert_eq!(c.ok("pages.get", json!({ "inc": a }))["page"]["title"], "A2");
+}

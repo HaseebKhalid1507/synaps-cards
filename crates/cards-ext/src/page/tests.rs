@@ -294,6 +294,12 @@ fn list_pages_by_sixteen() {
     let lines: Vec<&str> = r.lines().collect();
     assert_eq!(lines.len(), 1 + 4);
     assert!(lines[4].starts_with("p19 base="));
+    // Exactly sixteen left is a whole page, with no `more` after it (a
+    // mutant of R2a.1b's wider pass: `>=` sent the caller to an empty one).
+    let r = t.ok(json!({ "list": { "after": "p03" } }));
+    let lines: Vec<&str> = r.lines().collect();
+    assert_eq!(lines.len(), 1 + 16, "{r}");
+    assert!(lines[16].starts_with("p19 base="), "{r}");
 }
 
 #[test]
