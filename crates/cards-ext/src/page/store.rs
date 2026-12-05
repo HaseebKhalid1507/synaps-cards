@@ -994,6 +994,17 @@ impl Store {
 
     // ── The index ─────────────────────────────────────────────────────────
 
+    /// Take `index.json` whole, if it is this store's, of format 1, and up
+    /// to 4 MiB; else take nothing, and the start's check reads every
+    /// folder. That fallback is not the same start, only slower: a row
+    /// taken here whose stats match answers without its folder being read,
+    /// and one not taken is read, so a read that fails (an I/O error, a
+    /// mode) fails the open, and the lane isn't bound. So the limit is a
+    /// boundary of availability, not only of speed, and a smaller one is no
+    /// equivalent (Shady's P3-1 on #23). At the caps with every folder at
+    /// its longest the index can pass 4 MiB (§7.2's arithmetic): such a
+    /// store reads every folder at each start, and opens only if each read
+    /// succeeds. R1b's 4 MiB is kept; R5's sizing may raise it.
     fn read_index(&mut self) {
         let Ok(bytes) = sys::read_max(&self.root.join(INDEX), 4 * 1024 * 1024) else { return };
         let Ok(v) = serde_json::from_slice::<Value>(&bytes) else { return };

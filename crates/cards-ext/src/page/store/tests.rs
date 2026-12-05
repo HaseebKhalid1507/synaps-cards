@@ -1979,7 +1979,8 @@ fn a_delete_reads_the_incarnation_from_the_page_record_that_names_it() {
 /// store's, of format 1 and up to 4 MiB, is taken, and the start reads no
 /// folder; another store's, or another format's, is not, and the start
 /// reads every folder (mutants of R2a.1b's wider pass: the limit read as
-/// 5 KiB, and `||` as `&&`).
+/// 5 KiB, and `||` as `&&`). The limit read as about 1 MiB is
+/// [`a_large_index_is_taken_up_to_4_mib_and_the_start_reads_no_record`]'s.
 #[test]
 fn the_index_is_taken_only_as_this_stores() {
     let t = Tmp::new("index-taken");
