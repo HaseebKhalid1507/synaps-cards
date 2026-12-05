@@ -821,6 +821,46 @@ fn records_past_their_thirty_days_go_after_the_start() {
     assert!(!s.expiry_due());
 }
 
+/// After the first pass, records past their 30 days go daily (§1.10): one
+/// that comes past its days between two passes stays until the next, and
+/// goes then. The keeper (`expiry_due`) and the check say due alike, or
+/// the keeper would run a check at each tick that never counts as the
+/// day's pass (a mutant of #22's wider pass).
+#[test]
+fn records_past_their_thirty_days_go_daily() {
+    let t = Tmp::new("expiry-daily");
+    let h = hand();
+    let mut s = open(&t, &h);
+    let (a, pa) = made("a", "A", 1);
+    s.create(&a, &pa).unwrap();
+    s.delete(&pid("a"), By::User, None).unwrap();
+    h.pass(DAY_MS / 2);
+    let (b, pb) = made("b", "B", 2);
+    s.create(&b, &pb).unwrap();
+    s.delete(&pid("b"), By::User, None).unwrap();
+    // A is past its days and B not yet: the first pass removes A alone.
+    h.pass(cards_spec::page::GONE_MS - DAY_MS / 2 + 1);
+    assert!(s.expiry_due());
+    s.check().unwrap();
+    assert!(s.gone_of(&a.inc).is_none());
+    assert_eq!(s.gone_of(&b.inc).unwrap().state, GoneState::Gone);
+    assert!(!s.expiry_due());
+    // Half a day on, B is past its days too, and no pass is due: a check
+    // then leaves it.
+    h.pass(DAY_MS / 2);
+    assert!(!s.expiry_due());
+    s.check().unwrap();
+    assert_eq!(s.gone_of(&b.inc).unwrap().state, GoneState::Gone, "removed before the day's pass");
+    // A day after the first pass, the check is the day's: B goes.
+    h.pass(DAY_MS / 2 - 1);
+    assert!(!s.expiry_due());
+    h.pass(1);
+    assert!(s.expiry_due());
+    s.check().unwrap();
+    assert!(s.gone_of(&b.inc).is_none(), "not removed at the day's pass");
+    assert!(!s.expiry_due(), "the day's pass didn't count");
+}
+
 /// The horizon's clock is named, and it is the one that stands still in a
 /// suspend (§5.4).
 #[test]
@@ -1519,7 +1559,9 @@ fn removing_for_good_at_the_cap_of_places() {
     // The 256th: its files fail to go, so it stays `purging`, in its place.
     let x = make(&mut s, MARKERS_MAX - 1);
     s.set_hook(Box::new(|step, p| (step == Step::Remove && p.to_string_lossy().contains("/.trash/")).then_some(Fault::Errno(5))));
-    assert!(matches!(s.purge(&x).unwrap(), Purged::Removed { .. }));
+    // Committed and not finished: never said removed (§1.10).
+    let r = s.purge(&x).unwrap();
+    assert!(!matches!(r, Purged::Removed { .. }), "removed, its files still there: {r:?}");
     assert_eq!(s.gone_of(&x).unwrap().state, GoneState::Purging);
     assert_eq!(s.places(), MARKERS_MAX);
     s.set_hook(Box::new(|_, _| None));

@@ -188,6 +188,50 @@
 >   lane stops and its path goes. A write committed whose later step failed
 >   is finished by the next write's check; a restore left so answers
 >   `unavailable` and is finished when sent again.
+>
+> **R2a.1a** brings the code to the workspace spec's Revision 3.6 (its §10
+> R2a.1a row) in these places, ahead of the copy below, which is still
+> Revision 3.2 (the approved successor is embedded in R2a.1b):
+>
+> - **§1.8, §1.10 (a restore needs room):** with 64 pages in the store,
+>   damaged and unsupported folders among them, `pages.restore` answers
+>   `full` before its commit, as the last refusal, after those about the
+>   page itself; `info.limits.pages_max` is 64. Counted after the check
+>   before the write, so there is never a 65th.
+> - **§1.10 (`removed` is said only when it is true):** a removal for good
+>   committed and not finished answers `unavailable` with `committed: true`
+>   and what failed, never `{removed: true}`; a restore or a delete left
+>   half way answers the same, its first time too. A delete at the 256
+>   whose room-making removal isn't finished is refused before its own
+>   commit (row 14), so there is never a 257th. `removed for good` is said
+>   from a marker only.
+> - **§1.10 A1 to A5, and its table of 17 paths (§1.4's first failure
+>   row):** a write whose check fails did nothing. The lane classifies its
+>   acts under the lock, from the record each names: `committed: true` where
+>   that record is in the state the act's own commit leaves (`deleting`,
+>   `restoring`, `purging`), else `this request did nothing`. The tool
+>   answers `the store couldn't be checked before this write (…). This call
+>   did nothing. Send it again later`. Neither says `nothing changed`, and
+>   no receipt is answered behind a failed check. Reads run no check.
+> - **§7.2 (what the feed owes, for the deleted rows):** deletion records are
+>   held by `inc`, each by every field `pages.gone` serves, by whether it is
+>   a row, and by whether it is one of `gone_n`. So a purge's commit and its
+>   finish are each counted, and a record changed behind the owner is too.
+> - **§1.4 (the check owed):** a step after a commit that failed, or a check
+>   that failed, is owed, and the keeper runs it at its next 5 s tick; with
+>   nothing owed, it runs none before it is due. A folder whose sync after
+>   a commit failed is owed until a check confirms it or finds it gone (the
+>   write stays `ok`, with its warning). A removal for good the check
+>   starts itself (a record past its 30 days) that commits and doesn't
+>   finish fails that check with what failed, so it is owed, and the write
+>   the check was admitting doesn't run (§1.10: nothing past a journal the
+>   store can't finish).
+>
+> **Left for R2a.1b** (§10's next row): checked reads against a record's
+> fingerprint and the read's part of the owed check (§1.4), row identity
+> and `inc: null` (§1.4), and the feed for the index's rows and for content
+> (§7.2: rows held by `id`, by every field, and fingerprints), with the
+> recovery wake of Shady's Revision 3.5 P2-1; and this file embedded.
 
 ---
 

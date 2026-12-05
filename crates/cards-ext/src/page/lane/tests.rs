@@ -156,6 +156,18 @@ impl Client {
         self.w.write_all(line.as_bytes()).unwrap();
     }
 
+    /// A send to a lane that may have closed already: only the errors an
+    /// early close gives (a broken pipe, a reset) are taken, and only by
+    /// the tests of a close (Shady, #21 Round 2, R2-P3-2). No other send
+    /// ignores an error.
+    fn send_closing(&mut self, line: &str) {
+        match self.w.write_all(line.as_bytes()) {
+            Ok(()) => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset) => {}
+            Err(e) => panic!("a send to a closing lane: {e}"),
+        }
+    }
+
     /// The next reply line, or `None` at the end.
     fn line(&mut self) -> Option<Value> {
         let mut s = String::new();
@@ -205,6 +217,66 @@ impl Client {
 
 fn code(e: &Value) -> &str {
     e["code"].as_str().unwrap()
+}
+
+/// A fault that lasts (§1.10's F): while armed, every step of its kind on a
+/// path that ends so fails with EIO, and is counted; `unless` a path is
+/// there (so a removal's step 3 can fail once its step 2 is done). Armed
+/// `once`, it fails one step and disarms.
+#[derive(Clone, Default)]
+struct Stuck {
+    armed: Arc<Mutex<Option<Arm>>>,
+    hits: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct Arm {
+    step: Step,
+    end: String,
+    unless: Option<PathBuf>,
+    once: bool,
+}
+
+impl Stuck {
+    fn hook(&self) -> Hook {
+        let (armed, hits) = (self.armed.clone(), self.hits.clone());
+        Box::new(move |step, p| {
+            let mut a = armed.lock().unwrap();
+            let hit = a.as_ref().is_some_and(|a| {
+                a.step == step && p.to_string_lossy().ends_with(a.end.as_str()) && a.unless.as_ref().is_none_or(|u| !u.exists())
+            });
+            if !hit {
+                return None;
+            }
+            hits.fetch_add(1, Ordering::SeqCst);
+            if a.as_ref().is_some_and(|a| a.once) {
+                *a = None;
+            }
+            Some(crate::page::store::Fault::Errno(libc::EIO))
+        })
+    }
+
+    fn arm(&self, step: Step, end: &str, unless: Option<PathBuf>) {
+        *self.armed.lock().unwrap() = Some(Arm { step, end: end.to_string(), unless, once: false });
+    }
+
+    fn once(&self, step: Step, end: &str) {
+        *self.armed.lock().unwrap() = Some(Arm { step, end: end.to_string(), unless: None, once: true });
+    }
+
+    fn disarm(&self) {
+        *self.armed.lock().unwrap() = None;
+    }
+
+    fn hits(&self) -> usize {
+        self.hits.load(Ordering::SeqCst)
+    }
+}
+
+impl L {
+    /// The check's runs on the store this process owns.
+    fn checks(&self) -> u64 {
+        self.pages.as_ref().unwrap().with_store(|s| s.checks()).unwrap()
+    }
 }
 
 // ── The socket's rules ────────────────────────────────────────────────────
@@ -1348,4 +1420,8 @@ fn the_users_trash_at_the_cap() {
 
 mod admission;
 mod bounds;
+mod expiry;
+mod owed;
+mod paths;
+mod room;
 mod seams;

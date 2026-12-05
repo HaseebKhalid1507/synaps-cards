@@ -698,8 +698,10 @@ fn a_create_retried_while_the_deletion_records_cant_be_listed() {
     let r = t.call(c.clone());
     std::fs::set_permissions(&gone, std::fs::Permissions::from_mode(0o700)).unwrap();
     let e = r.expect_err("a create made while the deletion records couldn't be listed");
-    assert!(e.starts_with("cards_page: couldn't store the page (Permission denied"), "{e}");
-    assert!(e.ends_with("; nothing changed"), "{e}");
+    // The create's admission failed (§1.4, §1.10 A3): it did nothing, and
+    // says so, never `nothing changed`.
+    assert!(e.starts_with("cards_page: the store couldn't be checked before this write (Permission denied"), "{e}");
+    assert!(e.ends_with("). This call did nothing. Send it again later"), "{e}");
     assert!(t.page("a").is_none());
     let r = t.ok(c);
     assert!(r.starts_with(&format!("ok a r1 already applied base={v}")), "{r}");
@@ -846,7 +848,7 @@ fn a_create_retried_while_listing_the_deletion_records_fails() {
     }));
     armed.store(true, std::sync::atomic::Ordering::SeqCst);
     let e = t.call(c.clone()).unwrap_err();
-    assert!(e.starts_with("cards_page: couldn't store the page (Input/output error"), "{e}");
+    assert!(e.starts_with("cards_page: the store couldn't be checked before this write (Input/output error"), "{e}");
     assert!(t.page("a").is_none());
     armed.store(false, std::sync::atomic::Ordering::SeqCst);
     let r = t.ok(c);
@@ -949,7 +951,8 @@ fn a_restore_read_failure_keeps_the_delete_fence_until_the_revision_moves() {
         assert_eq!(kept, Some((GoneState::Restoring, true)), "{how}: a failed observation discarded the deletion record");
         // While it can't be read, the retry is refused, and deletes nothing.
         let e = t.call(d.clone()).expect_err("a delete while the restore couldn't finish");
-        assert!(e.starts_with("cards_page: couldn't store the page ("), "{how}: {e}");
+        assert!(e.starts_with("cards_page: the store couldn't be checked before this write ("), "{how}: {e}");
+        assert!(!e.contains("nothing changed"), "{how}: {e}");
         match how {
             "mode" => std::fs::set_permissions(&live, std::fs::Permissions::from_mode(0o600)).unwrap(),
             _ => on.store(false, std::sync::atomic::Ordering::SeqCst),
@@ -1067,4 +1070,53 @@ fn the_outline_says_the_kept_values() {
     t.store(|s| s.save(&PageId::parse("a").unwrap(), &saved).unwrap());
     let r = t.ok(json!({ "page": "a", "read": true }));
     assert!(r.lines().any(|l| l == "saved: f.limit=\"7\""), "{r}");
+}
+
+/// `removed for good` is said from a marker only (§1.10): a record left
+/// `purging` (its files may still be there) has its own words, should a
+/// path ever meet it without the check that finishes it first. Here the
+/// helpers are called as no admitted call can: on the store as F left it.
+#[test]
+fn a_record_purging_is_never_said_removed() {
+    let mut t = t();
+    let c = make("a", "A");
+    let v = base(&t.ok(c.clone()));
+    let d = delete("a", &v);
+    t.ok(d.clone());
+    let inc = t.store(|s| s.gone().next().unwrap().inc);
+    let r = t.store(|s| {
+        s.set_hook(Box::new(|step, p| {
+            (step == Step::Remove && p.to_string_lossy().contains("/.trash/")).then_some(store::Fault::Errno(5))
+        }));
+        s.purge(&inc)
+    });
+    assert!(matches!(r, Ok(Purged::Unfinished { .. })), "{r:?}");
+    let (roots, env) = (t.roots(), t.env());
+    let at =
+        Caller { conv: Conv::parse("s1").unwrap(), cwd: t.cwd.clone(), cwd_given: t.cwd.clone(), roots: &roots, env: &env, parent: None };
+    let page = |id: &PageId, note: Note, ver: Ver| {
+        Envelope::Page {
+            page: id.clone(),
+            note,
+            ver,
+            catalog: CATALOG,
+            digest: cards_spec::digest::Digest::parse("0123456789abcdef").unwrap(),
+        }
+        .to_string()
+    };
+    let (created, retried) = t.store(|s| {
+        let call = parse_call(&c, &OFFER).unwrap();
+        let Call::Change(ch) = &call else { panic!() };
+        let created = at.create(s, ch, &call, page).unwrap();
+        let call = parse_call(&d, &OFFER).unwrap();
+        let Call::Delete { page: id, base } = &call else { panic!() };
+        let retried = match at.incarnation(s, id, *base, call.digest(), true, &page) {
+            Ok(Found2::Answer(a)) => a,
+            _ => panic!("no answer"),
+        };
+        (created, retried)
+    });
+    for r in [&created, &retried] {
+        assert_eq!(line2(r), "already applied · that page was deleted 15:02 UTC; its removal for good isn't finished", "{r}");
+    }
 }

@@ -164,11 +164,30 @@ pub enum StoreError {
     Crashed,
     /// The store refuses (a cap): the refusal.
     Refused(String),
+    /// A delete at the cap of deleted pages whose room-making removal of
+    /// `id` (deleted at `at_ms`) committed and didn't finish: refused
+    /// before its own commit, since an unfinished removal makes no room
+    /// (§1.10, row 14).
+    NoRoom { id: PageId, at_ms: u64, why: String },
+    /// A restore with the store at its 64 pages (§1.8, §1.10): refused
+    /// before its commit, after every refusal about the page itself.
+    Full,
 }
 
 impl StoreError {
     fn io(error: io::Error, dir: &Path) -> Self {
         StoreError::Before { error, dir: dir.to_path_buf() }
+    }
+
+    /// What failed, and where: `<error> on <dir>`.
+    pub fn why(&self) -> String {
+        match self {
+            StoreError::Before { error, dir } => format!("{error} on {}", dir.display()),
+            StoreError::Crashed => "stopped".into(),
+            StoreError::Refused(r) => r.clone(),
+            StoreError::NoRoom { why, .. } => why.clone(),
+            StoreError::Full => format!("{PAGES_MAX} pages already"),
+        }
     }
 }
 
@@ -246,6 +265,10 @@ pub struct Committed {
     /// After the commit, a folder's sync failed (§1.4): `Stored, but the
     /// disk didn't confirm it (<error>): a power loss now could undo it`.
     pub warning: Option<String>,
+    /// A journal's step after the commit failed (`<error> on <dir>`): a
+    /// delete or a restore committed and not finished (§1.10). The record
+    /// says which state is left, and the check finishes it.
+    pub left: Option<String>,
 }
 
 /// A removal for good (§1.10).
@@ -254,7 +277,19 @@ pub enum Purged {
     /// Removed; `marker` when a replay marker stands for it, and what a
     /// folder's sync after the commit didn't confirm (§1.4).
     Removed { marker: bool, warning: Option<String> },
+    /// Committed, and step 2 or 3 failed (`<error> on <dir>`): the record
+    /// is `purging`, its files or its marker not done. Never said removed
+    /// (§1.10).
+    Unfinished { why: String },
     /// Every place is held: it waits this long on the horizon's clock.
+    Wait { in_ms: u64 },
+}
+
+/// [`Purged`], as the store's own callers see it: an unfinished removal's
+/// failure kept whole, which the check's expiry fails with.
+enum Removal {
+    Removed { marker: bool, warning: Option<String> },
+    Unfinished(StoreError),
     Wait { in_ms: u64 },
 }
 
@@ -284,6 +319,11 @@ pub struct Store {
     hook: Option<Hook>,
     pid: u32,
     n: u64,
+    /// The check's runs, counted: a test holds each write to its admission.
+    checks: u64,
+    /// A step after a commit failed, or the last check did, and no check
+    /// has passed since: the keeper checks at its next tick (§1.4).
+    owed: bool,
 }
 
 /// What is at `p`, not followed. `NotFound` is the one absence: any other
@@ -459,13 +499,15 @@ impl Store {
             hook,
             pid,
             n: 0,
+            checks: 0,
+            owed: false,
         };
         store.read_index();
         match store.check() {
             Ok(_) => Ok(store),
             Err(StoreError::Crashed) => Err(OpenError::Io("crashed".into())),
             Err(StoreError::Before { error, dir }) => Err(OpenError::Io(format!("{error} on {}", dir.display()))),
-            Err(StoreError::Refused(r)) => Err(OpenError::Io(r)),
+            Err(e) => Err(OpenError::Io(e.why())),
         }
     }
 
@@ -489,6 +531,22 @@ impl Store {
     pub fn expiry_due(&self) -> bool {
         let mono = self.clock.mono_ms();
         mono.saturating_sub(self.start) >= EXPIRY_AFTER_START_MS && self.last_expiry.is_none_or(|t| mono.saturating_sub(t) >= DAY_MS)
+    }
+
+    /// How many times the check has run, the start's among them.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn checks(&self) -> u64 {
+        self.checks
+    }
+
+    /// Whether the owner owes a check (§1.4): a step after a commit failed
+    /// (a journal's later step, the index's write, a folder's sync), or the
+    /// last check did, and none has passed since. The keeper runs it at its
+    /// next tick. A folder whose sync isn't confirmed is owed until a check
+    /// confirms it or finds it gone, whatever else that check found (Shady,
+    /// #22 Round 1, P2-2): a check that passes doesn't settle it.
+    pub fn owed(&self) -> bool {
+        self.owed || !self.index_ok || !self.unsynced.is_empty()
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -553,7 +611,7 @@ impl Store {
         let r = match self.at(Step::SyncDir, dir) {
             Err(StoreError::Crashed) => return Err(StoreError::Crashed),
             Err(StoreError::Before { error, .. }) => Err(error),
-            Err(StoreError::Refused(_)) => unreachable!(),
+            Err(StoreError::Refused(_) | StoreError::NoRoom { .. } | StoreError::Full) => unreachable!(),
             Ok(()) => sys::sync_dir(dir),
         };
         match r {
@@ -774,17 +832,40 @@ impl Store {
     /// record's move, hold each folder against the index, sync what wasn't,
     /// and rewrite the index if anything differed. Whether anything did.
     pub fn check(&mut self) -> Result<bool, StoreError> {
+        self.checks += 1;
+        // The debt a check clears is the one it was run for, before it: a
+        // check that fails is still owed (§1.4), and so is a step after a
+        // commit that fails inside it (`after`), never erased because the
+        // check returned (Shady, #22 Round 1, P2-1). The index and the
+        // folders not synced are owed by themselves (`owed`).
+        self.owed = false;
+        let r = self.check_all();
+        self.owed |= r.is_err();
+        r
+    }
+
+    fn check_all(&mut self) -> Result<bool, StoreError> {
         // A horizon that has ended is dropped: the start's, its floor,
-        // ended before it, so it answers nothing (Shady P3-1).
+        // ended before it, so it answers nothing (Shady P3-1). (One ending
+        // now, kept or dropped, answers the same: `deadline` is only held
+        // against now, by `<` or a wait that stops at 0, and it is at or
+        // before now either way. So `>=` here is an equivalent mutant.)
         let mono = self.clock.mono_ms();
         self.deadlines.retain(|_, d| *d > mono);
         let mut changed = self.sweep()?;
         changed |= self.scan_gone()?;
         changed |= self.finish_moves()?;
         changed |= self.scan_pages()?;
+        // Each folder not synced is tried again; it stays owed until its
+        // sync is confirmed or it is known gone.
         let dirs: Vec<PathBuf> = self.unsynced.iter().cloned().collect();
         for d in dirs {
-            if sys::sync_dir(&d).is_ok() || matches!(there(&d), Ok(None)) {
+            let synced = match self.at(Step::SyncDir, &d) {
+                Err(StoreError::Crashed) => return Err(StoreError::Crashed),
+                Err(_) => false,
+                Ok(()) => sys::sync_dir(&d).is_ok(),
+            };
+            if synced || matches!(there(&d), Ok(None)) {
                 self.unsynced.remove(&d);
             }
         }
@@ -897,8 +978,9 @@ impl Store {
     fn finish_moves(&mut self) -> Result<bool, StoreError> {
         let mut changed = false;
         let (mono, wall) = self.now();
-        let expire =
-            mono.saturating_sub(self.start) >= EXPIRY_AFTER_START_MS && self.last_expiry.is_none_or(|t| mono.saturating_sub(t) >= DAY_MS);
+        // Due as the keeper sees it, by the one rule: a check that the
+        // keeper ran because it was due is the day's pass.
+        let expire = self.expiry_due();
         let mut records: Vec<Gone> = self.gone().cloned().collect();
         records.sort_by_key(|g| (g.at_ms, g.inc));
         for g in records {
@@ -927,8 +1009,21 @@ impl Store {
                 }
                 GoneState::Gone => {
                     let past = g.content.as_ref().is_some_and(|c| c.until_ms <= wall);
-                    if expire && past && matches!(self.purge(&g.inc)?, Purged::Removed { .. }) {
-                        changed = true;
+                    if expire && past {
+                        // Each outcome its own (§1.10; Shady, #22 Round 1,
+                        // P2-1). A removal committed and not finished fails
+                        // this check with what failed, as a journal already
+                        // `purging` does above: it stays owed, and nothing
+                        // runs past it, no later record's removal and no
+                        // write this check admits. Its commit stays, counted
+                        // by whoever ran the check. One that waits for a
+                        // place committed nothing: the next day's expiry
+                        // tries it again.
+                        match self.removal(&g.inc)? {
+                            Removal::Removed { .. } => changed = true,
+                            Removal::Unfinished(e) => return Err(e),
+                            Removal::Wait { .. } => {}
+                        }
                     }
                 }
             }
@@ -1244,14 +1339,17 @@ impl Store {
 
     /// A step after a commit: nothing can undo the commit, so its failure
     /// is left to the next check, which finishes what the record says is
-    /// left (§1.4, §1.10). Only a test's crash stops here.
-    fn after<T>(&mut self, r: Result<T, StoreError>) -> Result<Option<T>, StoreError> {
+    /// left (§1.4, §1.10), and the owner owes one. What failed is kept
+    /// whole, for the answer or for a check it fails. Only a test's crash
+    /// stops here.
+    fn after<T>(&mut self, r: Result<T, StoreError>) -> Result<Result<T, StoreError>, StoreError> {
         match r {
-            Ok(v) => Ok(Some(v)),
+            Ok(v) => Ok(Ok(v)),
             Err(StoreError::Crashed) => Err(StoreError::Crashed),
-            Err(_) => {
+            Err(e) => {
                 self.index_ok = false;
-                Ok(None)
+                self.owed = true;
+                Ok(Err(e))
             }
         }
     }
@@ -1264,6 +1362,7 @@ impl Store {
             Err(StoreError::Crashed) => Err(StoreError::Crashed),
             Err(_) => {
                 self.index_ok = false;
+                self.owed = true;
                 Ok(())
             }
             Ok(()) => Ok(()),
@@ -1302,7 +1401,7 @@ impl Store {
         let root = self.root.clone();
         let warning = self.sync_after(&root)?;
         self.settle(&ident.id)?;
-        Ok(Committed { warning })
+        Ok(Committed { warning, left: None })
     }
 
     /// Change a page (§1.4): its record by a temporary renamed over it.
@@ -1311,7 +1410,7 @@ impl Store {
         self.put(&dir, PAGE, &page.to_vec())?;
         let warning = self.sync_after(&dir)?;
         self.settle(&page.id)?;
-        Ok(Committed { warning })
+        Ok(Committed { warning, left: None })
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1326,7 +1425,7 @@ impl Store {
         self.put(&dir, SAVED, &bytes)?;
         let warning = self.sync_after(&dir)?;
         self.settle(id)?;
-        Ok(Committed { warning })
+        Ok(Committed { warning, left: None })
     }
 
     /// Delete a page (§1.10): its deletion record written with
@@ -1390,19 +1489,27 @@ impl Store {
         // Committed: what is left, the check finishes if it fails here.
         self.entries.remove(id);
         let r = self.move_to_trash(&g);
-        let (w1, w2) = match self.after(r)? {
+        let (w1, w2, left) = match self.after(r)? {
             // Moved, or nothing of it here: the record says so. Not moved
             // (a failure, or no record names the folder): it stays
             // `deleting`, which the check moves.
-            Some(m @ (Move::Moved(_) | Move::Elsewhere)) => {
+            Ok(m @ (Move::Moved(_) | Move::Elsewhere)) => {
+                let w1 = if let Move::Moved(w) = m { w } else { None };
                 let r = self.write_gone(&Gone { state: GoneState::Gone, ..g });
-                (if let Move::Moved(w) = m { w } else { None }, self.after(r)?.flatten())
+                match self.after(r)? {
+                    Ok(w2) => (w1, w2, None),
+                    Err(e) => (w1, None, Some(e.why())),
+                }
             }
-            Some(Move::Unknown) | None => (None, None),
+            Ok(Move::Unknown) => {
+                self.owed = true;
+                (None, None, Some(format!("no record in {} names its page", self.folder(id).display())))
+            }
+            Err(e) => (None, None, Some(e.why())),
         };
         let r = self.write_index();
-        self.after(r)?;
-        Ok(Deleted { committed: Committed { warning: w_room.or(w0).or(w1).or(w2) }, made_room })
+        let _ = self.after(r)?;
+        Ok(Deleted { committed: Committed { warning: w_room.or(w0).or(w1).or(w2), left }, made_room })
     }
 
     /// At 256 deletion records: remove one for good first (§1.10).
@@ -1423,6 +1530,9 @@ impl Store {
         };
         match self.purge(&g.0)? {
             Purged::Removed { warning, .. } => Ok((g.1, g.2, warning)),
+            // Committed and not finished: no room is made (§1.10, row 14).
+            // The record is `purging`, in its place and one of the 256.
+            Purged::Unfinished { why } => Err(StoreError::NoRoom { id: g.1, at_ms: g.2, why }),
             Purged::Wait { in_ms } => Err(StoreError::Refused(format!(
                 "cards_page: {GONE_MAX} deleted pages are kept already, and none can be removed for good for about {} minutes. \
                  Nothing was deleted",
@@ -1436,12 +1546,22 @@ impl Store {
     /// then leave a marker if its create receipt is inside the horizon, or
     /// remove the record.
     pub fn purge(&mut self, inc: &Inc) -> Result<Purged, StoreError> {
+        Ok(match self.removal(inc)? {
+            Removal::Removed { marker, warning } => Purged::Removed { marker, warning },
+            Removal::Unfinished(e) => Purged::Unfinished { why: e.why() },
+            Removal::Wait { in_ms } => Purged::Wait { in_ms },
+        })
+    }
+
+    /// [`Store::purge`], with the failure of a step after its commit kept
+    /// whole.
+    fn removal(&mut self, inc: &Inc) -> Result<Removal, StoreError> {
         let Some(g) = self.gone_of(inc).cloned() else {
-            return Ok(Purged::Removed { marker: false, warning: None });
+            return Ok(Removal::Removed { marker: false, warning: None });
         };
         let mut w0 = None;
         match g.state {
-            GoneState::Purged => return Ok(Purged::Removed { marker: true, warning: None }),
+            GoneState::Purged => return Ok(Removal::Removed { marker: true, warning: None }),
             GoneState::Purging => {}
             _ => {
                 if self.places() >= MARKERS_MAX {
@@ -1452,7 +1572,7 @@ impl Store {
                         .map(|g| self.deadline(&g.inc).saturating_sub(mono))
                         .min()
                         .unwrap_or(0);
-                    return Ok(Purged::Wait { in_ms: soonest });
+                    return Ok(Removal::Wait { in_ms: soonest });
                 }
                 w0 = self.write_gone(&Gone { state: GoneState::Purging, ..g.clone() })?;
             }
@@ -1460,10 +1580,16 @@ impl Store {
         let marker = self.inside(&g.inc, &g.created);
         // Committed: `finish_purge` reads no state, only what to remove.
         let r = self.finish_purge(&g);
-        let w1 = self.after(r)?.flatten();
+        let finished = self.after(r)?;
         let r = self.write_index();
-        self.after(r)?;
-        Ok(Purged::Removed { marker, warning: w0.or(w1) })
+        let _ = self.after(r)?;
+        // A step of `finish_purge` that failed left the record `purging`
+        // (it is replaced by the marker, or removed, last): committed and
+        // not finished, never removed (§1.10).
+        Ok(match finished {
+            Ok(w1) => Removal::Removed { marker, warning: w0.or(w1) },
+            Err(e) => Removal::Unfinished(e),
+        })
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1490,15 +1616,26 @@ impl Store {
                 g.id
             )));
         }
+        // Room (§1.8, §1.10), the last refusal: so `full` means that
+        // deleting any one page lets this restore go. Counted after the
+        // check before every write, which has finished any restore left
+        // half way, so nothing is counted beside one. A restore already
+        // committed is finished, never refused.
+        if g.state == GoneState::Gone && self.full() {
+            return Err(StoreError::Full);
+        }
         let w0 = self.write_gone(&Gone { state: GoneState::Restoring, ..g.clone() })?;
         // Committed: what is left, the check finishes if it fails here. A
         // read of the page that fails leaves the record `restoring`, with
         // its receipts (Shady R2-P2-1).
         let r = self.finish_restore(&g);
-        let w1 = self.after(r)?.flatten();
+        let finished = self.after(r)?;
         let r = self.write_index();
-        self.after(r)?;
-        Ok(Committed { warning: w0.or(w1) })
+        let _ = self.after(r)?;
+        Ok(match finished {
+            Ok(w1) => Committed { warning: w0.or(w1), left: None },
+            Err(e) => Committed { warning: w0, left: Some(e.why()) },
+        })
     }
 }
 

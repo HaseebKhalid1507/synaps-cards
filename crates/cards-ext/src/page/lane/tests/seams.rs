@@ -37,7 +37,9 @@ fn an_interrupted_read_is_tried_again() {
 }
 
 /// Any other read error ends the connection at once, with the request
-/// that was sent unanswered (never tried again).
+/// that was sent unanswered (never tried again): whether the lane has
+/// closed before the client sends (Shady, #21 Round 2, R2-P3-2: the
+/// injected error is read at once, before any byte) or not yet.
 #[test]
 fn a_read_error_ends_the_connection() {
     let l = unbound(None);
@@ -46,13 +48,33 @@ fn a_read_error_ends_the_connection() {
     let mut l = l;
     l.lane = Some(l.bind(c).unwrap());
     for k in [std::io::ErrorKind::ConnectionReset, std::io::ErrorKind::Other] {
-        reads.lock().unwrap().push_back(k);
-        let mut cl = l.conn();
-        cl.send("{\"id\":1,\"method\":\"info\"}\n");
-        assert!(cl.line().is_none(), "{k:?}: answered after a read error");
-        assert!(reads.lock().unwrap().is_empty(), "{k:?} wasn't read");
+        for early in [true, false] {
+            reads.lock().unwrap().push_back(k);
+            let mut cl = l.conn();
+            if early {
+                until("the injected error is read", || reads.lock().unwrap().is_empty());
+                until("the connection ends", || conns(&l) == 0);
+            }
+            cl.send_closing("{\"id\":1,\"method\":\"info\"}\n");
+            // An end of file or a reset: a real close, never a read that
+            // only timed out.
+            assert!(cl.closed(), "{k:?}, early {early}: answered, or not closed, after a read error");
+            assert!(reads.lock().unwrap().is_empty(), "{k:?} wasn't read");
+        }
     }
-    until("both connections end", || conns(&l) == 0);
+    until("the connections end", || conns(&l) == 0);
+}
+
+/// A read that only timed out is no close: `closed` says so only of an end
+/// of file or a reset (R2-P3-2), and the connection still answers.
+#[test]
+fn a_read_that_timed_out_isnt_a_close() {
+    let l = served();
+    let mut cl = l.conn();
+    cl.w.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    assert!(!cl.closed(), "a read that timed out was taken for a close");
+    cl.w.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    assert_eq!(cl.ok("info", Value::Null)["service"], "synaps-pages");
 }
 
 /// A page whose kept values a newer cards wrote is unsupported (§1.4), its

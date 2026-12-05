@@ -27,18 +27,28 @@ pub struct Error {
     pub message: String,
     /// `in_ms` for a purge that waits.
     pub in_ms: Option<u64>,
+    /// `committed: true`: the request's own act is committed and not
+    /// finished (§1.10, rule 10). Neither done nor undone.
+    pub committed: bool,
 }
 
 impl Error {
     pub fn new(code: &'static str, message: impl Into<String>) -> Error {
-        Error { code, message: message.into(), in_ms: None }
+        Error { code, message: message.into(), in_ms: None, committed: false }
     }
 }
 
 pub fn error_line(id: &Value, code: &str, message: &str, in_ms: Option<u64>) -> String {
+    line_of(id, code, message, in_ms, false)
+}
+
+fn line_of(id: &Value, code: &str, message: &str, in_ms: Option<u64>, committed: bool) -> String {
     let mut e = json!({ "code": code, "message": message });
     if let Some(ms) = in_ms {
         e["in_ms"] = json!(ms);
+    }
+    if committed {
+        e["committed"] = json!(true);
     }
     let mut s = json!({ "id": id, "error": e }).to_string();
     s.push('\n');
@@ -257,7 +267,7 @@ impl Conn<'_> {
                 s
             }
             Err(e) => {
-                let mut s = error_line(&id, e.code, &e.message, e.in_ms);
+                let mut s = line_of(&id, e.code, &e.message, e.in_ms, e.committed);
                 s.pop();
                 s
             }

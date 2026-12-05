@@ -13,7 +13,7 @@ use crate::page::store::Fault;
 
 /// Every file and folder under `dir`, with each file's bytes: what a
 /// refused write must leave exactly as it was.
-fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+pub(super) fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     let mut out = BTreeMap::new();
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {
@@ -31,14 +31,14 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     out
 }
 
-fn store_dir(l: &L) -> PathBuf {
+pub(super) fn store_dir(l: &L) -> PathBuf {
     l.tmp.0.join(".synaps-cli/pages")
 }
 
 impl L {
     /// The lane handed to the owner, as `open` does outside tests: it is
     /// then the owner's to stop.
-    fn lane_to_owner(&mut self) -> Arc<Counts> {
+    pub(super) fn lane_to_owner(&mut self) -> Arc<Counts> {
         let lane = self.lane.take().unwrap();
         let counts = lane.counts.clone();
         self.shared().own.lock().unwrap().lane = Some(lane);
@@ -49,7 +49,7 @@ impl L {
         self.shared().own.lock().unwrap().gone
     }
 
-    fn state_of(&self, inc: &str) -> Option<GoneState> {
+    pub(super) fn state_of(&self, inc: &str) -> Option<GoneState> {
         let inc = Inc::parse(inc).unwrap();
         self.pages.as_ref().unwrap().with_store(|s| s.gone_of(&inc).map(|g| g.state)).unwrap()
     }
@@ -179,6 +179,8 @@ fn a_restore_left_unfinished_is_finished_when_sent_again() {
     let e = c.err("pages.restore", json!({ "inc": inc }));
     assert!(trap.sprung());
     assert_eq!(l.state_of(&inc), Some(GoneState::Restoring));
+    // Committed, and not finished: said so (§1.10, rule 10).
+    assert_eq!(e["committed"], true, "{e}");
     assert!(store_dir(&l).join("a").is_dir());
     let r = c.ok("pages.restore", json!({ "inc": inc }));
     assert_eq!((r["inc"].clone(), r["rev"].clone(), r["state"].clone()), (json!(inc), json!(2), json!("live")), "{r}");
@@ -188,7 +190,7 @@ fn a_restore_left_unfinished_is_finished_when_sent_again() {
     assert_eq!(c.ok("pages.restore", json!({ "inc": inc })), r);
     // The first answer said what to do: send it again.
     assert_eq!(code(&e), "unavailable", "{e}");
-    assert!(e["message"].as_str().unwrap().contains("sent again"), "{e}");
+    assert!(e["message"].as_str().unwrap().contains("Sent again"), "{e}");
 }
 
 /// The same unfinished restore, then a purge of it: the check finishes the
@@ -212,8 +214,10 @@ fn a_purge_after_an_unfinished_restore_finds_the_page_live() {
 }
 
 /// A trash whose move failed after its commit (the folder still under its
-/// id, the record `deleting`): sent again, the check moves it first; the
-/// answer is its row, the folder in the trash, the record `gone`.
+/// id, the record `deleting`): `unavailable`, `committed: true`, never its
+/// row (Shady, Revision 3.5: the first answer is the one a desk takes).
+/// Sent again, the check moves it first; the answer is its row, the folder
+/// in the trash, the record `gone`.
 #[test]
 fn a_trash_left_unfinished_is_finished_when_sent_again() {
     let (mut l, trap) = trapped();
@@ -221,20 +225,22 @@ fn a_trash_left_unfinished_is_finished_when_sent_again() {
     l.make("a");
     let inc = l.inc("a");
     trap.arm(Step::Rename, &format!("/.trash/{inc}"));
-    let t1 = c.ok("pages.trash", json!({ "inc": inc }));
+    let e = c.err("pages.trash", json!({ "inc": inc }));
+    assert_eq!((code(&e), e["committed"].clone()), ("unavailable", json!(true)), "{e}");
     assert!(trap.sprung());
     assert_eq!(l.state_of(&inc), Some(GoneState::Deleting));
     assert!(store_dir(&l).join("a").is_dir());
     let t2 = c.ok("pages.trash", json!({ "inc": inc }));
-    assert_eq!(t2, t1);
+    assert_eq!((t2["inc"].clone(), t2["id"].clone()), (json!(inc), json!("a")), "{t2}");
     assert_eq!(l.state_of(&inc), Some(GoneState::Gone));
     assert!(!store_dir(&l).join("a").exists());
     assert!(store_dir(&l).join(".trash").join(&inc).is_dir());
 }
 
 /// A purge whose removal failed after its commit (the record `purging`):
-/// sent again, it is finished; the folder goes, and a marker is left (its
-/// create receipt is inside the horizon).
+/// `unavailable` with `committed: true`, never `{removed: true}` with its
+/// files still there (§1.10). Sent again, it is finished; the folder goes,
+/// and a marker is left (its create receipt is inside the horizon).
 #[test]
 fn a_purge_left_unfinished_is_finished_when_sent_again() {
     let (mut l, trap) = trapped();
@@ -243,7 +249,8 @@ fn a_purge_left_unfinished_is_finished_when_sent_again() {
     let inc = l.inc("a");
     c.ok("pages.trash", json!({ "inc": inc }));
     trap.arm(Step::Remove, &format!("/.trash/{inc}"));
-    assert_eq!(c.ok("pages.purge", json!({ "inc": inc })), json!({ "removed": true }));
+    let e = c.err("pages.purge", json!({ "inc": inc }));
+    assert_eq!((code(&e), e["committed"].clone()), ("unavailable", json!(true)), "{e}");
     assert!(trap.sprung());
     assert_eq!(l.state_of(&inc), Some(GoneState::Purging));
     assert!(store_dir(&l).join(".trash").join(&inc).is_dir());
