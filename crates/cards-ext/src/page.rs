@@ -53,7 +53,7 @@ use serde_json::Value;
 use self::clock::Clock;
 use self::proof::{Found, Proven};
 use self::roots::Roots;
-use self::store::{OpenError, State, Store, StoreError};
+use self::store::{Checked, OpenError, State, Store, StoreError, Unread};
 use crate::chats::{CHATS_MAX, Chats};
 use crate::tool::Refusal;
 
@@ -576,6 +576,36 @@ fn read_failed(id: &PageId, e: StoreError) -> Refusal {
     }
 }
 
+/// A page that isn't live, in §1.4's words for it: damaged (a bad record,
+/// kept beside it), or damaged to this owner alone (an earlier revision
+/// than it took, left as it is).
+fn not_live(id: &PageId, e: &store::Entry) -> Refusal {
+    match e.behind {
+        Some((was, mark)) => refused(format!(
+            "{id}'s file was replaced by an earlier revision (r{was}, after r{mark}). It isn't used while this cards runs, \
+             and nothing was changed in it. Tell the user: they can delete the page, or restart synaps to take it as r{was}"
+        )),
+        None => refused(format!("{id}'s file is damaged (kept beside it); use another id, or ask the user to delete it")),
+    }
+}
+
+/// A read the store refused (§1.4), in the tool's words: nothing of what
+/// was read is in them.
+fn unread(id: &PageId, u: Unread) -> Refusal {
+    refused(match u {
+        Unread::Stored => {
+            format!("{id}'s last change is stored. It can't be read until the store's next check passes; try again in a moment")
+        }
+        Unread::Failed(why) => {
+            format!("couldn't read {id} ({why}); nothing was read. The store tries again within a few seconds; read it again then")
+        }
+        Unread::Changed => format!(
+            "{id}'s files aren't the page they were when last checked; nothing was read. The store checks them within a few seconds; \
+             read it again then"
+        ),
+    })
+}
+
 /// The result with what a commit said after it.
 fn with(head: String, lines: impl IntoIterator<Item = String>) -> String {
     let mut out = vec![head];
@@ -679,11 +709,11 @@ impl Caller<'_> {
         // the folder first). The live page's own create receipt...
         if let Some(e) = &live
             && e.cwd() == Some(self.cwd.as_str())
-            && let (State::Live, Some(s), Some(i)) = (&e.state, &e.summary, &e.ident)
+            && let (State::Live, Some(s), Some(i), Some(inc)) = (&e.state, &e.summary, &e.ident, e.inc)
             && self.matches(digest, &i.created)
-            && store.inside(&e.inc, &i.created)
+            && store.inside(&inc, &i.created)
         {
-            return Ok(env(id, Note::AlreadyApplied, Ver { inc: e.inc, rev: s.rev }));
+            return Ok(env(id, Note::AlreadyApplied, Ver { inc, rev: s.rev }));
         }
         // ...then a deleted incarnation's, from its record or its marker,
         // whatever has the id now (Shady P2-6): that page's fate, never the
@@ -708,7 +738,7 @@ impl Caller<'_> {
             return Err(if e.state == State::Live {
                 refused(format!("page {id} exists. read it, then change it with its base"))
             } else {
-                refused(format!("{id}'s file is damaged (kept beside it); use another id, or ask the user to delete it"))
+                not_live(id, &e)
             });
         }
         let held = store.gone().any(|g| {
@@ -820,7 +850,7 @@ impl Caller<'_> {
     ) -> Result<Found2, Refusal> {
         let deleted = || Envelope::Deleted { page: id.clone(), catalog: CATALOG, digest }.to_string();
         let live = store.entry(id).cloned();
-        if let Some(e) = live.as_ref().filter(|e| e.inc == base.inc) {
+        if let Some(e) = live.as_ref().filter(|e| e.inc == Some(base.inc)) {
             if let Some(cwd) = e.cwd()
                 && cwd != self.cwd
             {
@@ -831,7 +861,11 @@ impl Caller<'_> {
             }
             let live = e.state == State::Live;
             let Some(page) = (if live { store.read_page(id).map_err(|e| read_failed(id, e))? } else { None }) else {
-                return Err(refused(format!("{id}'s file is damaged (kept beside it); use another id, or ask the user to delete it")));
+                return Err(if live {
+                    refused(format!("{id}'s file is damaged (kept beside it); use another id, or ask the user to delete it"))
+                } else {
+                    not_live(id, e)
+                });
             };
             if page.rev == base.rev {
                 return Ok(Found2::Page(Box::new(page)));
@@ -875,14 +909,22 @@ impl Caller<'_> {
             };
             return Err(refused(format!("the page you are changing was deleted {} ({by}). {now}", self.when(g.at_ms))));
         }
-        if let Some(other) = store.entries().find(|e| e.inc == base.inc) {
+        if let Some(other) = store.entries().find(|e| e.inc == Some(base.inc)) {
             return Err(refused(format!("base: that version is page {}'s, not {id}'s; read {id}", other.id)));
         }
         Err(refused(format!("base isn't a version of any page here; read {id}")))
     }
 
+    /// A read (§1.4): the store's one read of a page's content, held to
+    /// the fingerprint of what the check last took; the identity it
+    /// returns, and the folder the caller is held to, are the ones just
+    /// read.
     fn read(&self, store: &mut Store, id: &PageId, what: &ReadWhat, env: impl Fn(&PageId, Note, Ver) -> String) -> Result<String, Refusal> {
-        let Some(e) = store.entry(id) else {
+        let Some(e) = store.entry(id).cloned() else {
+            // A create whose read back failed: stored, and not read yet.
+            if store.stored(id).is_some() {
+                return Err(unread(id, Unread::Stored));
+            }
             return Err(refused(format!("no page {id} in this folder; list:true shows them")));
         };
         if let Some(cwd) = e.cwd()
@@ -893,16 +935,16 @@ impl Caller<'_> {
         if let State::Unsupported(f) = e.state {
             return Err(refused(format!("page {id} was written by a newer cards (format {f}); this one can't read it")));
         }
-        let live = e.state == State::Live;
-        let Some(page) = (if live { store.read_page(id).map_err(|e| read_failed(id, e))? } else { None }) else {
-            return Err(refused(format!("{id}'s file is damaged (kept beside it); use another id, or ask the user to delete it")));
-        };
+        if e.state != State::Live {
+            return Err(not_live(id, &e));
+        }
+        let Checked { ident, page, saved } = store.read(id).map_err(|u| unread(id, u))?;
+        if ident.owner.cwd != self.cwd {
+            return Err(self.belongs(id, &ident.owner.cwd));
+        }
         let head = env(id, Note::Applied, page.ver());
         let lines = match what {
-            ReadWhat::Outline => {
-                let saved = store.read_saved(id).map_err(|e| read_failed(id, e))?;
-                text::outline(&page, saved.as_ref(), self.conv.as_str())
-            }
+            ReadWhat::Outline => text::outline(&page, saved.as_ref(), self.conv.as_str()),
             ReadWhat::Sources => vec![serde_json::to_string(&page.sources).expect("sources serialize")],
             ReadWhat::Blocks(ids) => {
                 let mut found = Vec::new();

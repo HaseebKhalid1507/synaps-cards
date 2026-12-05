@@ -1569,3 +1569,30 @@ fn a_marker_is_inside_its_bound_whatever_its_ids_and_folder() {
         }
     }
 }
+
+// ── The fingerprint (§1.4) ────────────────────────────────────────────────
+
+/// The fingerprint covers each record's presence, length and bytes, in
+/// order: a record moved from one file to the next, split elsewhere, empty
+/// or absent, or one byte changed, is another fingerprint; the same bytes
+/// are the same one.
+#[test]
+fn a_fingerprint_is_presence_length_and_bytes_in_order() {
+    let f = record::fingerprint;
+    let base = f([Some(b"ab"), Some(b"c"), None]);
+    assert_eq!(base, f([Some(b"ab"), Some(b"c"), None]));
+    for other in [
+        f([Some(b"a"), Some(b"bc"), None]),
+        f([Some(b"abc"), None, None]),
+        f([Some(b"ab"), Some(b"c"), Some(b"")]),
+        f([Some(b"ab"), None, Some(b"c")]),
+        f([Some(b"c"), Some(b"ab"), None]),
+        f([Some(b"ab"), Some(b"d"), None]),
+        f([None, Some(b"ab"), Some(b"c")]),
+    ] {
+        assert_ne!(other, base);
+    }
+    assert_ne!(f([None, None, None]), f([Some(b""), None, None]));
+    // SHA-256 of the framing itself: three absences are three zero bytes.
+    assert_eq!(f([None, None, None]), crate::digest::sha256(&[0, 0, 0]));
+}

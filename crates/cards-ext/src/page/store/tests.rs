@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use cards_spec::digest::Digest;
 use cards_spec::page::call::{Call, Change, Offer, parse_call};
-use cards_spec::page::ids::{Conv, Inc, REV_MAX};
+use cards_spec::page::ids::{Conv, Inc, REV_MAX, StoreId};
 use cards_spec::page::model::{Actor, Did, Owner, Page, Receipt};
 use cards_spec::page::record::{By, CWD_MAX, Created, Gone, GoneState, Ident, Kept as KeptForm, MARKER_MAX_BESIDE_CWD, Saved};
 use cards_spec::page::{GONE_MAX, MARKERS_MAX, PageId, REPLAY_HORIZON_MS};
@@ -228,7 +228,7 @@ fn write(s: &mut Store, w: Write, b_inc: Inc) -> Result<Option<String>, StoreErr
             s.write_page(&changed(&p, "A2")).map(|c| c.warning)
         }
         Write::Save => {
-            let inc = s.entry(&pid("a")).unwrap().inc;
+            let inc = s.entry(&pid("a")).unwrap().inc.unwrap();
             s.save(&pid("a"), &saved(inc, 8)).map(|c| c.warning)
         }
         Write::Delete => s.delete(&pid("a"), By::Agent, None).map(|d| d.committed.warning),
@@ -449,18 +449,18 @@ fn a_damaged_page_stays_damaged_across_the_index_and_a_restart() {
     let h = hand();
     setup(&t, &h);
     let root = t.0.join("pages");
-    let inc = open(&t, &h).entry(&pid("a")).unwrap().inc;
+    let inc = open(&t, &h).entry(&pid("a")).unwrap().inc.unwrap();
     std::fs::write(root.join("a").join(PAGE), b"{\"format\":1,\"broken\":").unwrap();
     let s = open(&t, &h);
     assert_eq!(s.entry(&pid("a")).unwrap().state, State::Damaged);
-    assert_eq!(s.entry(&pid("a")).unwrap().inc, inc);
+    assert_eq!(s.entry(&pid("a")).unwrap().inc, Some(inc));
     let bad: Vec<String> = tree(&root.join("a")).into_keys().filter(|k| k.starts_with("page.json.bad.")).collect();
     assert_eq!(bad.len(), 1, "{bad:?}");
     drop(s);
     std::fs::remove_file(root.join(INDEX)).unwrap();
     let mut s = open(&t, &h);
     let e = s.entry(&pid("a")).unwrap().clone();
-    assert_eq!((e.state.clone(), e.inc), (State::Damaged, inc));
+    assert_eq!((e.state.clone(), e.inc), (State::Damaged, Some(inc)));
     s.delete(&pid("a"), By::User, None).unwrap();
     let g = s.gone_of(&inc).unwrap();
     assert!(!g.content.as_ref().unwrap().hold, "a damaged page the user deletes holds no id");
@@ -475,13 +475,13 @@ fn both_records_unreadable_make_a_recovered_identity() {
     let h = hand();
     setup(&t, &h);
     let root = t.0.join("pages");
-    let inc = open(&t, &h).entry(&pid("a")).unwrap().inc;
+    let inc = open(&t, &h).entry(&pid("a")).unwrap().inc.unwrap();
     std::fs::write(root.join("a").join(IDENT), b"nope").unwrap();
     std::fs::write(root.join("a").join(PAGE), b"nope").unwrap();
     let s = open(&t, &h);
     let e = s.entry(&pid("a")).unwrap();
     assert_eq!(e.state, State::Damaged);
-    assert_ne!(e.inc, inc);
+    assert_ne!(e.inc, Some(inc));
     let i = e.ident.as_ref().unwrap();
     assert!(i.recovered);
     assert_eq!(i.created, Created::Lost);
@@ -496,11 +496,11 @@ fn a_lost_identity_is_rebuilt_from_the_page_record() {
     let h = hand();
     setup(&t, &h);
     let root = t.0.join("pages");
-    let inc = open(&t, &h).entry(&pid("a")).unwrap().inc;
+    let inc = open(&t, &h).entry(&pid("a")).unwrap().inc.unwrap();
     std::fs::remove_file(root.join("a").join(IDENT)).unwrap();
     let s = open(&t, &h);
     let e = s.entry(&pid("a")).unwrap();
-    assert_eq!((e.state.clone(), e.inc), (State::Live, inc));
+    assert_eq!((e.state.clone(), e.inc), (State::Live, Some(inc)));
     assert_eq!(e.ident.as_ref().unwrap().created, Created::Lost);
     assert!(!e.ident.as_ref().unwrap().recovered);
 }
@@ -541,13 +541,13 @@ fn a_newer_format_of_each_record_is_left_alone() {
         let t = Tmp::new("newer-page");
         setup(&t, &h);
         let root = t.0.join("pages");
-        let inc = open(&t, &h).entry(&pid("a")).unwrap().inc;
+        let inc = open(&t, &h).entry(&pid("a")).unwrap().inc.unwrap();
         let newer = json!({ "format": 2, "id": "a", "inc": inc, "whatever": [1, 2, 3] }).to_string();
         std::fs::write(root.join("a").join(name), &newer).unwrap();
         let before = tree(&root.join("a"));
         let s = open(&t, &h);
         let e = s.entry(&pid("a")).unwrap();
-        assert_eq!((e.state.clone(), e.inc), (State::Unsupported(2), inc), "{name}");
+        assert_eq!((e.state.clone(), e.inc), (State::Unsupported(2), Some(inc)), "{name}");
         assert_eq!(tree(&root.join("a")), before, "{name}: an unsupported page was touched");
     }
     // .gone/<inc>.json
@@ -975,7 +975,7 @@ fn a_newer_saved_record_leaves_the_page_unsupported_and_untouched() {
         }
         let s = open(&t, &h);
         let e = s.entry(&pid("a")).unwrap();
-        assert_eq!((e.state.clone(), e.inc), (State::Unsupported(2), inc), "index lost: {lose_index}");
+        assert_eq!((e.state.clone(), e.inc), (State::Unsupported(2), Some(inc)), "index lost: {lose_index}");
         drop(s);
         assert_eq!(tree(&root.join("a")), before, "index lost: {lose_index}: the newer record was moved");
         assert_eq!(std::fs::read_to_string(root.join("a").join(SAVED)).unwrap(), newer);
@@ -1007,7 +1007,7 @@ fn a_lost_identity_beside_a_newer_page_record_is_unsupported_and_untouched() {
             }
             let s = open(&t, &h);
             let e = s.entry(&pid("a")).unwrap();
-            assert_eq!((e.state.clone(), e.inc), (State::Unsupported(2), inc), "{ident:?}, index lost: {lose_index}");
+            assert_eq!((e.state.clone(), e.inc), (State::Unsupported(2), Some(inc)), "{ident:?}, index lost: {lose_index}");
             drop(s);
             assert_eq!(tree(&root.join("a")), before, "{ident:?}, index lost: {lose_index}: the folder was touched");
         }
@@ -1155,7 +1155,7 @@ fn an_unreadable_record_is_not_a_damaged_one() {
         assert_eq!(files(&root), before, "{name}: a record that couldn't be read was moved or rebuilt");
         let s = open(&t, &h);
         let e = s.entry(&pid("a")).unwrap();
-        assert_eq!((e.state.clone(), e.inc), (State::Live, Inc::mint([1; 12])), "{name}");
+        assert_eq!((e.state.clone(), e.inc), (State::Live, Some(Inc::mint([1; 12]))), "{name}");
         assert!(matches!(e.ident.as_ref().unwrap().created, Created::Kept { .. }), "{name}");
     }
 }
@@ -1265,7 +1265,7 @@ fn a_failed_observation_at_any_step_of_the_check_keeps_every_fence() {
             std::fs::write(&p, bytes).unwrap();
         }
         let before = files(&root);
-        let pages: Vec<(PageId, Inc, State)> = s.entries().map(|e| (e.id.clone(), e.inc, e.state.clone())).collect();
+        let pages: Vec<(PageId, Option<Inc>, State)> = s.entries().map(|e| (e.id.clone(), e.inc, e.state.clone())).collect();
         let gone: Vec<(Inc, GoneState)> = s.gone().map(|g| (g.inc, g.state)).collect();
         let steps = Arc::new(Mutex::new(Vec::new()));
         s.set_hook(at_step(k, Fault::Errno(5), steps.clone()));
@@ -1354,7 +1354,7 @@ fn a_page_record_of_another_incarnation_is_damaged() {
     std::fs::remove_file(root.join(INDEX)).unwrap();
     let s = open(&t, &h);
     let e = s.entry(&pid("a")).unwrap();
-    assert_eq!((e.state.clone(), e.inc), (State::Damaged, Inc::mint([1; 12])));
+    assert_eq!((e.state.clone(), e.inc), (State::Damaged, Some(Inc::mint([1; 12]))));
     assert!(tree(&root.join("a")).keys().any(|k| k.starts_with("page.json.bad.")));
 }
 
@@ -1393,7 +1393,7 @@ fn a_stale_deleting_record_never_moves_a_newer_page() {
     drop(s);
     rewrite_gone(&root, &ia.inc, GoneState::Deleting);
     let mut s = open(&t, &h);
-    assert_eq!(s.entry(&pid("a")).map(|e| e.inc), Some(ib.inc));
+    assert_eq!(s.entry(&pid("a")).and_then(|e| e.inc), Some(ib.inc));
     assert_eq!(s.read_page(&pid("a")).unwrap().unwrap().title, "B");
     assert_eq!(s.gone_of(&ia.inc).unwrap().state, GoneState::Gone);
     assert!(root.join(TRASH).join(ia.inc.to_string()).join(IDENT).is_file());
@@ -1420,7 +1420,7 @@ fn a_restoring_record_beside_a_newer_page_goes_back_to_gone() {
     assert_eq!(s.gone_of(&ia.inc).map(|g| g.state), Some(GoneState::Gone));
     assert!(root.join(TRASH).join(ia.inc.to_string()).join(IDENT).is_file());
     assert_eq!(std::fs::read(root.join("a").join(PAGE)).unwrap(), page_b);
-    assert_eq!(s.entry(&pid("a")).map(|e| e.inc), Some(ib.inc));
+    assert_eq!(s.entry(&pid("a")).and_then(|e| e.inc), Some(ib.inc));
 }
 
 /// A `restoring` record with nothing left to restore (its trash folder
@@ -1651,7 +1651,7 @@ fn a_restore_that_cant_read_its_page_keeps_its_journal() {
         assert_eq!(p.rev, 2, "{how}");
         assert_eq!(p.receipts.iter().filter(|r| **r == own).count(), 1, "{how}: the delete's receipt, once");
         assert!(s.gone_of(&inc).is_none(), "{how}: the record goes once the revision moved");
-        assert_eq!(s.entry(&pid("a")).map(|e| (e.state.clone(), e.inc)), Some((State::Live, inc)), "{how}");
+        assert_eq!(s.entry(&pid("a")).map(|e| (e.state.clone(), e.inc)), Some((State::Live, Some(inc))), "{how}");
         assert!(!s.check().unwrap(), "{how}");
         drop(s);
         let s = open(&t, &h);
@@ -1872,3 +1872,265 @@ fn an_unreadable_store_record_is_refused_and_left() {
 }
 
 mod first_open;
+
+/// A record whose read says what it is (a link, a folder, over 1 MiB) is
+/// unreadable for good, as bad JSON is (§1.4's table): the page is damaged
+/// and the record set aside, and the check passes. Never an error that
+/// fails every check while the record stands (a mutant of R2a.1b's wider
+/// pass: `says_what_it_is` lived since R1b).
+#[test]
+fn a_record_that_says_what_it_is_is_unreadable_for_good() {
+    for form in ["link", "folder", "large"] {
+        let t = Tmp::new("says");
+        let h = hand();
+        setup(&t, &h);
+        let root = t.0.join("pages");
+        let page = root.join("a").join(PAGE);
+        let real = std::fs::read(&page).unwrap();
+        std::fs::remove_file(&page).unwrap();
+        match form {
+            "link" => {
+                let elsewhere = t.0.join("elsewhere.json");
+                std::fs::write(&elsewhere, &real).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, &page).unwrap();
+            }
+            "folder" => std::fs::create_dir(&page).unwrap(),
+            _ => std::fs::write(&page, vec![b' '; 1024 * 1024 + 1]).unwrap(),
+        }
+        std::fs::remove_file(root.join(INDEX)).unwrap();
+        let s = Store::open(&t.0, None, Arc::new(h.clone()), None).unwrap_or_else(|e| panic!("{form}: {e:?}"));
+        assert_eq!(s.entry(&pid("a")).unwrap().state, State::Damaged, "{form}");
+        assert!(tree(&root.join("a")).keys().any(|k| k.starts_with("page.json.bad.")), "{form}: not set aside");
+        assert!(!page.exists() && page.symlink_metadata().is_err(), "{form}: still in place");
+    }
+}
+
+/// An unsupported folder's incarnation for its delete, from its records
+/// as the row's (§1.4): a newer identity record that names this folder
+/// says it alone, with no page record beside it; one that names another
+/// folder says nothing here, and the page record that names this one does.
+/// Either way the user's delete is held to it, and goes through.
+#[test]
+fn an_unsupported_folder_is_deleted_by_the_incarnation_that_names_it() {
+    for case in ["only its identity", "an identity of another folder"] {
+        let t = Tmp::new("newer-ident");
+        let h = hand();
+        setup(&t, &h);
+        let root = t.0.join("pages");
+        let (x, y) = (Inc::mint([7; 12]), Inc::mint([8; 12]));
+        let dir = root.join("a");
+        match case {
+            "only its identity" => {
+                std::fs::write(dir.join(IDENT), json!({ "format": 2, "id": "a", "inc": x }).to_string()).unwrap();
+                std::fs::remove_file(dir.join(PAGE)).unwrap();
+            }
+            _ => {
+                std::fs::write(dir.join(IDENT), json!({ "format": 2, "id": "z", "inc": y }).to_string()).unwrap();
+                std::fs::write(dir.join(PAGE), json!({ "format": 2, "id": "a", "inc": x, "rows": [] }).to_string()).unwrap();
+            }
+        }
+        std::fs::remove_file(dir.join(SAVED)).unwrap();
+        let mut s = open(&t, &h);
+        let e = s.entry(&pid("a")).unwrap().clone();
+        assert_eq!((e.state, e.inc), (State::Unsupported(2), Some(x)), "{case}");
+        s.delete(&pid("a"), By::User, None).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        assert!(s.entry(&pid("a")).is_none(), "{case}");
+        assert_eq!(s.gone_of(&x).map(|g| g.id.clone()), Some(pid("a")), "{case}");
+        assert!(s.gone_of(&y).is_none(), "{case}");
+    }
+}
+
+/// The page record names the folder's incarnation where the identity
+/// record doesn't (§1.4): read at the delete, an identity record that
+/// became unreadable, or names another folder, leaves the format-1 page
+/// record that names this one to say it, and the delete goes through; a
+/// page record of another folder says nothing, and it is refused (a mutant
+/// of R2a.1b's wider pass).
+#[test]
+fn a_delete_reads_the_incarnation_from_the_page_record_that_names_it() {
+    for (ident, page_of_a, deleted) in [("not json", true, true), ("another's", true, true), ("not json", false, false)] {
+        let t = Tmp::new("delete-page-inc");
+        let h = hand();
+        setup(&t, &h);
+        let root = t.0.join("pages");
+        let mut s = open(&t, &h);
+        let inc = s.entry(&pid("a")).unwrap().inc.unwrap();
+        let dir = root.join("a");
+        match ident {
+            "not json" => std::fs::write(dir.join(IDENT), "not json").unwrap(),
+            _ => {
+                let (other, _) = made("z", "Z", 9);
+                std::fs::write(dir.join(IDENT), serde_json::to_vec(&other).unwrap()).unwrap();
+            }
+        }
+        if !page_of_a {
+            let (_, other) = made("z", "Z", 1);
+            std::fs::write(dir.join(PAGE), other.to_vec()).unwrap();
+        }
+        let r = s.delete(&pid("a"), By::User, None);
+        let case = format!("{ident}, a's page record: {page_of_a}");
+        assert_eq!(r.is_ok(), deleted, "{case}: {r:?}");
+        assert_eq!(s.gone_of(&inc).is_some(), deleted, "{case}");
+        assert_eq!(dir.exists(), !deleted, "{case}");
+    }
+}
+
+/// The index is a cache taken only whole and as this store's (§1.4): this
+/// store's, of format 1 and up to 4 MiB, is taken, and the start reads no
+/// folder; another store's, or another format's, is not, and the start
+/// reads every folder (mutants of R2a.1b's wider pass: the limit read as
+/// 5 KiB, and `||` as `&&`).
+#[test]
+fn the_index_is_taken_only_as_this_stores() {
+    let t = Tmp::new("index-taken");
+    let h = hand();
+    let mut s = open(&t, &h);
+    for n in 0..12u8 {
+        let (i, p) = made(&format!("p{n:02}"), "P", n + 1);
+        s.create(&i, &p).unwrap();
+    }
+    let other = StoreId::mint([9; 16]);
+    assert_ne!(s.id(), &other);
+    drop(s);
+    let index = t.0.join("pages").join(INDEX);
+    let whole = std::fs::read(&index).unwrap();
+    assert!(whole.len() > 5 * 1024, "{}", whole.len());
+    assert_eq!(open(&t, &h).hashes(), 0, "this store's index wasn't taken");
+    for (key, value) in [("store", json!(other)), ("format", json!(2))] {
+        let mut v: Value = serde_json::from_slice(&whole).unwrap();
+        v[key] = value;
+        std::fs::write(&index, serde_json::to_vec(&v).unwrap()).unwrap();
+        assert_eq!(open(&t, &h).hashes(), 12, "{key}: another's index was taken");
+    }
+}
+
+/// The identity record lost beside a valid page record (§1.4's table): the
+/// page is live at once, as the check found it. Its entry has its title,
+/// its page record stays where it is, and its first read answers, with an
+/// identity written from the page record's spare copy (mutants of R2a.1b's
+/// wider pass: a page record set aside, a row with no summary, and an
+/// entry with no fingerprint, each healed only by a later check).
+#[test]
+fn a_page_whose_identity_is_rebuilt_reads_at_once() {
+    for lost in ["missing", "not json"] {
+        let t = Tmp::new("ident-rebuilt");
+        let h = hand();
+        setup(&t, &h);
+        let dir = t.0.join("pages").join("a");
+        let page = std::fs::read(dir.join(PAGE)).unwrap();
+        match lost {
+            "missing" => std::fs::remove_file(dir.join(IDENT)).unwrap(),
+            _ => std::fs::write(dir.join(IDENT), "not json").unwrap(),
+        }
+        let mut s = open(&t, &h);
+        let e = s.entry(&pid("a")).unwrap().clone();
+        assert_eq!(e.state, State::Live, "{lost}");
+        assert_eq!(e.summary.as_ref().map(|s| s.title.as_str()), Some("A"), "{lost}");
+        assert_eq!(std::fs::read(dir.join(PAGE)).unwrap(), page, "{lost}: the page record was moved");
+        let c = s.read(&pid("a")).unwrap_or_else(|u| panic!("{lost}: {u:?}"));
+        assert_eq!(c.page.title, "A", "{lost}");
+        assert!(matches!(c.ident.created, Created::Lost), "{lost}");
+    }
+}
+
+/// A row of the index whose fingerprint isn't 64 lowercase hex digits (cut
+/// short, in capitals, or with a byte that isn't ASCII where a digit
+/// should be), or whose stat isn't four numbers, is no row: its folder is
+/// read again at the start, and nothing panics on it (mutants of R2a.1b's
+/// wider pass: three of them indexed or sliced such a value, and panicked).
+#[test]
+fn an_index_row_that_doesnt_read_is_read_again() {
+    let t = Tmp::new("bad-fp");
+    let h = hand();
+    setup(&t, &h);
+    drop(open(&t, &h));
+    let index = t.0.join("pages").join(INDEX);
+    let whole: Value = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+    let row_a = |v: &Value| v["pages"].as_array().unwrap().iter().position(|r| r["id"] == "a").unwrap();
+    let fp = whole["pages"][row_a(&whole)]["fp"].as_str().unwrap().to_string();
+    assert_eq!(fp.len(), 64);
+    assert_ne!(fp.to_uppercase(), fp);
+    let stat = whole["pages"][row_a(&whole)]["stats"][0].clone();
+    assert_eq!(stat.as_array().map(Vec::len), Some(4), "{stat}");
+    // The identity record's stat cut to three numbers, the others as kept.
+    let mut stats = whole["pages"][row_a(&whole)]["stats"].clone();
+    stats[0] = json!(stat.as_array().unwrap()[..3]);
+    let bad = [fp[..63].to_string(), fp.to_uppercase(), format!("a\u{e9}{}", &fp[3..])].map(|f| ("fp", json!(f)));
+    for (key, bad) in bad.into_iter().chain([("stats", stats)]) {
+        let mut v = whole.clone();
+        let i = row_a(&v);
+        v["pages"][i][key] = bad.clone();
+        std::fs::write(&index, serde_json::to_vec(&v).unwrap()).unwrap();
+        let s = open(&t, &h);
+        assert_eq!(s.hashes(), 1, "{bad}: its folder wasn't read again");
+        assert_eq!(s.entry(&pid("a")).unwrap().state, State::Live, "{bad}");
+    }
+}
+
+/// An unsupported folder (a newer `saved.json`) with no identity record:
+/// its incarnation is its format-1 page record's when that names the
+/// folder, and none when it names another; the newer record's says nothing
+/// here (§1.4; a mutant of R2a.1b's wider pass).
+#[test]
+fn an_unsupported_folders_page_record_names_it_or_nothing() {
+    for (of, named) in [("a", true), ("z", false)] {
+        let t = Tmp::new("unsupported-page");
+        let h = hand();
+        setup(&t, &h);
+        let dir = t.0.join("pages").join("a");
+        let (_, p) = made(of, "P", 5);
+        std::fs::write(dir.join(PAGE), p.to_vec()).unwrap();
+        std::fs::remove_file(dir.join(IDENT)).unwrap();
+        std::fs::write(dir.join(SAVED), json!({ "format": 2, "id": "a", "inc": Inc::mint([6; 12]), "kept": {} }).to_string()).unwrap();
+        let s = open(&t, &h);
+        let e = s.entry(&pid("a")).unwrap();
+        assert_eq!((e.state.clone(), e.inc), (State::Unsupported(2), named.then(|| Inc::mint([5; 12]))), "{of}");
+    }
+}
+
+/// A store at rest is taken whole from its index at the next start (§1.4):
+/// a page a conversation wrote last, one the user did (restored), a
+/// damaged page and an unsupported one. No record of any is read and no
+/// fingerprint computed (mutants of R2a.1b's wider pass: rows of the user's
+/// writer, and unsupported rows, were read again each start).
+#[test]
+fn a_store_at_rest_is_taken_whole_from_its_index() {
+    let t = Tmp::new("at-rest");
+    let h = hand();
+    let b = setup(&t, &h);
+    let mut s = open(&t, &h);
+    s.restore(&b).unwrap();
+    for (id, n) in [("c", 3), ("d", 4)] {
+        let (i, p) = made(id, id, n);
+        s.create(&i, &p).unwrap();
+    }
+    drop(s);
+    let root = t.0.join("pages");
+    std::fs::write(root.join("c").join(PAGE), "not json").unwrap();
+    let inc = Inc::mint([4; 12]);
+    std::fs::write(root.join("d").join(SAVED), json!({ "format": 2, "id": "d", "inc": inc, "kept": {} }).to_string()).unwrap();
+    let s = open(&t, &h);
+    let states: Vec<(String, State)> = s.entries().map(|e| (e.id.to_string(), e.state.clone())).collect();
+    assert_eq!(
+        states,
+        [("a", State::Live), ("b", State::Live), ("c", State::Damaged), ("d", State::Unsupported(2))].map(|(i, s)| (i.to_string(), s))
+    );
+    assert!(matches!(s.entry(&pid("b")).unwrap().summary.as_ref().unwrap().writer.who, Who::User));
+    drop(s);
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let r = reads.clone();
+    let s = open_with(
+        &t,
+        &h,
+        Box::new(move |step, p| {
+            if step == Step::Read {
+                r.lock().unwrap().push(p.to_path_buf());
+            }
+            None
+        }),
+    );
+    let read: Vec<PathBuf> = reads.lock().unwrap().iter().filter(|p| p.parent().and_then(Path::parent) == Some(&root)).cloned().collect();
+    assert_eq!(read, Vec::<PathBuf>::new(), "a record was read again");
+    assert_eq!(s.hashes(), 0);
+    assert_eq!(s.entries().count(), 4);
+}

@@ -282,12 +282,16 @@ pub fn part(page: &Page, b: &Block, after: Option<&str>) -> Vec<String> {
 
 /// One page's line in a list.
 pub fn list_line(e: &Entry) -> String {
-    match (&e.state, &e.summary) {
-        (State::Live, Some(s)) => {
-            let ver = cards_spec::page::ids::Ver { inc: e.inc, rev: s.rev };
+    match (&e.state, &e.summary, e.inc) {
+        (State::Live, Some(s), Some(inc)) => {
+            let ver = cards_spec::page::ids::Ver { inc, rev: s.rev };
             format!("{} base={ver} · {}", e.id, cut(&s.title, 60))
         }
-        (State::Unsupported(f), _) => format!("{} made by a newer cards (format {f})", e.id),
-        _ => format!("{} damaged (kept beside it; the user can delete it)", e.id),
+        (State::Unsupported(f), ..) => format!("{} made by a newer cards (format {f})", e.id),
+        _ => match e.behind {
+            // Damaged to this owner alone: nothing was set aside (§1.4).
+            Some((was, mark)) => format!("{} replaced by an earlier revision (r{was}, after r{mark}); the user can delete it", e.id),
+            None => format!("{} damaged (kept beside it; the user can delete it)", e.id),
+        },
     }
 }

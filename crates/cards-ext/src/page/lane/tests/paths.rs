@@ -87,7 +87,7 @@ pub(super) fn names_gone(entries: &[Value], inc: &str) -> bool {
 }
 
 /// A `pages.wait` sent and not read yet: parked, or answered.
-fn park(c: &mut Client, boot: &Value, seq: u64, timeout_ms: u64) -> u64 {
+pub(super) fn park(c: &mut Client, boot: &Value, seq: u64, timeout_ms: u64) -> u64 {
     c.id += 1;
     let req = json!({ "id": c.id, "method": "pages.wait", "params": { "since": { "boot": boot, "seq": seq }, "timeout_ms": timeout_ms } });
     c.send(&format!("{req}\n"));
@@ -95,7 +95,7 @@ fn park(c: &mut Client, boot: &Value, seq: u64, timeout_ms: u64) -> u64 {
 }
 
 /// The parked wait's answer: its entries, and how long it took.
-fn parked(c: &mut Client, id: u64, from: Instant) -> (Vec<Value>, Duration) {
+pub(super) fn parked(c: &mut Client, id: u64, from: Instant) -> (Vec<Value>, Duration) {
     let r = c.reply();
     assert_eq!(r["id"], id, "{r}");
     (r["result"]["pages"].as_array().unwrap_or_else(|| panic!("{r}")).clone(), from.elapsed())

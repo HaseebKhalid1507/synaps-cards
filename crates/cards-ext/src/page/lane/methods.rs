@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use super::conn::{Answer, Error};
 use super::{Cfg, GONE_PAGE_MAX, PROTOCOL, SERVICE, Shared, WAIT_MAX_MS, changed};
-use crate::page::store::{Entry, Purged, State, Store, StoreError};
+use crate::page::store::{Entry, Purged, State, Store, StoreError, Unread};
 use crate::page::{Fence, OFFER, Own, admit, proven_parent};
 
 pub const METHODS: &[&str] =
@@ -240,9 +240,11 @@ fn state_name(s: &State) -> &'static str {
     }
 }
 
-/// One index row (§7.2). A damaged or unsupported page has its id, `inc`,
+/// One index row (§7.2): the entry as the check last saw it, its `chat`
+/// too, so the index reads no file and hashes nothing (§1.4). A damaged or
+/// unsupported page has its id, `inc` (null where no record names one),
 /// `state` and, when its identity reads, its folder; the rest is null.
-fn row(store: &mut Store, e: &Entry) -> Value {
+pub(super) fn row(e: &Entry) -> Value {
     let (cwd, cwd_given) = e.ident.as_ref().map_or((Value::Null, Value::Null), |i| (json!(i.owner.cwd), json!(i.owner.cwd_given)));
     let mut r = json!({
         "id": e.id, "inc": e.inc, "state": state_name(&e.state), "cwd": cwd, "cwd_given": cwd_given,
@@ -257,9 +259,7 @@ fn row(store: &mut Store, e: &Entry) -> Value {
         r["blocks"] = json!(sm.blocks);
         r["sources"] = json!(sm.sources);
         r["sgen"] = json!(sm.sgen);
-        if sm.chat
-            && let Ok(Some(c)) = store.read_page(&e.id).map(|p| p.and_then(|p| p.chat))
-        {
+        if let Some(c) = &sm.chat {
             r["chat"] = json!({ "bind": c.bind, "conv": c.conv, "cwd_given": c.cwd_given });
         }
     }
@@ -316,7 +316,7 @@ fn index(store: &mut Store, feed: &super::Feed, after: Option<&PageId>, reply: u
         "store": store.id().to_string(), "boot": feed.boot.to_string(), "seq": feed.seq, "pages": [], "gone_n": store.deleted_n(),
         "next": "x".repeat(PAGE_ID_MAX),
     });
-    let pages = fill(entries.iter().map(|e| row(store, e)), PAGES_MAX, &v, reply);
+    let pages = fill(entries.iter().map(row), PAGES_MAX, &v, reply);
     if pages.len() < entries.len()
         && let Some(last) = pages.len().checked_sub(1).map(|i| &entries[i])
     {
@@ -378,20 +378,41 @@ fn gone(store: &mut Store, _: &super::Feed, after: Option<&str>, limit: usize, r
 }
 
 fn entry_of(store: &Store, inc: &Inc) -> Option<Entry> {
-    store.entries().find(|e| &e.inc == inc).cloned()
+    store.entries().find(|e| e.inc.as_ref() == Some(inc)).cloned()
 }
 
+/// A read refused (§1.4), in the lane's words: `unavailable`, with nothing
+/// of what was read.
+fn unread(id: &PageId, u: &Unread) -> Error {
+    Error::new(
+        "unavailable",
+        match u {
+            Unread::Stored => format!("page {id}'s last change is stored, and waits for a check that passes before it is read"),
+            Unread::Failed(why) => format!("page {id} couldn't be read ({why}); the store tries again within a few seconds"),
+            Unread::Changed => {
+                format!("page {id}'s files aren't the page they were when last checked; the store checks them within a few seconds")
+            }
+        },
+    )
+}
+
+/// A page's records (§7.2), by the read every reader shares (§1.4): held
+/// to the fingerprint of the page last checked, or `unavailable`.
 fn get(store: &mut Store, inc: &Inc) -> Result<Value, Error> {
-    let Some(e) = entry_of(store, inc) else { return Err(Error::new("not_found", format!("no live page is {inc}"))) };
+    let Some(e) = entry_of(store, inc) else {
+        // A create whose read back failed: stored, and not read yet.
+        if let Some(id) = store.stored_inc(inc) {
+            return Err(unread(id, &Unread::Stored));
+        }
+        return Err(Error::new("not_found", format!("no live page is {inc}")));
+    };
     match e.state {
         State::Unsupported(n) => return Err(Error::new("unsupported", format!("page {} was written by a newer cards (format {n})", e.id))),
         State::Damaged => return Err(Error::new("unavailable", format!("page {} is damaged", e.id))),
         State::Live => {}
     }
-    let io = |e: StoreError| failed(e);
-    let page = store.read_page(&e.id).map_err(io)?.ok_or_else(|| Error::new("unavailable", format!("page {} can't be read", e.id)))?;
-    let saved = store.read_saved(&e.id).map_err(io)?;
-    Ok(json!({ "ident": e.ident, "page": page, "saved": saved }))
+    let c = store.read(&e.id).map_err(|u| unread(&e.id, &u))?;
+    Ok(json!({ "ident": c.ident, "page": c.page, "saved": c.saved }))
 }
 
 fn watch_params(p: &mut P) -> Result<Watch, Error> {
@@ -451,9 +472,11 @@ fn leases(store: &mut Store, w: &Watch) -> Result<Value, Error> {
     let mut out = Vec::new();
     for (inc, source, def, _) in &w.grants {
         // A page that isn't live is `gone`, whatever its page record
-        // reads: a newer kept-values record leaves it readable.
+        // reads: a newer kept-values record leaves it readable. So is one
+        // that doesn't read as the page last checked: its look is the read
+        // every reader shares (§1.4, §3.7).
         let page = match entry_of(store, inc) {
-            Some(e) if e.state == State::Live => store.read_page(&e.id).ok().flatten(),
+            Some(e) if e.state == State::Live => store.read(&e.id).ok().map(|c| c.page),
             _ => None,
         };
         let why = match page {
@@ -547,7 +570,7 @@ fn restore(store: &mut Store, inc: &Inc) -> Result<Value, Error> {
         }
     }
     let e = entry_of(store, inc).ok_or_else(|| Error::new("unavailable", format!("{inc} isn't back: its record says it is deleted")))?;
-    Ok(row(store, &e))
+    Ok(row(&e))
 }
 
 fn purge(store: &mut Store, inc: &Inc) -> Result<Value, Error> {

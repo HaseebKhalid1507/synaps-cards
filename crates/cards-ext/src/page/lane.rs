@@ -88,7 +88,7 @@ use cards_spec::page::{PAGES_MAX, PageId};
 use serde_json::{Value, json};
 
 use super::proof::Proven;
-use super::store::{State, Store};
+use super::store::{Fp, State, Store};
 use super::{Own, Shared, sys};
 
 /// The lane's protocol (§7.2): 1. New methods, optional params and result
@@ -176,13 +176,17 @@ fn lock_path(sock: &Path) -> PathBuf {
 
 // ── What a change is, counted ─────────────────────────────────────────────
 
-/// One change the owner made or found (§7.2's `seq`).
+/// One change the owner made or found (§7.2's `seq`). An `inc` is null
+/// for a row that has none (§1.4), and a `rev` for a row that isn't live.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
-    /// A page written, restored, or found changed: `{id, inc, rev}`.
-    Page { id: PageId, inc: Inc, rev: u32 },
-    /// An incarnation deleted, or removed for good: `{id, inc, gone:true}`.
-    Gone { id: PageId, inc: Inc },
+    /// A row that came or differs: a page written, restored, or found
+    /// changed, or read again after a refusal: `{id, inc, rev}`.
+    Page { id: PageId, inc: Option<Inc>, rev: Option<u32> },
+    /// A row that left, the incarnation a row had before another took its
+    /// `id`, and a deletion record that came, differs, stopped being a row
+    /// or went: `{id, inc, gone:true}`.
+    Gone { id: PageId, inc: Option<Inc> },
 }
 
 impl Change {
@@ -194,13 +198,18 @@ impl Change {
     }
 }
 
-/// What a page looked like to the feed, last time.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// An index row as the feed holds it (§7.2; R2a.1b): by every field
+/// `pages.index` serves, by its fingerprint, and by the marks a check has
+/// cleared (§1.4), which nothing serves. So any difference in what the
+/// index or a read of the page would answer is an entry, and so is the end
+/// of a refusal.
+#[derive(Clone, Debug, PartialEq)]
 struct Seen {
-    id: PageId,
-    rev: u32,
-    state: State,
-    sgen: u64,
+    inc: Option<Inc>,
+    rev: Option<u32>,
+    row: Value,
+    fp: Option<Fp>,
+    cleared: u64,
 }
 
 /// A deletion record, or a marker, as the lists answer it (§7.2; R2a.1a):
@@ -222,7 +231,9 @@ pub struct Feed {
     pub boot: Boot,
     pub seq: u64,
     changes: VecDeque<(u64, Change)>,
-    live: BTreeMap<Inc, Seen>,
+    /// Index rows, by `id`: the index's own key, so no two stand for each
+    /// other (§7.2).
+    rows: BTreeMap<PageId, Seen>,
     gone: BTreeMap<Inc, Kept>,
 }
 
@@ -231,18 +242,15 @@ impl Feed {
     pub fn new(store: &Store) -> Feed {
         let mut b = [0u8; Boot::HEX / 2];
         sys::random(&mut b);
-        let mut f = Feed { boot: Boot::mint(b), seq: 0, changes: VecDeque::new(), live: BTreeMap::new(), gone: BTreeMap::new() };
-        f.live = Self::live_of(store);
-        f.gone = Self::gone_of(store);
-        f
+        Feed { boot: Boot::mint(b), seq: 0, changes: VecDeque::new(), rows: Self::rows_of(store), gone: Self::gone_of(store) }
     }
 
-    fn live_of(store: &Store) -> BTreeMap<Inc, Seen> {
+    fn rows_of(store: &Store) -> BTreeMap<PageId, Seen> {
         store
             .entries()
             .map(|e| {
-                let (rev, sgen) = e.summary.as_ref().map_or((0, 0), |s| (s.rev, s.sgen));
-                (e.inc, Seen { id: e.id.clone(), rev, state: e.state.clone(), sgen })
+                let rev = e.summary.as_ref().filter(|_| e.state == State::Live).map(|s| s.rev);
+                (e.id.clone(), Seen { inc: e.inc, rev, row: methods::row(e), fp: e.fp().copied(), cleared: e.cleared })
             })
             .collect()
     }
@@ -260,31 +268,43 @@ impl Feed {
 
     /// Count what changed since last time. Whether anything did.
     pub fn observe(&mut self, store: &Store) -> bool {
-        let live = Self::live_of(store);
+        let rows = Self::rows_of(store);
         let gone = Self::gone_of(store);
         let mut out = Vec::new();
-        for (inc, s) in &live {
-            if self.live.get(inc) != Some(s) {
-                out.push(Change::Page { id: s.id.clone(), inc: *inc, rev: s.rev });
+        // Each `{id, inc, gone:true}` once, however many causes it has.
+        let mut went: BTreeSet<(PageId, Option<Inc>)> = BTreeSet::new();
+        for (id, s) in &rows {
+            match self.rows.get(id) {
+                Some(was) if was == s => {}
+                was => {
+                    // The incarnation the row had before another took its id.
+                    if let Some(was) = was.filter(|w| w.inc != s.inc) {
+                        went.insert((id.clone(), was.inc));
+                    }
+                    out.push(Change::Page { id: id.clone(), inc: s.inc, rev: s.rev });
+                }
             }
         }
-        let mut went: BTreeSet<&Inc> = self.live.keys().filter(|i| !live.contains_key(*i)).collect();
+        for (id, was) in &self.rows {
+            if !rows.contains_key(id) {
+                went.insert((id.clone(), was.inc));
+            }
+        }
+        // A record that went because its page is a row again is that row's
+        // entry.
+        let incs: BTreeSet<Inc> = rows.values().filter_map(|s| s.inc).collect();
         for (inc, g) in &gone {
             if self.gone.get(inc) != Some(g) {
-                went.insert(inc);
+                went.insert((g.id.clone(), Some(*inc)));
             }
         }
-        for inc in self.gone.keys().filter(|i| !gone.contains_key(*i) && !live.contains_key(*i)) {
-            went.insert(inc);
-        }
-        for inc in went {
-            let id =
-                self.live.get(inc).map(|s| &s.id).or_else(|| gone.get(inc).map(|g| &g.id)).or_else(|| self.gone.get(inc).map(|g| &g.id));
-            if let Some(id) = id {
-                out.push(Change::Gone { id: id.clone(), inc: *inc });
+        for (inc, g) in &self.gone {
+            if !gone.contains_key(inc) && !incs.contains(inc) {
+                went.insert((g.id.clone(), Some(*inc)));
             }
         }
-        self.live = live;
+        out.extend(went.into_iter().map(|(id, inc)| Change::Gone { id, inc }));
+        self.rows = rows;
         self.gone = gone;
         for c in out.iter() {
             self.seq += 1;
