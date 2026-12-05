@@ -1,7 +1,8 @@
 //! What the owner owes (R2a.1a (4) and (5)): the keeper's check at its next
-//! tick while one is owed (§1.4), and none before it is due when nothing
-//! is; and a deleted row's record changed behind the owner, counted by the
-//! feed (§7.2).
+//! tick while one is owed (§1.4), a folder's sync not confirmed among the
+//! steps after a commit, and none before it is due when nothing is; and a
+//! deleted row's record changed behind the owner, counted by the feed
+//! (§7.2).
 
 use cards_spec::page::record::GoneState;
 
@@ -59,6 +60,61 @@ fn a_step_after_a_commit_that_failed_is_checked_at_the_next_tick() {
     assert_eq!(l.checks(), k + 1, "the owed check didn't run at the next tick");
     assert_eq!(l.state_of(&b), Some(GoneState::Gone));
     assert!(store_dir(&l).join(".trash").join(&b).is_dir());
+    assert!(keep_once(&s, Some(7)));
+    assert_eq!(l.checks(), k + 1, "a check ran with nothing owed");
+}
+
+/// A folder's sync after a commit that failed (§1.4: the write is `ok`,
+/// with its warning, and `info` says `unsynced`) is a step after a commit
+/// too (Shady, #22 Round 1, P2-2): the owner owes a check, the keeper's
+/// next tick runs it and its sync confirms the folder, and the tick after
+/// runs none.
+#[test]
+fn a_folder_sync_that_failed_after_a_commit_is_checked_at_the_next_tick() {
+    let f = Stuck::default();
+    let mut l = served_with(LIMITS, Some(f.hook()));
+    let mut c = l.conn();
+    let ver = l.make("a");
+    let s = l.shared();
+    f.once(Step::SyncDir, "/pages/a");
+    let r = l.call(json!({ "page": "a", "base": ver, "title": "A2" })).unwrap();
+    assert_eq!(f.hits(), 1, "the folder's sync didn't fail");
+    assert!(r.contains("\nStored, but the disk didn't confirm it ("), "{r}");
+    assert_eq!(c.ok("info", Value::Null)["unsynced"], true);
+    let k = l.checks();
+    assert!(keep_once(&s, Some(7)));
+    assert_eq!(l.checks(), k + 1, "the owed check didn't run at the next tick");
+    assert!(c.ok("info", Value::Null).get("unsynced").is_none(), "the check didn't sync it");
+    assert!(keep_once(&s, Some(7)));
+    assert_eq!(l.checks(), k + 1, "a check ran with nothing owed");
+}
+
+/// The same with a fault that lasts: each tick's check tries the sync
+/// again and still owes it, though it found nothing else to do, so a check
+/// that passes doesn't settle it; `unsynced` stays. The fault gone, the
+/// next tick's sync confirms it, and the tick after runs none.
+#[test]
+fn a_folder_sync_that_keeps_failing_is_tried_at_each_tick() {
+    let f = Stuck::default();
+    let mut l = served_with(LIMITS, Some(f.hook()));
+    let mut c = l.conn();
+    let ver = l.make("a");
+    let s = l.shared();
+    f.arm(Step::SyncDir, "/pages/a", None);
+    let r = l.call(json!({ "page": "a", "base": ver, "title": "A2" })).unwrap();
+    assert!(r.contains("\nStored, but the disk didn't confirm it ("), "{r}");
+    for tick in 1..=3 {
+        let (k, hits) = (l.checks(), f.hits());
+        assert!(keep_once(&s, Some(7)));
+        assert_eq!(l.checks(), k + 1, "tick {tick} ran no check, the folder unsynced");
+        assert!(f.hits() > hits, "tick {tick}'s check didn't try the sync again");
+        assert_eq!(c.ok("info", Value::Null)["unsynced"], true, "tick {tick}");
+    }
+    f.disarm();
+    let k = l.checks();
+    assert!(keep_once(&s, Some(7)));
+    assert_eq!(l.checks(), k + 1);
+    assert!(c.ok("info", Value::Null).get("unsynced").is_none(), "the check didn't sync it");
     assert!(keep_once(&s, Some(7)));
     assert_eq!(l.checks(), k + 1, "a check ran with nothing owed");
 }

@@ -31,11 +31,11 @@ fn lane_with_f() -> (L, Stuck) {
     (l, f)
 }
 
-fn trash_dir(l: &L, x: &str) -> PathBuf {
+pub(super) fn trash_dir(l: &L, x: &str) -> PathBuf {
     store_dir(l).join(".trash").join(x)
 }
 
-fn record(l: &L, x: &str) -> Option<Value> {
+pub(super) fn record(l: &L, x: &str) -> Option<Value> {
     std::fs::read(store_dir(l).join(".gone").join(format!("{x}.json"))).ok().map(|b| serde_json::from_slice(&b).unwrap())
 }
 
@@ -67,22 +67,22 @@ fn deleted(l: &mut L, c: &mut Client, id: &str, by_chat: bool) -> (String, Value
     (inc, input)
 }
 
-fn at(c: &mut Client) -> (Value, u64) {
+pub(super) fn at(c: &mut Client) -> (Value, u64) {
     let ix = c.ok("pages.index", Value::Null);
     (ix["boot"].clone(), ix["seq"].as_u64().unwrap())
 }
 
-fn gone_n(c: &mut Client) -> u64 {
+pub(super) fn gone_n(c: &mut Client) -> u64 {
     c.ok("pages.index", Value::Null)["gone_n"].as_u64().unwrap()
 }
 
 /// The feed's entries after `seq`, now.
-fn since(c: &mut Client, boot: &Value, seq: u64) -> Vec<Value> {
+pub(super) fn since(c: &mut Client, boot: &Value, seq: u64) -> Vec<Value> {
     let w = c.ok("pages.wait", json!({ "since": { "boot": boot, "seq": seq }, "timeout_ms": 0 }));
     w["pages"].as_array().unwrap().clone()
 }
 
-fn names_gone(entries: &[Value], inc: &str) -> bool {
+pub(super) fn names_gone(entries: &[Value], inc: &str) -> bool {
     entries.iter().any(|e| e["inc"] == inc && e["gone"] == true)
 }
 
@@ -114,7 +114,7 @@ fn says_nothing_false(answer: &str, what: &str) {
 }
 
 /// A2: the request's own act is the one committed (§1.10).
-fn committed(e: &Value, what: &str) {
+pub(super) fn committed(e: &Value, what: &str) {
     assert_eq!(code(e), "unavailable", "{what}: {e}");
     assert_eq!(e["committed"], true, "{what}: {e}");
     assert!(message(e).contains("committed and not finished"), "{what}: {e}");
@@ -123,7 +123,7 @@ fn committed(e: &Value, what: &str) {
 }
 
 /// A3: the check before the write failed, and the request did nothing.
-fn did_nothing(e: &Value, what: &str) {
+pub(super) fn did_nothing(e: &Value, what: &str) {
     assert_eq!(code(e), "unavailable", "{what}: {e}");
     assert!(e.get("committed").is_none(), "{what}: {e}");
     assert!(message(e).contains("couldn't be checked before this write"), "{what}: {e}");
@@ -134,7 +134,7 @@ fn did_nothing(e: &Value, what: &str) {
 
 /// The tool's refusal behind a failed check (§1.4's words, which name no
 /// page).
-fn tool_did_nothing(r: &Result<String, String>, what: &str) {
+pub(super) fn tool_did_nothing(r: &Result<String, String>, what: &str) {
     let m = r.as_ref().err().unwrap_or_else(|| panic!("{what}: answered {r:?}"));
     assert!(m.starts_with("cards_page: the store couldn't be checked before this write ("), "{what}: {m}");
     assert!(m.contains("Input/output error"), "{what}: {m}");

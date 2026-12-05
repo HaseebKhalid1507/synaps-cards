@@ -1420,6 +1420,7 @@ fn the_users_trash_at_the_cap() {
 
 mod admission;
 mod bounds;
+mod expiry;
 mod owed;
 mod paths;
 mod room;
