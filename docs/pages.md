@@ -288,6 +288,11 @@
 >   expiry's removal, inside the check) has the stats and the fingerprint
 >   last read, so the next owner's first read of a page changed in a way
 >   stats can't show is refused once, and then counted, as §1.4 says.
+> - `index.json` is taken up to R1b's 4 MiB. One larger (possible at the
+>   caps, with every folder at its longest) isn't taken, and each start
+>   reads every folder: a full-read fallback, which opens only if each of
+>   those reads succeeds, not the same start made slower (Shady's P3-1 on
+>   #23; `page/store.rs`'s `read_index`).
 
 ---
 
