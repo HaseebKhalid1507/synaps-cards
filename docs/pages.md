@@ -219,7 +219,13 @@
 >   finish are each counted, and a record changed behind the owner is too.
 > - **§1.4 (the check owed):** a step after a commit that failed, or a check
 >   that failed, is owed, and the keeper runs it at its next 5 s tick; with
->   nothing owed, it runs none before it is due.
+>   nothing owed, it runs none before it is due. A folder whose sync after
+>   a commit failed is owed until a check confirms it or finds it gone (the
+>   write stays `ok`, with its warning). A removal for good the check
+>   starts itself (a record past its 30 days) that commits and doesn't
+>   finish fails that check with what failed, so it is owed, and the write
+>   the check was admitting doesn't run (§1.10: nothing past a journal the
+>   store can't finish).
 >
 > **Left for R2a.1b** (§10's next row): checked reads against a record's
 > fingerprint and the read's part of the owed check (§1.4), row identity

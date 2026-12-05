@@ -478,7 +478,8 @@ fn keep(s: &Arc<Shared>) {
 /// serving and free the lock, and say so), a lock another process held
 /// tried again (a start whose check failed among them, §1.10 row 17), and
 /// the check when it is due (records past their 30 days) or owed: a step
-/// after a commit failed, or the last check did (§1.4).
+/// after a commit failed (a folder's sync not confirmed among them), or
+/// the last check did (§1.4).
 fn keep_once(s: &Arc<Shared>, parent: Option<u32>) -> bool {
     let mut own = s.own.lock().expect("own");
     if Some((s.env.ppid)()) != parent {
