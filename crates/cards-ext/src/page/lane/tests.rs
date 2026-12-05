@@ -11,6 +11,14 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use std::collections::BTreeMap;
+
+use cards_spec::digest::Digest;
+use cards_spec::page::call::{Call, Offer, parse_call};
+use cards_spec::page::ids::Conv;
+use cards_spec::page::model::{Actor, Owner, Page};
+use cards_spec::page::record::{Created, Ident, Kept as KeptForm, Saved};
+
 use super::*;
 use crate::page::clock::Hand;
 use crate::page::roots::Roots;
@@ -117,7 +125,8 @@ impl L {
     }
 
     fn inc(&self, id: &str) -> String {
-        self.pages.as_ref().unwrap().with_store(|s| s.entry(&PageId::parse(id).unwrap()).unwrap().inc.to_string()).unwrap()
+        let inc = self.pages.as_ref().unwrap().with_store(|s| json!(s.entry(&PageId::parse(id).unwrap()).unwrap().inc)).unwrap();
+        inc.as_str().unwrap_or_else(|| panic!("{id} has no incarnation")).to_string()
     }
 }
 
@@ -227,6 +236,9 @@ fn code(e: &Value) -> &str {
 struct Stuck {
     armed: Arc<Mutex<Option<Arm>>>,
     hits: Arc<std::sync::atomic::AtomicUsize>,
+    /// Every step the store has taken since the last [`Stuck::steps`], and
+    /// its path: what a read opened, and what a list did.
+    log: Arc<Mutex<Vec<(Step, PathBuf)>>>,
 }
 
 struct Arm {
@@ -238,8 +250,9 @@ struct Arm {
 
 impl Stuck {
     fn hook(&self) -> Hook {
-        let (armed, hits) = (self.armed.clone(), self.hits.clone());
+        let (armed, hits, log) = (self.armed.clone(), self.hits.clone(), self.log.clone());
         Box::new(move |step, p| {
+            log.lock().unwrap().push((step, p.to_path_buf()));
             let mut a = armed.lock().unwrap();
             let hit = a.as_ref().is_some_and(|a| {
                 a.step == step && p.to_string_lossy().ends_with(a.end.as_str()) && a.unless.as_ref().is_none_or(|u| !u.exists())
@@ -270,6 +283,18 @@ impl Stuck {
     fn hits(&self) -> usize {
         self.hits.load(Ordering::SeqCst)
     }
+
+    /// The steps taken since the last call.
+    fn steps(&self) -> Vec<(Step, PathBuf)> {
+        std::mem::take(&mut *self.log.lock().unwrap())
+    }
+}
+
+/// The files a set of steps opened (each record read), and the folders it
+/// listed.
+fn opened(steps: &[(Step, PathBuf)]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let of = |k: Step| steps.iter().filter(|(s, _)| *s == k).map(|(_, p)| p.clone()).collect();
+    (of(Step::Read), of(Step::List))
 }
 
 impl L {
@@ -1418,10 +1443,146 @@ fn the_users_trash_at_the_cap() {
     assert_eq!(c.ok("pages.index", Value::Null)["gone_n"], GONE_MAX);
 }
 
+// ── What R2a.1b's tests share ─────────────────────────────────────────────
+
+/// A file's stat as a test holds it: size, modified and changed times to
+/// the nanosecond, and inode. A file "as the test left it" has the same
+/// bytes and the same stat.
+type FileStat = (u64, i64, i64, i64, i64, u64);
+
+/// Every file under `dir` (folders too, as `None`), with its bytes and its
+/// stat.
+fn files(dir: &Path) -> BTreeMap<PathBuf, Option<(Vec<u8>, FileStat)>> {
+    let mut out = BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            let m = std::fs::symlink_metadata(&p).unwrap();
+            if m.is_dir() {
+                out.insert(p.clone(), None);
+                todo.push(p);
+            } else {
+                let st = (m.size(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec(), m.ino());
+                out.insert(p.clone(), Some((std::fs::read(&p).unwrap(), st)));
+            }
+        }
+    }
+    out
+}
+
+/// A page made as the design's pr-150 (`fixtures/pages/examples.json`'s
+/// first case): a markdown block's text, buttons with their payloads,
+/// three file sources and a chat, made in `cwd` by `s1`; and kept values
+/// for it (`saved.json`, `sgen` 1).
+fn rich_records(id: &str, cwd: &str, inc: Inc, at: u64) -> (Ident, Page, Saved) {
+    let file = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/pages/examples.json")).unwrap();
+    let v: Value = serde_json::from_str(&file).unwrap();
+    let mut call = v["cases"][0]["calls"][0].clone();
+    call["page"] = json!(id);
+    let c = parse_call(&call, &Offer::ALL).unwrap();
+    let d = c.digest();
+    let Call::Change(ch) = c else { panic!("pr-150 is a change") };
+    let conv = Conv::parse("s1").unwrap();
+    let owner = Owner { conv: conv.clone(), cwd: cwd.into(), cwd_given: cwd.into() };
+    let actor = Actor { conv: conv.clone(), cwd_given: cwd.into(), at_ms: at, random: [7; 8] };
+    let page = Page::create(PageId::parse(id).unwrap(), inc, owner.clone(), &ch, d, &actor).unwrap();
+    assert!(page.chat.is_some() && !page.sources.is_empty(), "pr-150 has a chat and sources");
+    let ident =
+        Ident { id: page.id.clone(), inc, created_ms: at, owner, created: Created::Kept { digest: d, conv, at_ms: at }, recovered: false };
+    let kept = KeptForm {
+        schema: Digest::parse("00112233aabbccdd").unwrap(),
+        n: 1,
+        values: BTreeMap::from([("note".to_string(), json!("first"))]),
+        at_ms: at,
+    };
+    (ident, page, Saved { inc, sgen: 1, forms: BTreeMap::from([("f".to_string(), kept)]) })
+}
+
+impl L {
+    /// A page's folder.
+    fn dir(&self, id: &str) -> PathBuf {
+        self.tmp.0.join(".synaps-cli/pages").join(id)
+    }
+
+    /// The keeper's round, run by the test (§1.3: every 5 s outside it).
+    fn tick(&self) {
+        assert!(crate::page::keep_once(&self.shared(), Some(7)));
+    }
+
+    /// The fingerprints the store has computed (§1.4), counted.
+    fn hashes(&self) -> u64 {
+        self.pages.as_ref().unwrap().with_store(|s| s.hashes()).unwrap()
+    }
+
+    /// `f` on the store under the owner's lock, then what changed counted,
+    /// as a write's lane does before the lock goes.
+    fn store<T>(&self, f: impl FnOnce(&mut Store) -> T) -> T {
+        let s = self.shared();
+        let mut own = s.own.lock().unwrap();
+        let t = f(own.store.as_mut().unwrap());
+        changed(&s, &mut own);
+        t
+    }
+
+    /// [`rich_records`], made in this folder, its kept values saved: its
+    /// incarnation.
+    fn rich(&mut self, id: &str) -> String {
+        let mut b = [0u8; 12];
+        sys::random(&mut b);
+        let (ident, page, saved) = rich_records(id, &self.cwd, Inc::mint(b), WALL0);
+        self.store(|s| {
+            s.create(&ident, &page).unwrap();
+            s.save(&ident.id, &saved).unwrap();
+        });
+        json!(ident.inc).as_str().unwrap().to_string()
+    }
+
+    /// A new owner of the same store, as a restart: this one stops serving
+    /// and lets the store go, and the next is proven, opened with `hook`,
+    /// and served. A new `boot`.
+    fn reopen(&mut self, hook: Option<Hook>) {
+        if let Some(l) = self.lane.take() {
+            l.stop();
+        }
+        self.pages = None;
+        let roots = Roots::from_home(Some(self.tmp.0.clone().into_os_string())).unwrap();
+        self.pages = Some(Pages::proven(roots, None, env(&self.clock, &self.parent), hook).unwrap());
+        self.lane = Some(self.bind(cfg(LIMITS)).unwrap());
+    }
+}
+
+impl Client {
+    /// The index row of page `id`, as `pages.index` answers it now.
+    fn row(&mut self, id: &str) -> Value {
+        let ix = self.ok("pages.index", Value::Null);
+        ix["pages"].as_array().unwrap().iter().find(|r| r["id"] == id).cloned().unwrap_or_else(|| panic!("no row {id}: {ix}"))
+    }
+
+    /// Whether a reply has come within `ms`: a parked `wait` that should
+    /// still be parked hasn't answered.
+    fn quiet_for(&mut self, ms: u64) -> bool {
+        self.w.set_read_timeout(Some(Duration::from_millis(ms))).unwrap();
+        // Bytes buffered, or read now, stay for the next reply; an end
+        // isn't quiet either.
+        let quiet = self.r.buffer().is_empty()
+            && match self.r.fill_buf() {
+                Ok(_) => false,
+                Err(e) => matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut),
+            };
+        self.w.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        quiet
+    }
+}
+
 mod admission;
 mod bounds;
+mod checked;
 mod expiry;
+mod identity;
 mod owed;
 mod paths;
+mod recovery;
+mod rollback;
 mod room;
 mod seams;

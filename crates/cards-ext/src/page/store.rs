@@ -321,6 +321,13 @@ pub struct Store {
     n: u64,
     /// The check's runs, counted: a test holds each write to its admission.
     checks: u64,
+    /// Fingerprints computed (§1.4), counted: a test holds a list to
+    /// hashing nothing, and a read to hashing once.
+    hashes: u64,
+    /// A test's stat for a record's file, in place of the one read: so two
+    /// contents of one size can look the same to the check (§1.4).
+    #[cfg(test)]
+    stat_as: HashMap<PathBuf, (u64, i64, i64, u64)>,
     /// A step after a commit failed, or the last check did, and no check
     /// has passed since: the keeper checks at its next tick (§1.4).
     owed: bool,
@@ -500,6 +507,9 @@ impl Store {
             pid,
             n: 0,
             checks: 0,
+            hashes: 0,
+            #[cfg(test)]
+            stat_as: HashMap::new(),
             owed: false,
         };
         store.read_index();
@@ -537,6 +547,19 @@ impl Store {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn checks(&self) -> u64 {
         self.checks
+    }
+
+    /// How many fingerprints have been computed (§1.4).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn hashes(&self) -> u64 {
+        self.hashes
+    }
+
+    /// From here on, the check reads `stat` for the file at `p`, whatever
+    /// is there (while there is a file).
+    #[cfg(test)]
+    pub fn stat_as(&mut self, p: PathBuf, stat: (u64, i64, i64, u64)) {
+        self.stat_as.insert(p, stat);
     }
 
     /// Whether the owner owes a check (§1.4): a step after a commit failed
@@ -654,7 +677,12 @@ impl Store {
 
     /// A record's file's stat, `None` when there is no file there.
     fn file_at(&mut self, p: &Path) -> Result<Option<(u64, i64, i64, u64)>, StoreError> {
-        Ok(self.look(p)?.as_ref().and_then(file_stat))
+        let st = self.look(p)?.as_ref().and_then(file_stat);
+        #[cfg(test)]
+        if let Some(s) = self.stat_as.get(p) {
+            return Ok(st.map(|_| *s));
+        }
+        Ok(st)
     }
 
     /// A folder's names. A folder that isn't there has none; one that can't

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -42,6 +42,12 @@ pub fn main() {
         cases.retain(|(n, _)| *n != "pinned_daemon");
         skipped.push(("pinned_daemon", "CARDS_PINNED_DAEMON names no binary"));
     }
+    // A mode stops nothing for root: E1's recovery by a mode is skipped
+    // there, by name, and isn't counted as passed (§7.2 E1).
+    if is_root() && cases.iter().any(|(n, _)| *n == "e1_recovery_by_a_mode") {
+        cases.retain(|(n, _)| *n != "e1_recovery_by_a_mode");
+        skipped.push(("e1_recovery_by_a_mode", "run as root, where a file's mode stops no read"));
+    }
     println!("running {} cases together, then {} alone; {} skipped", cases.len(), heavy.len(), skipped.len());
     for (name, why) in &skipped {
         println!("case {name} ... skipped ({why})");
@@ -75,6 +81,15 @@ pub fn main() {
         std::process::exit(101);
     }
     println!("test result: ok");
+}
+
+/// Whether this process is root: a file it makes is root's.
+fn is_root() -> bool {
+    let p = std::env::temp_dir().join(format!("cards-pages-uid-{}", std::process::id()));
+    let _ = File::create(&p);
+    let root = fs::metadata(&p).map(|m| m.uid() == 0).unwrap_or(false);
+    let _ = fs::remove_file(&p);
+    root
 }
 
 // ── The setups ────────────────────────────────────────────────────────────
@@ -275,6 +290,8 @@ const CASES: &[(&str, fn())] = &[
     ("in_process", in_process),
     ("hello_is_the_fixture", hello_is_the_fixture),
     ("pinned_daemon", pinned_daemon),
+    ("e1_producer", e1_producer),
+    ("e1_recovery_by_a_mode", e1_recovery_by_a_mode),
 ];
 
 const HEAVY: &[(&str, fn())] = &[
@@ -1076,6 +1093,133 @@ fn pinned_daemon() {
     );
 }
 
+// ── E1's producer steps against this binary (R2a.1b; §7.2 E1) ────────────
+
+/// The events of one kind, from desk 0.
+fn of<'a>(ev: &'a [Value], kind: &str) -> Vec<&'a Value> {
+    ev.iter().filter(|e| e["ev"] == kind).collect()
+}
+
+/// A walk's row of page `id`.
+fn row_in<'a>(walk: &'a Value, id: &str) -> &'a Value {
+    walk["rows"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("no row {id}: {walk}"))
+}
+
+/// E1's producer side, once (§7.2: "The producer's side, once"), on this
+/// binary, its keeper and its lane as they run. Two unsupported folders
+/// whose records name no incarnation are two rows with `inc: null`. Then a
+/// third whose id sorts before both, and another page's `page.json`
+/// written again by hand with one block's text changed and its `rev` kept,
+/// are found by the check a change through the tool runs: the feed names
+/// both, the settled index holds all three null rows, and the read answers
+/// the new text.
+fn e1_producer() {
+    let home = Home::new("e1prod");
+    let sock = home.run().join("synaps-pages.sock").to_string_lossy().into_owned();
+    let pages = home.base().join("pages");
+    let at = |p: &str| pages.join(p).to_string_lossy().into_owned();
+    let cwd = home.cwd();
+    let ev = run(&plan(
+        &home,
+        vec![record(&home.run(), "daemon", None, "welcome")],
+        vec![
+            json!({ "init": 0 }),
+            call(make("p1"), &cwd),
+            call(make("p2"), &cwd),
+            json!({ "put": at("u1/page.json"), "json": { "format": 2, "id": "u1" } }),
+            json!({ "put": at("u2/ident.json"), "json": { "format": 2, "id": "u2" } }),
+            call(make("w1"), &cwd),
+            json!({ "desk": 0, "to": sock }),
+            json!({ "walk": 0 }),
+            json!({ "put": at("u0/page.json"), "json": { "format": 3, "id": "u0" } }),
+            json!({ "edit": at("p2/page.json"), "ptr": "/blocks/0/body/text", "to": "written again by hand" }),
+            call(make("w2"), &cwd),
+            json!({ "wait": 0, "ms": 0 }),
+            json!({ "walk": 0 }),
+            json!({ "get": 0, "id": "p2" }),
+        ],
+    ));
+    for c in calls(&ev) {
+        assert!(ok(c), "{c}");
+    }
+    let walks = of(&ev, "walk");
+    let first = walks[0];
+    for id in ["u1", "u2"] {
+        let r = row_in(first, id);
+        assert_eq!((&r["state"], &r["inc"]), (&json!("unsupported"), &Value::Null), "{r}");
+    }
+    let p2 = row_in(first, "p2").clone();
+    let wait = &of(&ev, "wait")[0]["reply"]["result"];
+    let entries = wait["pages"].as_array().unwrap_or_else(|| panic!("{wait}"));
+    assert!(entries.iter().any(|e| e["id"] == "u0" && e["inc"].is_null()), "the third isn't named: {wait}");
+    assert!(
+        entries.iter().any(|e| e["id"] == "p2" && e["inc"] == p2["inc"] && e["rev"] == p2["rev"]),
+        "the page written again by hand isn't named at its rev: {wait}"
+    );
+    let settled = walks[1];
+    for id in ["u0", "u1", "u2"] {
+        assert_eq!(row_in(settled, id)["inc"], Value::Null, "{id}");
+    }
+    assert_eq!(row_in(settled, "p2"), &p2, "p2's row isn't equal field for field");
+    let got = &of(&ev, "get")[0]["reply"];
+    assert_eq!(got["result"]["page"]["blocks"][0]["body"]["text"], "written again by hand", "{got}");
+}
+
+/// E1's recovery, on the one connection (§7.2 E1; Shady, Revision 3.5 P2):
+/// every permission taken off one page's `page.json`, the read is
+/// `unavailable`. The mode stays off for 12 s, two of the keeper's ticks,
+/// and no entry comes; then it is given back, with no byte of the file
+/// touched, and one entry names the page, at its `rev`, with its row as it
+/// was, and the read answers. All on the connection the run began on,
+/// requests counted. Run as root this case is skipped, by name.
+fn e1_recovery_by_a_mode() {
+    let home = Home::new("e1mode");
+    let sock = home.run().join("synaps-pages.sock").to_string_lossy().into_owned();
+    let p3 = home.base().join("pages/p3/page.json").to_string_lossy().into_owned();
+    let cwd = home.cwd();
+    let ev = run(&plan(
+        &home,
+        vec![record(&home.run(), "daemon", None, "welcome")],
+        vec![
+            json!({ "init": 0 }),
+            call(make("p1"), &cwd),
+            call(make("p3"), &cwd),
+            json!({ "read": p3 }),
+            json!({ "desk": 0, "to": sock }),
+            json!({ "walk": 0 }),
+            json!({ "chmod": p3, "mode": 0 }),
+            json!({ "get": 0, "id": "p3" }),
+            json!({ "park": 0, "ms": 30_000 }),
+            json!({ "sleep": 12_000 }),
+            json!({ "recv": 0, "ms": 100 }),
+            json!({ "chmod": p3, "mode": 0o600 }),
+            json!({ "recv": 0, "ms": 9_000 }),
+            json!({ "read": p3 }),
+            json!({ "walk": 0 }),
+            json!({ "get": 0, "id": "p3" }),
+        ],
+    ));
+    for c in calls(&ev) {
+        assert!(ok(c), "{c}");
+    }
+    let walks = of(&ev, "walk");
+    let row = row_in(walks[0], "p3").clone();
+    let gets = of(&ev, "get");
+    let e = &gets[0]["reply"]["error"];
+    assert_eq!(e["code"], "unavailable", "{}", gets[0]);
+    assert!(e["message"].as_str().unwrap().contains("Permission denied"), "{e}");
+    let recvs = of(&ev, "recv");
+    assert_eq!(recvs[0]["reply"], Value::Null, "an entry came while the mode was off: {}", recvs[0]);
+    let entries = &recvs[1]["reply"]["result"]["pages"];
+    assert_eq!(entries, &json!([{ "id": "p3", "inc": row["inc"], "rev": row["rev"] }]), "{}", recvs[1]);
+    assert_eq!(row_in(walks[1], "p3"), &row, "the row isn't as it was");
+    assert_eq!(gets[1]["reply"]["result"]["page"]["id"], "p3", "{}", gets[1]);
+    let reads = of(&ev, "read");
+    assert_eq!(reads[0]["text"], reads[1]["text"], "the file was touched");
+    // One connection: a walk, a get, the parked wait, a walk, a get.
+    assert_eq!(gets[1]["sent"], 5, "{}", gets[1]);
+}
+
 // ── The extension, as the host starts it ──────────────────────────────────
 
 struct Ext {
@@ -1269,6 +1413,56 @@ struct Kid {
     next: u64,
 }
 
+/// A desk's connection to the pages lane, kept across a plan's steps: its
+/// position (§7.2 rule 1), the rows its last walk gathered, and its
+/// requests, counted.
+struct Desk {
+    w: std::os::unix::net::UnixStream,
+    r: BufReader<std::os::unix::net::UnixStream>,
+    sent: u64,
+    pos: Option<(Value, u64)>,
+    rows: Vec<Value>,
+}
+
+impl Desk {
+    fn to(p: &str) -> Desk {
+        let w = std::os::unix::net::UnixStream::connect(p).unwrap();
+        let r = BufReader::new(w.try_clone().unwrap());
+        Desk { w, r, sent: 0, pos: None, rows: Vec::new() }
+    }
+
+    fn send(&mut self, method: &str, params: Value) {
+        self.sent += 1;
+        writeln!(&self.w, "{}", json!({ "id": self.sent, "method": method, "params": params })).unwrap();
+    }
+
+    /// The next reply within `ms`, or none. A wait's reply that isn't a
+    /// `reset` moves the position (rule 1).
+    fn recv(&mut self, ms: u64) -> Option<Value> {
+        self.w.set_read_timeout(Some(Duration::from_millis(ms.max(1)))).unwrap();
+        let mut line = String::new();
+        let r: Value = match self.r.read_line(&mut line) {
+            Ok(n) if n > 0 => serde_json::from_str(&line).unwrap(),
+            _ => return None,
+        };
+        let res = &r["result"];
+        if res.get("health").is_some() && res.get("reset").is_none() {
+            self.pos = Some((res["boot"].clone(), res["seq"].as_u64().unwrap()));
+        }
+        Some(r)
+    }
+
+    fn ask(&mut self, method: &str, params: Value) -> Value {
+        self.send(method, params);
+        self.recv(10_000).unwrap_or(Value::Null)
+    }
+
+    fn since(&self, ms: &Value) -> Value {
+        let (boot, seq) = self.pos.clone().expect("a position");
+        json!({ "since": { "boot": boot, "seq": seq }, "timeout_ms": ms })
+    }
+}
+
 /// `daemon <plan>`: the parent.
 fn daemon(plan_path: &Path) {
     let plan: Value = serde_json::from_str(&fs::read_to_string(plan_path).unwrap()).unwrap();
@@ -1317,6 +1511,7 @@ fn daemon(plan_path: &Path) {
     };
     let mut kids: Vec<Option<Kid>> = vec![Some(spawn(&log))];
     let mut locks: Vec<File> = Vec::new();
+    let mut desks: Vec<Option<Desk>> = Vec::new();
     log.ev(json!({ "ev": "pid", "child": 0, "pid": kids[0].as_ref().unwrap().child.id() }));
     let request = |k: &mut Kid, method: &str, params: Value| -> Option<Value> {
         let id = k.next;
@@ -1412,6 +1607,63 @@ fn daemon(plan_path: &Path) {
                 Ok(v) => log.ev(json!({ "ev": "lane", "path": p, "replies": v })),
                 Err(e) => log.ev(json!({ "ev": "lane", "path": p, "error": e.to_string() })),
             }
+        } else if let Some(n) = step.get("desk").and_then(Value::as_u64) {
+            // A desk's connection, kept: the steps below name it.
+            desks.resize_with(desks.len().max(n as usize + 1), || None);
+            desks[n as usize] = Some(Desk::to(step["to"].as_str().unwrap()));
+        } else if let Some(n) = step.get("walk").and_then(Value::as_u64) {
+            // The index from its first request to the reply without
+            // `next`; with no position, the first reply's (rule 1).
+            let d = desks[n as usize].as_mut().unwrap();
+            let (mut rows, mut replies, mut after) = (Vec::new(), 0, Value::Null);
+            loop {
+                let r = d.ask("pages.index", if after.is_null() { json!({}) } else { json!({ "after": after }) });
+                replies += 1;
+                if replies == 1 && d.pos.is_none() {
+                    d.pos = Some((r["result"]["boot"].clone(), r["result"]["seq"].as_u64().unwrap()));
+                }
+                rows.extend(r["result"]["pages"].as_array().cloned().unwrap_or_default());
+                match r["result"].get("next") {
+                    Some(x) if replies < 17 => after = x.clone(),
+                    _ => break,
+                }
+            }
+            d.rows = rows.clone();
+            log.ev(json!({ "ev": "walk", "desk": n, "rows": rows, "replies": replies, "sent": d.sent, "pos": d.pos }));
+        } else if let Some(n) = step.get("wait").and_then(Value::as_u64) {
+            let d = desks[n as usize].as_mut().unwrap();
+            let q = d.since(&step["ms"]);
+            let r = d.ask("pages.wait", q);
+            log.ev(json!({ "ev": "wait", "desk": n, "reply": r, "sent": d.sent }));
+        } else if let Some(n) = step.get("park").and_then(Value::as_u64) {
+            // A wait sent and not read: its reply is a later `recv`'s.
+            let d = desks[n as usize].as_mut().unwrap();
+            let q = d.since(&step["ms"]);
+            d.send("pages.wait", q);
+            log.ev(json!({ "ev": "park", "desk": n, "sent": d.sent }));
+        } else if let Some(n) = step.get("recv").and_then(Value::as_u64) {
+            let d = desks[n as usize].as_mut().unwrap();
+            let r = d.recv(step["ms"].as_u64().unwrap());
+            log.ev(json!({ "ev": "recv", "desk": n, "reply": r, "sent": d.sent }));
+        } else if let Some(n) = step.get("get").and_then(Value::as_u64) {
+            // A page by the `inc` its row had in this desk's last walk.
+            let d = desks[n as usize].as_mut().unwrap();
+            let id = &step["id"];
+            let inc = d.rows.iter().find(|r| &r["id"] == id).map(|r| r["inc"].clone()).unwrap_or(Value::Null);
+            let r = d.ask("pages.get", json!({ "inc": inc }));
+            log.ev(json!({ "ev": "get", "desk": n, "id": id, "reply": r, "sent": d.sent }));
+        } else if let Some(p) = step.get("chmod").and_then(Value::as_str) {
+            fs::set_permissions(p, fs::Permissions::from_mode(step["mode"].as_u64().unwrap() as u32)).unwrap();
+        } else if let Some(p) = step.get("put").and_then(Value::as_str) {
+            // A record put there by hand, its folder made if it isn't.
+            let p = Path::new(p);
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(p.parent().unwrap()).unwrap();
+            fs::write(p, step["json"].to_string()).unwrap();
+        } else if let Some(p) = step.get("edit").and_then(Value::as_str) {
+            // A record written again by hand, one value in it changed.
+            let mut v: Value = serde_json::from_slice(&fs::read(p).unwrap()).unwrap();
+            *v.pointer_mut(step["ptr"].as_str().unwrap()).unwrap() = step["to"].clone();
+            fs::write(p, serde_json::to_vec(&v).unwrap()).unwrap();
         } else if let Some(k) = step.get("mem").and_then(Value::as_u64) {
             let pid = kids[k as usize].as_ref().unwrap().child.id();
             let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();

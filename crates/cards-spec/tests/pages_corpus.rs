@@ -475,3 +475,14 @@ fn every_unknown_key_teaches_exactly_the_keys_it_takes() {
     println!("every_unknown_key_teaches_exactly_the_keys_it_takes: {checked} objects");
     assert!(checked > 30, "{checked}");
 }
+
+/// `docs/pages.md` is the design embedded byte for byte below its line
+/// (R2a.1b (5)): the workspace spec's Revision 3.6, the one Shady approved
+/// (`## Revision 3.6`, by this hash), so the two copies match.
+#[test]
+fn the_design_is_embedded_byte_for_byte() {
+    let doc = std::fs::read(format!("{}/../../docs/pages.md", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let line = b"\n---\n\n";
+    let at = doc.windows(line.len()).position(|w| w == line).expect("the line under the note") + line.len();
+    assert_eq!(sha256(&doc[at..]), "fa58843f87b4c27a15a9dd24d77fbbd5af4f558226389ae95962a1d07bedd900", "below the line isn't Revision 3.6");
+}
