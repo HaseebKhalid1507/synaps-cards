@@ -203,3 +203,35 @@ fn a_commit_not_read_back_raises_the_mark() {
     assert_eq!(row["state"], "damaged", "r1 was taken after r2's commit: {row}");
     assert_eq!(l.call(json!({ "page": "a", "read": true })), Err(words("a", 1, 2)));
 }
+
+/// The owner's marks are for the incarnations the store holds, as a page
+/// or as a deletion record (§1.4): one outlives its entry as long as its
+/// record (pin 2) or its marker stands, and goes once nothing names it. So
+/// they are never more than the store's own rows, however many pages come
+/// and go in one owner's life.
+#[test]
+fn a_mark_lasts_while_the_store_holds_its_incarnation() {
+    use cards_spec::page::REPLAY_HORIZON_MS;
+    let mut l = served();
+    let mut c = l.conn();
+    let marks = |l: &L| l.pages.as_ref().unwrap().with_store(|s| s.marks()).unwrap();
+    // A check that passes, now: the keeper's tick runs one only when due.
+    let check = |l: &L| l.pages.as_ref().unwrap().with_store(|s| s.check().map(|_| ())).unwrap().unwrap();
+    l.make("keep");
+    for i in 0..3 {
+        let id = format!("p{i}");
+        l.make(&id);
+        let inc = l.inc(&id);
+        c.ok("pages.trash", json!({ "inc": inc }));
+        check(&l);
+        assert_eq!(marks(&l), 2 + i, "{i}: a deleted page's mark went with its entry");
+        assert_eq!(c.ok("pages.purge", json!({ "inc": inc })), json!({ "removed": true }), "{i}");
+        check(&l);
+        assert_eq!(marks(&l), 2 + i, "{i}: a marker's incarnation lost its mark");
+    }
+    // Every marker's horizon ends: nothing names those incarnations now.
+    l.clock.pass(REPLAY_HORIZON_MS + 1);
+    check(&l);
+    assert_eq!(marks(&l), 1);
+    assert_eq!(c.row("keep")["state"], "live");
+}

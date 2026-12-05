@@ -69,7 +69,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cards_spec::page::ids::{Conv, Inc, REV_MAX, StoreId};
+use cards_spec::page::ids::{BindId, Conv, Inc, REV_MAX, StoreId};
 use cards_spec::page::model::{Did, Owner, Page, Receipt, Who, Writer};
 use cards_spec::page::record::{self, By, Created, Gone, GoneContent, GoneState, Ident, Saved, StoreRecord};
 use cards_spec::page::{FORMAT, GONE_MAX, GONE_MS, MARKERS_MAX, PAGES_MAX, PageId, RECEIPTS_MAX, REPLAY_HORIZON_MS};
@@ -218,6 +218,19 @@ pub enum State {
     Unsupported(u64),
 }
 
+/// A page's chat as its row shows it (§7.2): kept with the entry, so the
+/// index reads no file (§1.4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chat {
+    pub bind: BindId,
+    pub conv: Conv,
+    pub cwd_given: String,
+}
+
+/// A page's fingerprint (§1.4): SHA-256 over its three records as the
+/// check took them ([`record::fingerprint`]).
+pub type Fp = [u8; 32];
+
 /// A live page, as the index projects it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Summary {
@@ -228,7 +241,7 @@ pub struct Summary {
     pub writer: Writer,
     pub blocks: usize,
     pub sources: usize,
-    pub chat: bool,
+    pub chat: Option<Chat>,
     pub sgen: u64,
 }
 
@@ -236,13 +249,28 @@ pub struct Summary {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub id: PageId,
-    pub inc: Inc,
+    /// The incarnation a record that names this folder says (§1.4): none
+    /// for an unsupported page that no such record names.
+    pub inc: Option<Inc>,
     pub state: State,
     /// The identity record, when it reads (not for a newer format).
     pub ident: Option<Ident>,
     /// For a live page.
     pub summary: Option<Summary>,
+    /// Damaged to this owner alone (§1.4): a whole page record of this
+    /// incarnation at a `rev` (`.0`) below the highest this owner has taken
+    /// (`.1`). Not taken, and its files are left as they are.
+    pub behind: Option<(u32, u32)>,
     stats: Stats,
+    /// For a live page: its fingerprint, as the check took its records.
+    fp: Option<Fp>,
+    /// A read of this live page was refused since a check last settled its
+    /// folder (§1.4). In memory only: never written, never served.
+    mark: bool,
+    /// How many marks a check has cleared: the feed holds it beside the
+    /// row, so a cleared mark is an entry where nothing else differs (§1.4,
+    /// §7.2). In memory only, and never served.
+    pub cleared: u64,
 }
 
 impl Entry {
@@ -250,6 +278,38 @@ impl Entry {
     pub fn cwd(&self) -> Option<&str> {
         self.ident.as_ref().map(|i| i.owner.cwd.as_str())
     }
+
+    /// Its fingerprint, for a live page.
+    pub fn fp(&self) -> Option<&Fp> {
+        self.fp.as_ref()
+    }
+
+    /// A folder that isn't live: damaged or unsupported.
+    fn other(id: &PageId, inc: Option<Inc>, state: State, ident: Option<Ident>, stats: Stats) -> Entry {
+        Entry { id: id.clone(), inc, state, ident, summary: None, behind: None, stats, fp: None, mark: false, cleared: 0 }
+    }
+}
+
+/// What a read answers (§1.4): the identity, the page and its kept values,
+/// as read now, held to the fingerprint of what the check last took and
+/// to each other.
+#[derive(Debug)]
+pub struct Checked {
+    pub ident: Ident,
+    pub page: Page,
+    pub saved: Option<Saved>,
+}
+
+/// Why a read was refused (§1.4). Nothing of what was read is in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// The page's last change is the owner's own commit, not read back
+    /// yet: it is stored, and waits for a check that passes.
+    Stored,
+    /// A record couldn't be read: `<error> on <dir>`.
+    Failed(String),
+    /// Its files aren't the page they were when last checked.
+    Changed,
 }
 
 /// A deletion record or a marker, and its file's stat.
@@ -331,6 +391,17 @@ pub struct Store {
     /// A step after a commit failed, or the last check did, and no check
     /// has passed since: the keeper checks at its next tick (§1.4).
     owed: bool,
+    /// The highest `rev` each incarnation's entry has held in this owner's
+    /// life, from a commit of its own or from a check (§1.4). Kept by
+    /// incarnation, not by entry, so it outlives a delete and a restore,
+    /// and raised at the commit, before any read back. In memory only.
+    mark: HashMap<Inc, u32>,
+    /// The start's check has run. It holds no mark and takes each record
+    /// as it finds it (§1.4): only after it is a lower `rev` not taken.
+    started: bool,
+    /// Commits whose read back failed (§1.4), with their incarnation: a
+    /// read of that page says it is stored, until a check reads it.
+    stored: BTreeMap<PageId, Inc>,
 }
 
 /// What is at `p`, not followed. `NotFound` is the one absence: any other
@@ -511,10 +582,16 @@ impl Store {
             #[cfg(test)]
             stat_as: HashMap::new(),
             owed: false,
+            mark: HashMap::new(),
+            started: false,
+            stored: BTreeMap::new(),
         };
         store.read_index();
         match store.check() {
-            Ok(_) => Ok(store),
+            Ok(_) => {
+                store.started = true;
+                Ok(store)
+            }
             Err(StoreError::Crashed) => Err(OpenError::Io("crashed".into())),
             Err(StoreError::Before { error, dir }) => Err(OpenError::Io(format!("{error} on {}", dir.display()))),
             Err(e) => Err(OpenError::Io(e.why())),
@@ -547,6 +624,13 @@ impl Store {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn checks(&self) -> u64 {
         self.checks
+    }
+
+    /// How many incarnations the owner holds a mark of the highest `rev`
+    /// for (§1.4).
+    #[cfg(test)]
+    pub fn marks(&self) -> usize {
+        self.mark.len()
     }
 
     /// How many fingerprints have been computed (§1.4).
@@ -706,40 +790,58 @@ impl Store {
     /// A record read: missing, unreadable for good, newer, or its JSON. A
     /// read that failed is an error (Shady P2-4).
     fn read_record(&mut self, p: &Path) -> Result<Read, StoreError> {
+        Ok(self.read_raw(p)?.read)
+    }
+
+    /// [`Store::read_record`], with the bytes it read whole, for the
+    /// fingerprint (§1.4): none where there was no file to read.
+    fn read_raw(&mut self, p: &Path) -> Result<Raw, StoreError> {
         self.at(Step::Read, p)?;
         match sys::read_max(p, READ_MAX) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Read::Missing),
-            Err(e) if says_what_it_is(&e) => Ok(Read::Bad),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Raw { read: Read::Missing, bytes: None }),
+            Err(e) if says_what_it_is(&e) => Ok(Raw { read: Read::Bad, bytes: None }),
             Err(e) => Err(StoreError::io(e, p.parent().unwrap_or(p))),
-            Ok(b) => Ok(match serde_json::from_slice::<Value>(&b) {
-                Ok(v) => match record::newer(&v) {
-                    Some(n) => Read::Newer(n),
-                    None => Read::Value(v),
-                },
-                Err(_) => Read::Bad,
-            }),
+            Ok(b) => {
+                let read = match serde_json::from_slice::<Value>(&b) {
+                    Ok(v) => match record::newer(&v) {
+                        Some(n) => Read::Newer(n),
+                        None => Read::Value(v),
+                    },
+                    Err(_) => Read::Bad,
+                };
+                Ok(Raw { read, bytes: Some(b) })
+            }
         }
     }
 
+    /// The fingerprint of three records' bytes (§1.4), counted.
+    fn fingerprint(&mut self, records: [Option<&[u8]>; 3]) -> Fp {
+        self.hashes += 1;
+        record::fingerprint(records)
+    }
+
     /// Which incarnation `<id>/` is, from its records on disk, never from
-    /// an index entry (Shady P2-3): its identity record's `inc`, of format 1
-    /// or the header of a newer one (§1.4: `id` and `inc` keep their meaning
-    /// in every format); failing that, its page record's. `None` when no
-    /// record names one.
+    /// an index entry (Shady P2-3), and only from one that names this
+    /// folder (§1.4; Shady, Revision 3.3, P2-2): its identity record's
+    /// `inc`, of format 1 or the header of a newer one (§1.4: `id` and `inc`
+    /// keep their meaning in every format); failing that, its page
+    /// record's. `None` when no such record names one.
     fn folder_inc(&mut self, id: &PageId) -> Result<Option<Inc>, StoreError> {
         let dir = self.folder(id);
         match self.read_record(&dir.join(IDENT))? {
             Read::Value(v) => {
-                if let Ok(i) = Ident::parse(&v) {
+                if let Ok(i) = Ident::parse(&v)
+                    && &i.id == id
+                {
                     return Ok(Some(i.inc));
                 }
             }
-            Read::Newer(n) if n.inc.is_some() => return Ok(n.inc),
+            Read::Newer(n) if n.id.as_ref() == Some(id) && n.inc.is_some() => return Ok(n.inc),
             _ => {}
         }
         Ok(match self.read_record(&dir.join(PAGE))? {
-            Read::Value(v) => record::page(&v).ok().map(|p| p.inc),
-            Read::Newer(n) => n.inc,
+            Read::Value(v) => record::page(&v).ok().filter(|p| &p.id == id).map(|p| p.inc),
+            Read::Newer(n) => n.inc.filter(|_| n.id.as_ref() == Some(id)),
             Read::Missing | Read::Bad => None,
         })
     }
@@ -809,13 +911,85 @@ impl Store {
         })
     }
 
-    /// A page's kept values, read as [`Store::read_page`] reads its record.
-    pub fn read_saved(&mut self, id: &PageId) -> Result<Option<Saved>, StoreError> {
-        let p = self.folder(id).join(SAVED);
-        Ok(match self.read_record(&p)? {
-            Read::Value(v) => Saved::parse(&v).ok(),
-            Read::Missing | Read::Bad | Read::Newer(_) => None,
-        })
+    /// The read of a page's content (§1.4), the one the tool's `read`,
+    /// `pages.get` and a grant's look share: no check precedes it. Its three
+    /// records are read again whole and fingerprinted; bytes that aren't the
+    /// entry's fingerprint are refused, and so is a record that couldn't be
+    /// read, and records that don't hold together. It answers from what it
+    /// read and from nothing it held.
+    ///
+    /// It writes nothing and counts nothing. A read it refuses for a live
+    /// page marks its entry and makes a check owed, in memory: the next
+    /// check reads that folder whatever its stats say, and counts one entry
+    /// for it once it has (Shady, Revision 3.5, P2-1). The fingerprint and
+    /// the mark of the highest `rev` stay as they were.
+    pub fn read(&mut self, id: &PageId) -> Result<Checked, Unread> {
+        let r = self.read_held(id);
+        if r.is_err()
+            && let Some(e) = self.entries.get_mut(id).filter(|e| e.state == State::Live)
+        {
+            e.mark = true;
+            self.owed = true;
+        }
+        r
+    }
+
+    fn read_held(&mut self, id: &PageId) -> Result<Checked, Unread> {
+        // The owner's own commit, not read back: it knows which case it is.
+        if self.stored.contains_key(id) {
+            return Err(Unread::Stored);
+        }
+        let Some(fp) = self.entries.get(id).and_then(|e| e.fp) else { return Err(Unread::Changed) };
+        let dir = self.folder(id);
+        let failed = |e: StoreError| Unread::Failed(e.why());
+        let ident = self.read_raw(&dir.join(IDENT)).map_err(failed)?;
+        let page = self.read_raw(&dir.join(PAGE)).map_err(failed)?;
+        let saved = self.read_raw(&dir.join(SAVED)).map_err(failed)?;
+        if self.fingerprint([ident.bytes.as_deref(), page.bytes.as_deref(), saved.bytes.as_deref()]) != fp {
+            return Err(Unread::Changed);
+        }
+        // Equal bytes are the check's own, which held together; this is the
+        // reader's own parse all the same, and fails as any refusal.
+        let ident = match ident.read {
+            Read::Value(v) => Ident::parse(&v).ok().filter(|i| &i.id == id),
+            _ => None,
+        }
+        .ok_or(Unread::Changed)?;
+        let page = match page.read {
+            Read::Value(v) => record::page(&v).ok().filter(|p| ident.holds(p)),
+            _ => None,
+        }
+        .ok_or(Unread::Changed)?;
+        let saved = match saved.read {
+            Read::Missing => None,
+            Read::Value(v) => Some(Saved::parse(&v).ok().filter(|s| s.inc == ident.inc).ok_or(Unread::Changed)?),
+            Read::Bad | Read::Newer(_) => return Err(Unread::Changed),
+        };
+        Ok(Checked { ident, page, saved })
+    }
+
+    /// The incarnation of a commit whose read back failed, for a page that
+    /// has no entry since (a create's): its read says it is stored.
+    pub fn stored(&self, id: &PageId) -> Option<&Inc> {
+        self.stored.get(id)
+    }
+
+    /// The page a commit not read back is, by its incarnation.
+    pub fn stored_inc(&self, inc: &Inc) -> Option<&PageId> {
+        self.stored.iter().find(|(_, i)| *i == inc).map(|(id, _)| id)
+    }
+
+    /// The highest `rev` this owner has taken for `inc` (§1.4), and
+    /// whether `rev` is below it: `Some(mark)` when it is, once the start's
+    /// check has run.
+    fn below(&self, inc: &Inc, rev: u32) -> Option<u32> {
+        self.mark.get(inc).copied().filter(|m| self.started && rev < *m)
+    }
+
+    /// The mark raised to `rev`: by a commit, or a record a check took.
+    fn raise(&mut self, inc: Inc, rev: u32) {
+        let m = self.mark.entry(inc).or_insert(rev);
+        *m = (*m).max(rev);
     }
 
     // ── The index ─────────────────────────────────────────────────────────
@@ -897,6 +1071,13 @@ impl Store {
                 self.unsynced.remove(&d);
             }
         }
+        // A mark is kept for an incarnation the store holds, as a page or
+        // as a deletion record (§1.4), and for a commit not read back: one
+        // removed for good, its record gone too, is let go. So the marks are
+        // as many as the store's own rows.
+        let held: BTreeSet<Inc> =
+            self.entries.values().filter_map(|e| e.inc).chain(self.gone.keys().copied()).chain(self.stored.values().copied()).collect();
+        self.mark.retain(|inc, _| held.contains(inc));
         if changed || !self.index_ok {
             self.write_index()?;
         }
@@ -1133,8 +1314,10 @@ impl Store {
         // incarnation's page at the record's revision: one revision on (it
         // was written), or damaged, missing or newer (the check takes it as
         // it finds it).
+        // A page record below this owner's mark is never written over: it
+        // comes back damaged, as it went (§1.4).
         let page = self.read_page(&g.id)?;
-        if let Some(mut page) = page.filter(|p| p.inc == g.inc && p.rev == rev) {
+        if let Some(mut page) = page.filter(|p| p.inc == g.inc && p.rev == rev && self.below(&p.inc, p.rev).is_none()) {
             let wall = self.clock.wall_ms();
             page.rev = rev + 1;
             page.updated_ms = wall;
@@ -1146,6 +1329,7 @@ impl Store {
             }
             let dir = self.folder(&g.id);
             self.put(&dir, PAGE, &page.to_vec())?;
+            self.raise(page.inc, page.rev);
             warning = warning.or(self.sync_after(&dir)?);
         }
         let w = self.drop_gone(&g.inc)?;
@@ -1172,6 +1356,7 @@ impl Store {
         let before = self.entries.len();
         let keep: BTreeSet<PageId> = folders.iter().cloned().collect();
         self.entries.retain(|id, _| keep.contains(id));
+        self.stored.retain(|id, _| keep.contains(id));
         changed |= self.entries.len() != before;
         for id in folders {
             changed |= self.refresh(&id)?;
@@ -1184,83 +1369,99 @@ impl Store {
         Ok([self.file_at(&f.join(IDENT))?, self.file_at(&f.join(PAGE))?, self.file_at(&f.join(SAVED))?])
     }
 
-    /// Read one folder again if its records changed (§1.4's table). A read
-    /// that fails fails the check: nothing is decided, moved or rebuilt on
-    /// a record that couldn't be read (Shady P2-4).
+    /// Read one folder again if its records changed (§1.4's table), or if
+    /// a read was refused for it since (its mark, whatever its stats say).
+    /// A read that fails fails the check: nothing is decided, moved or
+    /// rebuilt on a record that couldn't be read (Shady P2-4), and a mark
+    /// stays. One that settles the folder clears its mark, and counts it.
     fn refresh(&mut self, id: &PageId) -> Result<bool, StoreError> {
         let stats = self.stats_of(id)?;
-        if self.entries.get(id).is_some_and(|e| e.stats == stats) {
+        if let Some(e) = self.entries.get(id).filter(|e| e.stats == stats && !e.mark) {
+            // As the index or the last check had it: its revision is one
+            // this owner has taken (the start's check takes the index's
+            // rows so, §1.4).
+            if let (Some(inc), Some(s)) = (e.inc, &e.summary) {
+                let rev = s.rev;
+                self.raise(inc, rev);
+            }
             return Ok(false);
         }
         let folder = self.folder(id);
         if self.look(&folder)?.is_none() {
+            self.stored.remove(id);
             return Ok(self.entries.remove(id).is_some());
         }
-        let ident = self.read_record(&folder.join(IDENT))?;
-        let page = self.read_record(&folder.join(PAGE))?;
-        let saved = self.read_record(&folder.join(SAVED))?;
+        let ident = self.read_raw(&folder.join(IDENT))?;
+        let page = self.read_raw(&folder.join(PAGE))?;
+        let saved = self.read_raw(&folder.join(SAVED))?;
         let wall = self.clock.wall_ms();
-        let entry = match unsupported(&ident, &page, &saved) {
+        let mut entry = match unsupported(id, &ident.read, &page.read, &saved.read) {
             // A newer cards wrote one of them: left exactly as it is, with
-            // the incarnation its records name (Shady P2-2).
-            Some((format, inc, ident)) => Entry {
-                id: id.clone(),
-                inc: inc.unwrap_or(Inc::mint([0; 12])),
-                state: State::Unsupported(format),
-                ident,
-                summary: None,
-                stats,
-            },
-            None => match ident {
-                Read::Value(iv) => match Ident::parse(&iv) {
-                    Ok(ident) => {
-                        let inc = ident.inc;
-                        match page {
-                            Read::Value(pv) => match record::page(&pv) {
-                                Ok(p) if ident.holds(&p) && &ident.id == id => {
-                                    let sgen = self.saved_gen(id, &inc, saved)?;
-                                    let summary = summary(&p, sgen);
-                                    Entry {
-                                        id: id.clone(),
-                                        inc,
-                                        state: State::Live,
-                                        ident: Some(ident),
-                                        summary: Some(summary),
-                                        stats: self.stats_of(id)?,
-                                    }
-                                }
-                                _ => self.damaged(id, ident, true, wall)?,
-                            },
-                            Read::Missing => self.damaged(id, ident, false, wall)?,
-                            Read::Bad | Read::Newer(_) => self.damaged(id, ident, true, wall)?,
-                        }
-                    }
-                    Err(_) => self.lost_ident(id, true, page, saved, wall)?,
+            // the incarnation a record that names this folder says, or none
+            // (Shady P2-2; Revision 3.3, P2-2).
+            Some((format, inc, ident)) => Entry::other(id, inc, State::Unsupported(format), ident, stats),
+            None => match &ident.read {
+                Read::Value(iv) => match Ident::parse(iv) {
+                    Ok(i) if &i.id == id => self.named(id, i, ident.bytes, page, saved)?,
+                    // An identity record that names another folder isn't
+                    // this one's: it reads as unreadable here (§1.4).
+                    _ => self.lost_ident(id, true, page, saved, wall)?,
                 },
                 Read::Bad | Read::Newer(_) => self.lost_ident(id, true, page, saved, wall)?,
                 Read::Missing => self.lost_ident(id, false, page, saved, wall)?,
             },
         };
-        let changed = self.entries.get(id) != Some(&entry);
+        let old = self.entries.get(id);
+        // Read whole and settled: a mark is cleared, and counted (§1.4).
+        entry.cleared = old.map_or(0, |o| o.cleared + u64::from(o.mark));
+        let changed = old != Some(&entry);
+        self.stored.remove(id);
         self.entries.insert(id.clone(), entry);
         Ok(changed)
     }
 
-    /// The kept values' count, renaming a bad `saved.json` aside. A newer
-    /// one never reaches here: its page is unsupported.
-    fn saved_gen(&mut self, id: &PageId, inc: &Inc, saved: Read) -> Result<u64, StoreError> {
-        match saved {
-            Read::Missing => Ok(0),
+    /// A folder whose identity record names it (§1.4's table): live, or
+    /// damaged, or damaged to this owner alone (a lower `rev`).
+    fn named(&mut self, id: &PageId, ident: Ident, ident_bytes: Option<Vec<u8>>, page: Raw, saved: Raw) -> Result<Entry, StoreError> {
+        let inc = ident.inc;
+        let p = match &page.read {
+            Read::Value(pv) => match record::page(pv) {
+                Ok(p) if ident.holds(&p) => p,
+                _ => return self.damaged(id, ident, true),
+            },
+            Read::Missing => return self.damaged(id, ident, false),
+            Read::Bad | Read::Newer(_) => return self.damaged(id, ident, true),
+        };
+        if let Some(mark) = self.below(&inc, p.rev) {
+            // An earlier revision than this owner has taken: not taken, and
+            // its files left exactly as they are (§1.4).
+            let stats = self.stats_of(id)?;
+            return Ok(Entry { behind: Some((p.rev, mark)), ..Entry::other(id, Some(inc), State::Damaged, Some(ident), stats) });
+        }
+        let (sgen, saved_bytes) = self.saved_gen(id, &inc, saved)?;
+        self.raise(inc, p.rev);
+        let fp = self.fingerprint([ident_bytes.as_deref(), page.bytes.as_deref(), saved_bytes.as_deref()]);
+        let stats = self.stats_of(id)?;
+        Ok(Entry { summary: Some(summary(&p, sgen)), fp: Some(fp), ..Entry::other(id, Some(inc), State::Live, Some(ident), stats) })
+    }
+
+    /// The kept values' count, and the bytes the fingerprint takes for
+    /// them: a bad `saved.json`, or another incarnation's, is renamed aside
+    /// and counts as not there (§1.4). A newer one never reaches here: its
+    /// page is unsupported.
+    fn saved_gen(&mut self, id: &PageId, inc: &Inc, saved: Raw) -> Result<(u64, Option<Vec<u8>>), StoreError> {
+        match saved.read {
+            Read::Missing => Ok((0, None)),
             Read::Value(v) => match Saved::parse(&v) {
-                Ok(s) if &s.inc == inc => Ok(s.sgen),
+                Ok(s) if &s.inc == inc => Ok((s.sgen, saved.bytes)),
                 _ => {
                     self.set_aside(id, SAVED)?;
-                    Ok(0)
+                    Ok((0, None))
                 }
             },
             Read::Bad | Read::Newer(_) => {
                 self.set_aside(id, SAVED)?;
-                Ok(0)
+                Ok((0, None))
             }
         }
     }
@@ -1298,24 +1499,43 @@ impl Store {
         Ok(())
     }
 
-    fn damaged(&mut self, id: &PageId, ident: Ident, bad: bool, _wall: u64) -> Result<Entry, StoreError> {
+    fn damaged(&mut self, id: &PageId, ident: Ident, bad: bool) -> Result<Entry, StoreError> {
         if bad {
             self.set_aside(id, PAGE)?;
         }
-        Ok(Entry { id: id.clone(), inc: ident.inc, state: State::Damaged, ident: Some(ident), summary: None, stats: self.stats_of(id)? })
+        let stats = self.stats_of(id)?;
+        Ok(Entry::other(id, Some(ident.inc), State::Damaged, Some(ident), stats))
     }
 
-    /// The identity record is missing (`had` false) or unreadable (§1.4's
-    /// table). Neither record is newer: that page is unsupported.
-    fn lost_ident(&mut self, id: &PageId, had: bool, page: Read, saved: Read, wall: u64) -> Result<Entry, StoreError> {
+    /// The identity record is missing (`had` false), unreadable, or names
+    /// another folder (§1.4's table). Neither record is newer: that page is
+    /// unsupported.
+    fn lost_ident(&mut self, id: &PageId, had: bool, page: Raw, saved: Raw, wall: u64) -> Result<Entry, StoreError> {
         let dir = self.folder(id);
-        if had {
-            self.set_aside(id, IDENT)?;
-        }
-        let from_page = match &page {
+        let from_page = match &page.read {
             Read::Value(pv) => record::page(pv).ok().filter(|p| &p.id == id),
             _ => None,
         };
+        if let Some(p) = &from_page
+            && let Some(mark) = self.below(&p.inc, p.rev)
+        {
+            // An earlier revision than this owner has taken: nothing is
+            // written or set aside, the identity record's loss included; its
+            // identity is the page record's spare copy, in memory (§1.4).
+            let ident = Ident {
+                id: id.clone(),
+                inc: p.inc,
+                created_ms: p.updated_ms,
+                owner: p.owner.clone(),
+                created: Created::Lost,
+                recovered: false,
+            };
+            let stats = self.stats_of(id)?;
+            return Ok(Entry { behind: Some((p.rev, mark)), ..Entry::other(id, Some(p.inc), State::Damaged, Some(ident), stats) });
+        }
+        if had {
+            self.set_aside(id, IDENT)?;
+        }
         let (ident, live) = match &from_page {
             Some(p) => (
                 Ident {
@@ -1343,23 +1563,23 @@ impl Store {
         let bytes = serde_json::to_vec(&ident).expect("an identity record serializes");
         self.put(&dir, IDENT, &bytes)?;
         self.sync_after(&dir)?;
-        if !live && matches!(page, Read::Bad | Read::Value(_)) {
+        if !live && matches!(page.read, Read::Bad | Read::Value(_)) {
             self.set_aside(id, PAGE)?;
         }
         let inc = ident.inc;
         Ok(match from_page {
             Some(p) => {
-                let sgen = self.saved_gen(id, &inc, saved)?;
-                Entry {
-                    id: id.clone(),
-                    inc,
-                    state: State::Live,
-                    summary: Some(summary(&p, sgen)),
-                    ident: Some(ident),
-                    stats: self.stats_of(id)?,
-                }
+                // The identity record counts as the bytes the check wrote.
+                let (sgen, saved_bytes) = self.saved_gen(id, &inc, saved)?;
+                self.raise(inc, p.rev);
+                let fp = self.fingerprint([Some(&bytes), page.bytes.as_deref(), saved_bytes.as_deref()]);
+                let stats = self.stats_of(id)?;
+                Entry { summary: Some(summary(&p, sgen)), fp: Some(fp), ..Entry::other(id, Some(inc), State::Live, Some(ident), stats) }
             }
-            None => Entry { id: id.clone(), inc, state: State::Damaged, ident: Some(ident), summary: None, stats: self.stats_of(id)? },
+            None => {
+                let stats = self.stats_of(id)?;
+                Entry::other(id, Some(inc), State::Damaged, Some(ident), stats)
+            }
         })
     }
 
@@ -1382,11 +1602,19 @@ impl Store {
         }
     }
 
-    /// After a commit: project the folder again and rewrite the index.
-    /// Nothing here can undo the commit, so a failure is left to the next
-    /// check (§1.4); only a test's crash stops it.
-    fn settle(&mut self, id: &PageId) -> Result<(), StoreError> {
-        match self.refresh(id).and_then(|_| self.write_index()) {
+    /// After a commit: project the folder again (its read back) and
+    /// rewrite the index. Nothing here can undo the commit, so a failure is
+    /// left to the next check (§1.4), and the owner owes one; only a test's
+    /// crash stops it. Not read back, the entry is still the last check's,
+    /// and a read of that page says it is stored until a check reads it.
+    fn settle(&mut self, id: &PageId, inc: Inc) -> Result<(), StoreError> {
+        // Only the read back can fail here: the index's write remembers its
+        // own failure (`write_index`), and only a test's crash stops it.
+        let r = self.refresh(id);
+        if r.is_err() {
+            self.stored.insert(id.clone(), inc);
+        }
+        match r.and_then(|_| self.write_index()) {
             Err(StoreError::Crashed) => Err(StoreError::Crashed),
             Err(_) => {
                 self.index_ok = false;
@@ -1426,9 +1654,12 @@ impl Store {
         }
         let mono = self.clock.mono_ms();
         self.deadlines.insert(ident.inc, mono + REPLAY_HORIZON_MS);
+        // The mark is the commit's, whatever its read back finds (Shady's
+        // Revision 3.6 pin 3).
+        self.raise(ident.inc, page.rev);
         let root = self.root.clone();
         let warning = self.sync_after(&root)?;
-        self.settle(&ident.id)?;
+        self.settle(&ident.id, ident.inc)?;
         Ok(Committed { warning, left: None })
     }
 
@@ -1436,8 +1667,9 @@ impl Store {
     pub fn write_page(&mut self, page: &Page) -> Result<Committed, StoreError> {
         let dir = self.folder(&page.id);
         self.put(&dir, PAGE, &page.to_vec())?;
+        self.raise(page.inc, page.rev);
         let warning = self.sync_after(&dir)?;
-        self.settle(&page.id)?;
+        self.settle(&page.id, page.inc)?;
         Ok(Committed { warning, left: None })
     }
 
@@ -1452,7 +1684,7 @@ impl Store {
         let dir = self.folder(id);
         self.put(&dir, SAVED, &bytes)?;
         let warning = self.sync_after(&dir)?;
-        self.settle(id)?;
+        self.settle(id, saved.inc)?;
         Ok(Committed { warning, left: None })
     }
 
@@ -1466,8 +1698,14 @@ impl Store {
             return Err(StoreError::Refused(format!("cards_page: no page {id}")));
         };
         // Which incarnation the folder is, from its records (Shady P2-3):
-        // the record names it, and the move is held to it.
-        if self.folder_inc(id)? != Some(entry.inc) {
+        // the record names it, and the move is held to it. A row with none
+        // can't be deleted by one (§1.4).
+        let Some(inc) = entry.inc else {
+            return Err(StoreError::Refused(format!(
+                "cards_page: page {id} names no incarnation, so it can't be deleted by one. Nothing was deleted"
+            )));
+        };
+        if self.folder_inc(id)? != Some(inc) {
             return Err(StoreError::Refused(format!(
                 "cards_page: page {id}'s records don't say which page it is, so it can't be deleted by its incarnation. Nothing was deleted"
             )));
@@ -1499,7 +1737,7 @@ impl Store {
         let wall = self.clock.wall_ms();
         let g = Gone {
             id: id.clone(),
-            inc: entry.inc,
+            inc,
             by,
             state: GoneState::Deleting,
             at_ms: wall,
@@ -1675,31 +1913,40 @@ enum Read {
     Value(Value),
 }
 
+/// A record as it was read, and its bytes, when there was a file to read.
+struct Raw {
+    read: Read,
+    bytes: Option<Vec<u8>>,
+}
+
 /// Whether a newer cards wrote any of a folder's records (§1.4, §1.7: then
 /// the page is unsupported, whatever the others are): the newest format,
 /// the incarnation the records name, and the identity if it reads as
-/// format 1. The `inc` is a format-1 identity's, else a newer record's
-/// header's (identity, page, then kept values), else a format-1 page's.
-fn unsupported(ident: &Read, page: &Read, saved: &Read) -> Option<(u64, Option<Inc>, Option<Ident>)> {
+/// format 1 and names this folder. The `inc` is said only by an identity
+/// or page record whose `id` is the folder's name (§1.4; Shady, Revision
+/// 3.3, P2-2): a format-1 identity's, else a newer identity's or page
+/// record's header, else a format-1 page's. None names one: the page has
+/// none, and none is made up for it.
+fn unsupported(id: &PageId, ident: &Read, page: &Read, saved: &Read) -> Option<(u64, Option<Inc>, Option<Ident>)> {
     let newer = |r: &Read| match r {
         Read::Newer(n) => Some(n.clone()),
         _ => None,
     };
     let format = [ident, page, saved].into_iter().filter_map(newer).map(|n| n.format).max()?;
     let v1 = match ident {
-        Read::Value(v) => Ident::parse(v).ok(),
+        Read::Value(v) => Ident::parse(v).ok().filter(|i| &i.id == id),
         _ => None,
     };
+    let names = |n: &record::Newer| n.id.as_ref() == Some(id);
     let page_v1 = || match page {
-        Read::Value(v) => record::page(v).ok().map(|p| p.inc),
+        Read::Value(v) => record::page(v).ok().filter(|p| &p.id == id).map(|p| p.inc),
         _ => None,
     };
     let inc = v1
         .as_ref()
         .map(|i| i.inc)
-        .or_else(|| newer(ident).and_then(|n| n.inc))
-        .or_else(|| newer(page).and_then(|n| n.inc))
-        .or_else(|| newer(saved).and_then(|n| n.inc))
+        .or_else(|| newer(ident).filter(names).and_then(|n| n.inc))
+        .or_else(|| newer(page).filter(names).and_then(|n| n.inc))
         .or_else(page_v1);
     Some((format, inc, v1))
 }
@@ -1724,21 +1971,48 @@ fn summary(p: &Page, sgen: u64) -> Summary {
         writer: p.writer.clone(),
         blocks: p.blocks.len(),
         sources: p.sources.len(),
-        chat: p.chat.is_some(),
+        chat: p.chat.as_ref().map(|c| Chat { bind: c.bind, conv: c.conv.clone(), cwd_given: c.cwd_given.clone() }),
         sgen,
     }
 }
 
-/// An index row (`pages.index`'s, §7.2), with the stats it was read at.
+/// The fingerprint as the index keeps it: 64 hex digits.
+fn hex(fp: &Fp) -> String {
+    fp.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn fp_of(s: &str) -> Option<Fp> {
+    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+        return None;
+    }
+    let mut fp = [0u8; 32];
+    for (i, b) in fp.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(fp)
+}
+
+/// A row of `index.json`: the check's projection, with the stats it was
+/// read at, its fingerprint and the page's chat (§1.4), so a start whose
+/// stats match reads no file. No mark is written. A row damaged to this
+/// owner alone says so, and no start takes it: the next owner reads its
+/// folder again (Shady's Revision 3.6 pin 1).
 fn row_of(e: &Entry) -> Value {
     let state = match e.state {
         State::Live => "live",
         State::Damaged => "damaged",
         State::Unsupported(_) => "unsupported",
     };
-    let mut row = json!({ "id": e.id, "inc": e.inc, "state": state, "stats": e.stats.iter().map(|s| s.map(|(a, b, c, d)| json!([a, b, c, d]))).collect::<Vec<_>>() });
+    let mut row = json!({
+        "id": e.id, "inc": e.inc, "state": state,
+        "stats": e.stats.iter().map(|s| s.map(|(a, b, c, d)| json!([a, b, c, d]))).collect::<Vec<_>>(),
+        "fp": e.fp.as_ref().map(hex), "chat": null,
+    });
     if let State::Unsupported(f) = e.state {
         row["format"] = json!(f);
+    }
+    if let Some((rev, mark)) = e.behind {
+        row["behind"] = json!([rev, mark]);
     }
     if let Some(i) = &e.ident {
         row["ident"] = serde_json::to_value(i).expect("an identity record serializes");
@@ -1751,16 +2025,37 @@ fn row_of(e: &Entry) -> Value {
         row["writer"] = serde_json::to_value(&s.writer).expect("a writer serializes");
         row["blocks"] = json!(s.blocks);
         row["sources"] = json!(s.sources);
-        row["chat"] = json!(s.chat);
+        row["chat"] = s.chat.as_ref().map_or(Value::Null, |c| json!({ "bind": c.bind, "conv": c.conv, "cwd_given": c.cwd_given }));
         row["sgen"] = json!(s.sgen);
     }
     row
 }
 
-/// A row read back: only what its stats will be held against.
+/// A row read back: only what its stats will be held against. A row of an
+/// index written before R2a.1b has no fingerprint and no `chat` of this
+/// shape: it is none, and its folder is read once (§1.4). So is a row
+/// damaged to the owner that wrote it alone.
 fn entry_of(row: &Value) -> Option<Entry> {
     let id = PageId::parse(row.get("id")?.as_str()?)?;
-    let inc = Inc::parse(row.get("inc")?.as_str()?)?;
+    if row.get("behind").is_some() {
+        return None;
+    }
+    let inc = match row.get("inc")? {
+        Value::Null => None,
+        v => Some(Inc::parse(v.as_str()?)?),
+    };
+    let fp = match row.get("fp")? {
+        Value::Null => None,
+        v => Some(fp_of(v.as_str()?)?),
+    };
+    let chat = match row.get("chat")? {
+        Value::Null => None,
+        c => Some(Chat {
+            bind: BindId::parse(c.get("bind")?.as_str()?)?,
+            conv: Conv::parse(c.get("conv")?.as_str()?)?,
+            cwd_given: c.get("cwd_given")?.as_str()?.to_string(),
+        }),
+    };
     let stats_v = row.get("stats")?.as_array()?;
     if stats_v.len() != 3 {
         return None;
@@ -1784,6 +2079,9 @@ fn entry_of(row: &Value) -> Option<Entry> {
         _ => return None,
     };
     let summary = if state == State::Live {
+        // A live row has its incarnation and its fingerprint.
+        inc?;
+        fp?;
         let writer = match row.get("writer")? {
             w if w.get("user") == Some(&Value::Bool(true)) => Writer { who: Who::User, at_ms: w.get("at_ms")?.as_u64()? },
             w => Writer { who: Who::Conv(Conv::parse(w.get("conv")?.as_str()?)?), at_ms: w.get("at_ms")?.as_u64()? },
@@ -1796,13 +2094,14 @@ fn entry_of(row: &Value) -> Option<Entry> {
             writer,
             blocks: row.get("blocks")?.as_u64()? as usize,
             sources: row.get("sources")?.as_u64()? as usize,
-            chat: row.get("chat")?.as_bool()?,
+            chat,
             sgen: row.get("sgen")?.as_u64()?,
         })
     } else {
         None
     };
-    Some(Entry { id, inc, state, ident, summary, stats })
+    let fp = fp.filter(|_| state == State::Live);
+    Some(Entry { summary, fp, ..Entry::other(&id, inc, state, ident, stats) })
 }
 
 #[cfg(test)]

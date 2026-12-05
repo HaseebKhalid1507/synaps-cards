@@ -61,6 +61,31 @@ pub fn newer(v: &Value) -> Option<Newer> {
     Some(Newer { format, id, inc })
 }
 
+// ── The fingerprint (§1.4) ────────────────────────────────────────────────
+
+/// A page's fingerprint (§1.4): SHA-256 over its three records as they
+/// were read, `ident.json`, `page.json` and `saved.json` in that order. For
+/// each, one byte for whether it is there (0 or 1), and if it is, its
+/// length (eight bytes, little-endian) and its bytes exactly as read. Equal
+/// bytes are an equal read in every field there is, and in every field a
+/// later format adds. The owner keeps it for a live page; it is never
+/// served and never shown.
+pub fn fingerprint(records: [Option<&[u8]>; 3]) -> [u8; 32] {
+    use sha2::Digest as _;
+    let mut h = sha2::Sha256::new();
+    for r in records {
+        match r {
+            None => h.update([0]),
+            Some(b) => {
+                h.update([1]);
+                h.update((b.len() as u64).to_le_bytes());
+                h.update(b);
+            }
+        }
+    }
+    h.finalize().into()
+}
+
 // ── Shared readers ────────────────────────────────────────────────────────
 
 fn format(o: &Map<String, Value>) -> Result<(), Error> {

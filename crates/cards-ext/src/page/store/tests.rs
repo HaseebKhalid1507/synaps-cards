@@ -228,7 +228,7 @@ fn write(s: &mut Store, w: Write, b_inc: Inc) -> Result<Option<String>, StoreErr
             s.write_page(&changed(&p, "A2")).map(|c| c.warning)
         }
         Write::Save => {
-            let inc = s.entry(&pid("a")).unwrap().inc;
+            let inc = s.entry(&pid("a")).unwrap().inc.unwrap();
             s.save(&pid("a"), &saved(inc, 8)).map(|c| c.warning)
         }
         Write::Delete => s.delete(&pid("a"), By::Agent, None).map(|d| d.committed.warning),
@@ -449,18 +449,18 @@ fn a_damaged_page_stays_damaged_across_the_index_and_a_restart() {
     let h = hand();
     setup(&t, &h);
     let root = t.0.join("pages");
-    let inc = open(&t, &h).entry(&pid("a")).unwrap().inc;
+    let inc = open(&t, &h).entry(&pid("a")).unwrap().inc.unwrap();
     std::fs::write(root.join("a").join(PAGE), b"{\"format\":1,\"broken\":").unwrap();
     let s = open(&t, &h);
     assert_eq!(s.entry(&pid("a")).unwrap().state, State::Damaged);
-    assert_eq!(s.entry(&pid("a")).unwrap().inc, inc);
+    assert_eq!(s.entry(&pid("a")).unwrap().inc, Some(inc));
     let bad: Vec<String> = tree(&root.join("a")).into_keys().filter(|k| k.starts_with("page.json.bad.")).collect();
     assert_eq!(bad.len(), 1, "{bad:?}");
     drop(s);
     std::fs::remove_file(root.join(INDEX)).unwrap();
     let mut s = open(&t, &h);
     let e = s.entry(&pid("a")).unwrap().clone();
-    assert_eq!((e.state.clone(), e.inc), (State::Damaged, inc));
+    assert_eq!((e.state.clone(), e.inc), (State::Damaged, Some(inc)));
     s.delete(&pid("a"), By::User, None).unwrap();
     let g = s.gone_of(&inc).unwrap();
     assert!(!g.content.as_ref().unwrap().hold, "a damaged page the user deletes holds no id");
@@ -475,13 +475,13 @@ fn both_records_unreadable_make_a_recovered_identity() {
     let h = hand();
     setup(&t, &h);
     let root = t.0.join("pages");
-    let inc = open(&t, &h).entry(&pid("a")).unwrap().inc;
+    let inc = open(&t, &h).entry(&pid("a")).unwrap().inc.unwrap();
     std::fs::write(root.join("a").join(IDENT), b"nope").unwrap();
     std::fs::write(root.join("a").join(PAGE), b"nope").unwrap();
     let s = open(&t, &h);
     let e = s.entry(&pid("a")).unwrap();
     assert_eq!(e.state, State::Damaged);
-    assert_ne!(e.inc, inc);
+    assert_ne!(e.inc, Some(inc));
     let i = e.ident.as_ref().unwrap();
     assert!(i.recovered);
     assert_eq!(i.created, Created::Lost);
@@ -496,11 +496,11 @@ fn a_lost_identity_is_rebuilt_from_the_page_record() {
     let h = hand();
     setup(&t, &h);
     let root = t.0.join("pages");
-    let inc = open(&t, &h).entry(&pid("a")).unwrap().inc;
+    let inc = open(&t, &h).entry(&pid("a")).unwrap().inc.unwrap();
     std::fs::remove_file(root.join("a").join(IDENT)).unwrap();
     let s = open(&t, &h);
     let e = s.entry(&pid("a")).unwrap();
-    assert_eq!((e.state.clone(), e.inc), (State::Live, inc));
+    assert_eq!((e.state.clone(), e.inc), (State::Live, Some(inc)));
     assert_eq!(e.ident.as_ref().unwrap().created, Created::Lost);
     assert!(!e.ident.as_ref().unwrap().recovered);
 }
@@ -541,13 +541,13 @@ fn a_newer_format_of_each_record_is_left_alone() {
         let t = Tmp::new("newer-page");
         setup(&t, &h);
         let root = t.0.join("pages");
-        let inc = open(&t, &h).entry(&pid("a")).unwrap().inc;
+        let inc = open(&t, &h).entry(&pid("a")).unwrap().inc.unwrap();
         let newer = json!({ "format": 2, "id": "a", "inc": inc, "whatever": [1, 2, 3] }).to_string();
         std::fs::write(root.join("a").join(name), &newer).unwrap();
         let before = tree(&root.join("a"));
         let s = open(&t, &h);
         let e = s.entry(&pid("a")).unwrap();
-        assert_eq!((e.state.clone(), e.inc), (State::Unsupported(2), inc), "{name}");
+        assert_eq!((e.state.clone(), e.inc), (State::Unsupported(2), Some(inc)), "{name}");
         assert_eq!(tree(&root.join("a")), before, "{name}: an unsupported page was touched");
     }
     // .gone/<inc>.json
@@ -975,7 +975,7 @@ fn a_newer_saved_record_leaves_the_page_unsupported_and_untouched() {
         }
         let s = open(&t, &h);
         let e = s.entry(&pid("a")).unwrap();
-        assert_eq!((e.state.clone(), e.inc), (State::Unsupported(2), inc), "index lost: {lose_index}");
+        assert_eq!((e.state.clone(), e.inc), (State::Unsupported(2), Some(inc)), "index lost: {lose_index}");
         drop(s);
         assert_eq!(tree(&root.join("a")), before, "index lost: {lose_index}: the newer record was moved");
         assert_eq!(std::fs::read_to_string(root.join("a").join(SAVED)).unwrap(), newer);
@@ -1007,7 +1007,7 @@ fn a_lost_identity_beside_a_newer_page_record_is_unsupported_and_untouched() {
             }
             let s = open(&t, &h);
             let e = s.entry(&pid("a")).unwrap();
-            assert_eq!((e.state.clone(), e.inc), (State::Unsupported(2), inc), "{ident:?}, index lost: {lose_index}");
+            assert_eq!((e.state.clone(), e.inc), (State::Unsupported(2), Some(inc)), "{ident:?}, index lost: {lose_index}");
             drop(s);
             assert_eq!(tree(&root.join("a")), before, "{ident:?}, index lost: {lose_index}: the folder was touched");
         }
@@ -1155,7 +1155,7 @@ fn an_unreadable_record_is_not_a_damaged_one() {
         assert_eq!(files(&root), before, "{name}: a record that couldn't be read was moved or rebuilt");
         let s = open(&t, &h);
         let e = s.entry(&pid("a")).unwrap();
-        assert_eq!((e.state.clone(), e.inc), (State::Live, Inc::mint([1; 12])), "{name}");
+        assert_eq!((e.state.clone(), e.inc), (State::Live, Some(Inc::mint([1; 12]))), "{name}");
         assert!(matches!(e.ident.as_ref().unwrap().created, Created::Kept { .. }), "{name}");
     }
 }
@@ -1265,7 +1265,7 @@ fn a_failed_observation_at_any_step_of_the_check_keeps_every_fence() {
             std::fs::write(&p, bytes).unwrap();
         }
         let before = files(&root);
-        let pages: Vec<(PageId, Inc, State)> = s.entries().map(|e| (e.id.clone(), e.inc, e.state.clone())).collect();
+        let pages: Vec<(PageId, Option<Inc>, State)> = s.entries().map(|e| (e.id.clone(), e.inc, e.state.clone())).collect();
         let gone: Vec<(Inc, GoneState)> = s.gone().map(|g| (g.inc, g.state)).collect();
         let steps = Arc::new(Mutex::new(Vec::new()));
         s.set_hook(at_step(k, Fault::Errno(5), steps.clone()));
@@ -1354,7 +1354,7 @@ fn a_page_record_of_another_incarnation_is_damaged() {
     std::fs::remove_file(root.join(INDEX)).unwrap();
     let s = open(&t, &h);
     let e = s.entry(&pid("a")).unwrap();
-    assert_eq!((e.state.clone(), e.inc), (State::Damaged, Inc::mint([1; 12])));
+    assert_eq!((e.state.clone(), e.inc), (State::Damaged, Some(Inc::mint([1; 12]))));
     assert!(tree(&root.join("a")).keys().any(|k| k.starts_with("page.json.bad.")));
 }
 
@@ -1393,7 +1393,7 @@ fn a_stale_deleting_record_never_moves_a_newer_page() {
     drop(s);
     rewrite_gone(&root, &ia.inc, GoneState::Deleting);
     let mut s = open(&t, &h);
-    assert_eq!(s.entry(&pid("a")).map(|e| e.inc), Some(ib.inc));
+    assert_eq!(s.entry(&pid("a")).and_then(|e| e.inc), Some(ib.inc));
     assert_eq!(s.read_page(&pid("a")).unwrap().unwrap().title, "B");
     assert_eq!(s.gone_of(&ia.inc).unwrap().state, GoneState::Gone);
     assert!(root.join(TRASH).join(ia.inc.to_string()).join(IDENT).is_file());
@@ -1420,7 +1420,7 @@ fn a_restoring_record_beside_a_newer_page_goes_back_to_gone() {
     assert_eq!(s.gone_of(&ia.inc).map(|g| g.state), Some(GoneState::Gone));
     assert!(root.join(TRASH).join(ia.inc.to_string()).join(IDENT).is_file());
     assert_eq!(std::fs::read(root.join("a").join(PAGE)).unwrap(), page_b);
-    assert_eq!(s.entry(&pid("a")).map(|e| e.inc), Some(ib.inc));
+    assert_eq!(s.entry(&pid("a")).and_then(|e| e.inc), Some(ib.inc));
 }
 
 /// A `restoring` record with nothing left to restore (its trash folder
@@ -1651,7 +1651,7 @@ fn a_restore_that_cant_read_its_page_keeps_its_journal() {
         assert_eq!(p.rev, 2, "{how}");
         assert_eq!(p.receipts.iter().filter(|r| **r == own).count(), 1, "{how}: the delete's receipt, once");
         assert!(s.gone_of(&inc).is_none(), "{how}: the record goes once the revision moved");
-        assert_eq!(s.entry(&pid("a")).map(|e| (e.state.clone(), e.inc)), Some((State::Live, inc)), "{how}");
+        assert_eq!(s.entry(&pid("a")).map(|e| (e.state.clone(), e.inc)), Some((State::Live, Some(inc))), "{how}");
         assert!(!s.check().unwrap(), "{how}");
         drop(s);
         let s = open(&t, &h);

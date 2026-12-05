@@ -89,7 +89,7 @@ impl T {
     }
 
     fn inc(&mut self, id: &str) -> Inc {
-        self.store(|s| s.entry(&PageId::parse(id).unwrap()).unwrap().inc)
+        self.store(|s| s.entry(&PageId::parse(id).unwrap()).unwrap().inc.unwrap())
     }
 }
 
@@ -980,11 +980,15 @@ fn a_page_that_cant_be_read_now_isnt_called_damaged() {
     }));
     let v = base(&t.ok(make("a", "A")));
     on.store(true, std::sync::atomic::Ordering::SeqCst);
-    for call in [retitle("a", &v, "A2"), delete("a", &v), json!({ "page": "a", "read": true })] {
+    for call in [retitle("a", &v, "A2"), delete("a", &v)] {
         let e = t.call(call.clone()).expect_err("a call on a record that couldn't be read");
         assert!(e.starts_with("cards_page: couldn't read page a (Input/output error (os error 5) on /"), "{call}: {e}");
         assert!(e.ends_with("); nothing changed"), "{call}: {e}");
     }
+    // The read is the one every reader shares, in §1.4's words (R2a.1b).
+    let e = t.call(json!({ "page": "a", "read": true })).expect_err("a read of a record that couldn't be read");
+    assert!(e.starts_with("cards_page: couldn't read a (Input/output error (os error 5) on /"), "{e}");
+    assert!(e.ends_with("); nothing was read. The store tries again within a few seconds; read it again then"), "{e}");
     on.store(false, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(t.page("a").map(|p| (p.rev, p.title)), Some((1, "A".to_string())));
     assert!(t.ok(retitle("a", &v, "A2")).starts_with("ok a r2 base="));

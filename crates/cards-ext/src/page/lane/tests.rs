@@ -925,7 +925,7 @@ fn a_wait_of_256_and_info_are_under_their_bounds() {
     let since = c.ok("pages.index", Value::Null);
     let seq = since["seq"].as_u64().unwrap();
     // 256 changes.
-    let incs: Vec<String> = l.pages.as_ref().unwrap().with_store(|s| s.entries().map(|e| e.inc.to_string()).collect()).unwrap();
+    let incs: Vec<String> = l.pages.as_ref().unwrap().with_store(|s| s.entries().map(|e| e.inc.unwrap().to_string()).collect()).unwrap();
     for _ in 0..2 {
         for inc in &incs {
             c.ok("pages.trash", json!({ "inc": inc }));
