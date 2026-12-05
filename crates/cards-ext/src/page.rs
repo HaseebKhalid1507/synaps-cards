@@ -198,6 +198,8 @@ impl Shared {
 struct Probe {
     between: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     opens: std::sync::atomic::AtomicUsize,
+    /// The faults each open of the store is given (a start's, §1.10 row 17).
+    hook: Mutex<Option<Arc<dyn Fn() -> store::Hook + Send + Sync>>>,
 }
 
 pub struct Pages {
@@ -234,6 +236,17 @@ impl Pages {
         let own = Own { feed: Some(lane::Feed::new(&store)), store: Some(store), ..Own::default() };
         let shared = Arc::new(Shared::new(roots, env, disc, own));
         Ok(Pages { shared, closed: None, started: true, rate: Rate::default() })
+    }
+
+    /// For tests of a start (§1.10 row 17): the parent proven and the store
+    /// not opened yet; each open is given `hook()`'s faults.
+    #[cfg(test)]
+    pub fn unopened(roots: Roots, env: Env, hook: Arc<dyn Fn() -> store::Hook + Send + Sync>) -> Pages {
+        let pid = (env.ppid)();
+        let disc = Disc { proven: Some(Proven { pid, profile: None, generation: 1, record: "test".into() }), ..Disc::default() };
+        let shared = Arc::new(Shared::new(roots, env, disc, Own::default()));
+        *shared.probe.hook.lock().expect("probe") = Some(hook);
+        Pages { shared, closed: None, started: true, rate: Rate::default() }
     }
 
     /// After `initialize` is answered: discovery on its own thread, then the
@@ -417,7 +430,11 @@ fn open(s: &Arc<Shared>, p: &Proven, own: &mut Own) {
     #[cfg(test)]
     s.probe.opens.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let dir = s.roots.profile_dir(p.profile.as_deref());
-    match Store::open(&dir, p.profile.as_deref(), s.env.clock.clone(), None) {
+    #[cfg(test)]
+    let hook = s.probe.hook.lock().expect("probe").as_ref().map(|h| h());
+    #[cfg(not(test))]
+    let hook = None;
+    match Store::open(&dir, p.profile.as_deref(), s.env.clock.clone(), hook) {
         Ok(store) => {
             own.feed = Some(lane::Feed::new(&store));
             own.store = Some(store);

@@ -1519,7 +1519,9 @@ fn removing_for_good_at_the_cap_of_places() {
     // The 256th: its files fail to go, so it stays `purging`, in its place.
     let x = make(&mut s, MARKERS_MAX - 1);
     s.set_hook(Box::new(|step, p| (step == Step::Remove && p.to_string_lossy().contains("/.trash/")).then_some(Fault::Errno(5))));
-    assert!(matches!(s.purge(&x).unwrap(), Purged::Removed { .. }));
+    // Committed and not finished: never said removed (§1.10).
+    let r = s.purge(&x).unwrap();
+    assert!(!matches!(r, Purged::Removed { .. }), "removed, its files still there: {r:?}");
     assert_eq!(s.gone_of(&x).unwrap().state, GoneState::Purging);
     assert_eq!(s.places(), MARKERS_MAX);
     s.set_hook(Box::new(|_, _| None));

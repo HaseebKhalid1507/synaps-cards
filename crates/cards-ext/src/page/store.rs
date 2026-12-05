@@ -284,6 +284,8 @@ pub struct Store {
     hook: Option<Hook>,
     pid: u32,
     n: u64,
+    /// The check's runs, counted: a test holds each write to its admission.
+    checks: u64,
 }
 
 /// What is at `p`, not followed. `NotFound` is the one absence: any other
@@ -459,6 +461,7 @@ impl Store {
             hook,
             pid,
             n: 0,
+            checks: 0,
         };
         store.read_index();
         match store.check() {
@@ -489,6 +492,12 @@ impl Store {
     pub fn expiry_due(&self) -> bool {
         let mono = self.clock.mono_ms();
         mono.saturating_sub(self.start) >= EXPIRY_AFTER_START_MS && self.last_expiry.is_none_or(|t| mono.saturating_sub(t) >= DAY_MS)
+    }
+
+    /// How many times the check has run, the start's among them.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn checks(&self) -> u64 {
+        self.checks
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -774,6 +783,7 @@ impl Store {
     /// record's move, hold each folder against the index, sync what wasn't,
     /// and rewrite the index if anything differed. Whether anything did.
     pub fn check(&mut self) -> Result<bool, StoreError> {
+        self.checks += 1;
         // A horizon that has ended is dropped: the start's, its floor,
         // ended before it, so it answers nothing (Shady P3-1).
         let mono = self.clock.mono_ms();
