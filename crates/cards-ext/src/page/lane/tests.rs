@@ -156,6 +156,18 @@ impl Client {
         self.w.write_all(line.as_bytes()).unwrap();
     }
 
+    /// A send to a lane that may have closed already: only the errors an
+    /// early close gives (a broken pipe, a reset) are taken, and only by
+    /// the tests of a close (Shady, #21 Round 2, R2-P3-2). No other send
+    /// ignores an error.
+    fn send_closing(&mut self, line: &str) {
+        match self.w.write_all(line.as_bytes()) {
+            Ok(()) => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset) => {}
+            Err(e) => panic!("a send to a closing lane: {e}"),
+        }
+    }
+
     /// The next reply line, or `None` at the end.
     fn line(&mut self) -> Option<Value> {
         let mut s = String::new();

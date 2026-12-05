@@ -79,9 +79,11 @@ pub fn call(s: &Arc<Shared>, cfg: &Cfg, watch: &mut Watch, method: &str, params:
                 Err(e) => Answer::Now(Err(e)),
             };
         }
-        "pages.trash" => p.inc().and_then(|inc| p.done().map(|()| inc)).and_then(|inc| write(s, |st| trash(st, &inc))),
-        "pages.restore" => p.inc().and_then(|inc| p.done().map(|()| inc)).and_then(|inc| write(s, |st| restore(st, &inc))),
-        "pages.purge" => p.inc().and_then(|inc| p.done().map(|()| inc)).and_then(|inc| write(s, |st| purge(st, &inc))),
+        "pages.trash" => p.inc().and_then(|inc| p.done().map(|()| inc)).and_then(|inc| write(s, Act::Trash, &inc, |st| trash(st, &inc))),
+        "pages.restore" => {
+            p.inc().and_then(|inc| p.done().map(|()| inc)).and_then(|inc| write(s, Act::Restore, &inc, |st| restore(st, &inc)))
+        }
+        "pages.purge" => p.inc().and_then(|inc| p.done().map(|()| inc)).and_then(|inc| write(s, Act::Purge, &inc, |st| purge(st, &inc))),
         _ => Err(Error::new("unknown_method", format!("no method {method}"))),
     };
     Answer::Now(r)
@@ -107,17 +109,67 @@ fn with(s: &Shared, f: impl FnOnce(&mut Store, &super::Feed) -> Result<Value, Er
     f(own.store.as_mut().expect("owned"), own.feed.as_ref().expect("owned"))
 }
 
+/// One of the lane's three acts, each naming an incarnation (§1.10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    Trash,
+    Restore,
+    Purge,
+}
+
+impl Act {
+    /// The state of the named record this act's own commit leaves.
+    fn commits(self) -> GoneState {
+        match self {
+            Act::Trash => GoneState::Deleting,
+            Act::Restore => GoneState::Restoring,
+            Act::Purge => GoneState::Purging,
+        }
+    }
+
+    /// Committed, and not finished (§1.10, rule 10): `unavailable` with
+    /// `committed: true`, and what failed.
+    fn unfinished(self, inc: &Inc, why: &str) -> Error {
+        let what = match self {
+            Act::Trash => "delete",
+            Act::Restore => "restore",
+            Act::Purge => "removal for good",
+        };
+        Error {
+            committed: true,
+            ..Error::new(
+                "unavailable",
+                format!("{inc}'s {what} is committed and not finished ({why}). Sent again once that is gone, it finishes"),
+            )
+        }
+    }
+}
+
+/// A write whose admission's check failed (§1.10, A1 to A3): nothing of it
+/// ran. Classified under the same lock, from the record of the incarnation
+/// it names as the failed check left it: A2 where that record is in the
+/// state this act's own commit leaves, else A3. Neither says `nothing
+/// changed` (an earlier sending of it may have committed), done,
+/// `not_found` or `full`.
+fn unchecked(store: &Store, act: Act, inc: &Inc, e: &StoreError) -> Error {
+    match store.gone_of(inc) {
+        Some(g) if g.state == act.commits() => act.unfinished(inc, &e.why()),
+        _ => Error::new("unavailable", format!("the store couldn't be checked before this write ({}); this request did nothing", e.why())),
+    }
+}
+
 /// A write, under the lock the tool writes by: one after the other,
 /// whichever lane each came by. Admitted as the tool's is (§1.3, §1.4:
 /// `page::admit`), once it holds the lock: the parent read again, then the
-/// check. The parent gone, pages close for good, here. What changed, the
-/// check's work included, is counted before the lock goes.
-fn write(s: &Shared, f: impl FnOnce(&mut Store) -> Result<Value, Error>) -> Result<Value, Error> {
+/// check, whose failure is classified (`unchecked`). The parent gone,
+/// pages close for good, here. What changed, the check's work included, is
+/// counted before the lock goes.
+fn write(s: &Shared, act: Act, inc: &Inc, f: impl FnOnce(&mut Store) -> Result<Value, Error>) -> Result<Value, Error> {
     let mut own = owned(s)?;
     let parent = proven_parent(s);
     let r = match admit(parent, &s.env, own.store.as_mut().expect("owned")) {
         Ok(()) => f(own.store.as_mut().expect("owned")),
-        Err(Fence::Check(e)) => Err(failed(e)),
+        Err(Fence::Check(e)) => Err(unchecked(own.store.as_ref().expect("owned"), act, inc, &e)),
         Err(Fence::ParentGone) => {
             let lane = own.close();
             drop(own);
@@ -141,6 +193,16 @@ fn failed(e: StoreError) -> Error {
             Error::new("unavailable", format!("couldn't store it ({error} on {}); nothing changed", dir.display()))
         }
         StoreError::Crashed => Error::new("internal", "stopped"),
+        // Its room-making removal is committed and not finished: this
+        // delete didn't commit, and no `committed` goes with it (§1.10, row
+        // 14).
+        StoreError::NoRoom { id, why, .. } => Error::new(
+            "unavailable",
+            format!(
+                "{GONE_MAX} deleted pages are kept already. Removing {id} for good to make room isn't finished ({why}); this page wasn't deleted. Send it again"
+            ),
+        ),
+        StoreError::Full => Error::new("full", format!("{PAGES_MAX} pages already; delete one to restore this one")),
     }
 }
 
@@ -289,7 +351,7 @@ fn cursor(a: &str) -> Option<(u64, Inc)> {
 
 /// A deletion record's row in Ctrl P (§7.2), or `None` for one being
 /// removed for good, or a marker: neither is a row.
-fn gone_row(g: &Gone) -> Option<Value> {
+pub(super) fn gone_row(g: &Gone) -> Option<Value> {
     let c = g.content.as_ref().filter(|_| g.state != GoneState::Purging)?;
     Some(json!({
         "id": g.id, "inc": g.inc, "by": if g.by == By::Agent { "agent" } else { "user" }, "hold": c.hold,
@@ -447,7 +509,12 @@ fn trash(store: &mut Store, inc: &Inc) -> Result<Value, Error> {
         if store.deleted_n() >= GONE_MAX && store.places() >= MARKERS_MAX {
             return Err(at_cap(store));
         }
-        store.delete(&e.id, By::User, None).map_err(failed)?;
+        let done = store.delete(&e.id, By::User, None).map_err(failed)?;
+        // The answer is the record's (§1.10): left `deleting`, the folder
+        // isn't moved, and the delete isn't finished.
+        if store.gone_of(inc).is_some_and(|g| g.state == GoneState::Deleting) {
+            return Err(Act::Trash.unfinished(inc, done.committed.left.as_deref().unwrap_or("its folder isn't moved")));
+        }
     }
     match store.gone_of(inc).and_then(gone_row) {
         Some(r) => Ok(r),
@@ -462,9 +529,8 @@ fn at_cap(store: &Store) -> Error {
     let in_ms =
         store.gone().filter(|g| g.state == GoneState::Purged).map(|g| store.deadline(&g.inc).saturating_sub(mono)).min().unwrap_or(0);
     Error {
-        code: "overloaded",
-        message: format!("{MARKERS_MAX} places are held; it can be removed for good in {in_ms} ms"),
         in_ms: Some(in_ms),
+        ..Error::new("overloaded", format!("{MARKERS_MAX} places are held; it can be removed for good in {in_ms} ms"))
     }
 }
 
@@ -473,12 +539,14 @@ fn restore(store: &mut Store, inc: &Inc) -> Result<Value, Error> {
         if store.gone_of(inc).is_none_or(|g| !matches!(g.state, GoneState::Gone | GoneState::Restoring)) {
             return Err(Error::new("not_found", format!("no deleted page is {inc}")));
         }
-        store.restore(inc).map_err(failed)?;
+        let done = store.restore(inc).map_err(failed)?;
+        // Committed, and a later step failed: the record says `restoring`,
+        // and the next write's check finishes it (§1.10, rule 10).
+        if store.gone_of(inc).is_some_and(|g| g.state == GoneState::Restoring) {
+            return Err(Act::Restore.unfinished(inc, done.left.as_deref().unwrap_or("its page isn't back")));
+        }
     }
-    // Committed, and a later step failed: the record says `restoring`, and
-    // the next write's check finishes it.
-    let e = entry_of(store, inc)
-        .ok_or_else(|| Error::new("unavailable", format!("{inc}'s restore is committed and not finished; sent again, it finishes")))?;
+    let e = entry_of(store, inc).ok_or_else(|| Error::new("unavailable", format!("{inc} isn't back: its record says it is deleted")))?;
     Ok(row(store, &e))
 }
 
@@ -486,12 +554,14 @@ fn purge(store: &mut Store, inc: &Inc) -> Result<Value, Error> {
     if let Some(e) = entry_of(store, inc) {
         return Err(Error::new("not_allowed", format!("page {} is live; it is deleted before it is removed for good", e.id)));
     }
+    // `{removed: true}` only once the files and the marker are done
+    // (§1.10).
     match store.purge(inc).map_err(failed)? {
         Purged::Removed { .. } => Ok(json!({ "removed": true })),
+        Purged::Unfinished { why } => Err(Act::Purge.unfinished(inc, &why)),
         Purged::Wait { in_ms } => Err(Error {
-            code: "overloaded",
-            message: format!("{MARKERS_MAX} places are held; it can be removed for good in {in_ms} ms"),
             in_ms: Some(in_ms),
+            ..Error::new("overloaded", format!("{MARKERS_MAX} places are held; it can be removed for good in {in_ms} ms"))
         }),
     }
 }

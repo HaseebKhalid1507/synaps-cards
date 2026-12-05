@@ -47,7 +47,7 @@ use cards_spec::page::ids::{Conv, Inc, Ver};
 use cards_spec::page::kind::Kind;
 use cards_spec::page::model::{Actor, Did, Owner, Page, Receipt, Who};
 use cards_spec::page::record::{By, Created, Gone, GoneState, Ident};
-use cards_spec::page::{CATALOG, PAGES_MAX, PageId};
+use cards_spec::page::{CATALOG, GONE_MAX, PAGES_MAX, PageId};
 use serde_json::Value;
 
 use self::clock::Clock;
@@ -476,7 +476,9 @@ fn keep(s: &Arc<Shared>) {
 
 /// One round of the keeper: the parent's pid read again (gone: stop
 /// serving and free the lock, and say so), a lock another process held
-/// tried again, and records past their 30 days removed when due.
+/// tried again (a start whose check failed among them, §1.10 row 17), and
+/// the check when it is due (records past their 30 days) or owed: a step
+/// after a commit failed, or the last check did (§1.4).
 fn keep_once(s: &Arc<Shared>, parent: Option<u32>) -> bool {
     let mut own = s.own.lock().expect("own");
     if Some((s.env.ppid)()) != parent {
@@ -489,7 +491,8 @@ fn keep_once(s: &Arc<Shared>, parent: Option<u32>) -> bool {
     }
     match own.store.as_mut() {
         Some(store) => {
-            if store.expiry_due() {
+            if store.expiry_due() || store.owed() {
+                // What it did before a failure is counted too.
                 let _ = store.check();
                 lane::changed(s, &mut own);
             }
@@ -551,7 +554,16 @@ fn store_failed(e: StoreError) -> Refusal {
         StoreError::Before { error, dir } => refused(format!("couldn't store the page ({error} on {}); nothing changed", dir.display())),
         StoreError::Crashed => refused("couldn't store the page (stopped); nothing changed"),
         StoreError::Refused(r) => Refusal::refused(r),
+        e @ (StoreError::NoRoom { .. } | StoreError::Full) => refused(format!("{}; nothing changed", e.why())),
     }
+}
+
+/// A write whose admission's check failed (§1.4, §1.10 A1 and A3): nothing
+/// of it ran. In words that name no page (the folder comes first, and the
+/// check held no caller to one), and never `nothing changed`: an earlier
+/// sending of it may have committed.
+fn unchecked(e: &StoreError) -> Refusal {
+    refused(format!("the store couldn't be checked before this write ({}). This call did nothing. Send it again later", e.why()))
 }
 
 /// A record that couldn't be read now (a mode, an I/O error): said as that,
@@ -591,7 +603,7 @@ impl Caller<'_> {
     fn admit(&self, store: &mut Store) -> Result<(), Refusal> {
         admit(self.parent, self.env, store).map_err(|f| match f {
             Fence::ParentGone => Refusal::refused(GONE_PARENT.into()),
-            Fence::Check(e) => store_failed(e),
+            Fence::Check(e) => unchecked(&e),
         })
     }
 
@@ -638,9 +650,17 @@ impl Caller<'_> {
         receipts.iter().rev().find(|r| r.digest == digest && r.conv == self.conv).map(|r| r.did)
     }
 
-    /// `already applied · that page was deleted 01:02[ and removed for good]`.
+    /// `already applied · that page was deleted 01:02[ and removed for
+    /// good]`. Removed for good is said from a marker only (§1.10): a
+    /// record `purging` answers no retry (the check before the write has
+    /// finished it, or refused the write), and has its own words should a
+    /// path ever meet it.
     fn gone_line(&self, g: &Gone) -> String {
-        let removed = if matches!(g.state, GoneState::Purged | GoneState::Purging) { " and removed for good" } else { "" };
+        let removed = match g.state {
+            GoneState::Purged => " and removed for good",
+            GoneState::Purging => "; its removal for good isn't finished",
+            _ => "",
+        };
         format!("already applied · that page was deleted {}{removed}", self.when(g.at_ms))
     }
 
@@ -767,7 +787,16 @@ impl Caller<'_> {
             Found2::Page(p) => p,
         };
         let receipt = Receipt { digest, conv: self.conv.clone(), base: page.rev, rev: page.rev, did: Did::Delete, at_ms: self.now() };
-        let done = store.delete(id, By::Agent, Some(receipt)).map_err(store_failed)?;
+        let done = store.delete(id, By::Agent, Some(receipt)).map_err(|e| match e {
+            // Its room-making removal is committed and not finished: no
+            // room is made, and this delete didn't commit (§1.10, row 14).
+            StoreError::NoRoom { id: x, at_ms, why } => refused(format!(
+                "{GONE_MAX} deleted pages are kept already. Removing {x} (deleted {}) for good to make room isn't finished ({why}); \
+                 {id} wasn't deleted. Send the delete again",
+                self.when(at_ms)
+            )),
+            e => store_failed(e),
+        })?;
         let mut lines: Vec<String> = Vec::new();
         if let Some((gone, at)) = done.made_room {
             lines.push(format!("Removed for good to make room: {gone} (deleted {})", self.when(at)));
@@ -825,10 +854,11 @@ impl Caller<'_> {
                 return Err(self.belongs(id, &g.cwd));
             }
             if self.has_receipt(digest, &g.receipts).is_some() {
-                let removed = matches!(g.state, GoneState::Purged | GoneState::Purging);
+                // From a marker, in a create's words (§1.10).
+                let removing = matches!(g.state, GoneState::Purged | GoneState::Purging);
                 return Ok(Found2::Answer(if delete {
-                    let tail = if removed { "already applied · that page was removed for good" } else { "already applied" };
-                    with(deleted(), [tail.to_string()])
+                    let tail = if removing { self.gone_line(&g) } else { "already applied".to_string() };
+                    with(deleted(), [tail])
                 } else {
                     with(env(id, Note::AlreadyApplied, Self::gone_ver(&g)), [self.gone_line(&g)])
                 }));

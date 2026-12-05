@@ -698,8 +698,10 @@ fn a_create_retried_while_the_deletion_records_cant_be_listed() {
     let r = t.call(c.clone());
     std::fs::set_permissions(&gone, std::fs::Permissions::from_mode(0o700)).unwrap();
     let e = r.expect_err("a create made while the deletion records couldn't be listed");
-    assert!(e.starts_with("cards_page: couldn't store the page (Permission denied"), "{e}");
-    assert!(e.ends_with("; nothing changed"), "{e}");
+    // The create's admission failed (§1.4, §1.10 A3): it did nothing, and
+    // says so, never `nothing changed`.
+    assert!(e.starts_with("cards_page: the store couldn't be checked before this write (Permission denied"), "{e}");
+    assert!(e.ends_with("). This call did nothing. Send it again later"), "{e}");
     assert!(t.page("a").is_none());
     let r = t.ok(c);
     assert!(r.starts_with(&format!("ok a r1 already applied base={v}")), "{r}");
@@ -846,7 +848,7 @@ fn a_create_retried_while_listing_the_deletion_records_fails() {
     }));
     armed.store(true, std::sync::atomic::Ordering::SeqCst);
     let e = t.call(c.clone()).unwrap_err();
-    assert!(e.starts_with("cards_page: couldn't store the page (Input/output error"), "{e}");
+    assert!(e.starts_with("cards_page: the store couldn't be checked before this write (Input/output error"), "{e}");
     assert!(t.page("a").is_none());
     armed.store(false, std::sync::atomic::Ordering::SeqCst);
     let r = t.ok(c);
@@ -949,7 +951,8 @@ fn a_restore_read_failure_keeps_the_delete_fence_until_the_revision_moves() {
         assert_eq!(kept, Some((GoneState::Restoring, true)), "{how}: a failed observation discarded the deletion record");
         // While it can't be read, the retry is refused, and deletes nothing.
         let e = t.call(d.clone()).expect_err("a delete while the restore couldn't finish");
-        assert!(e.starts_with("cards_page: couldn't store the page ("), "{how}: {e}");
+        assert!(e.starts_with("cards_page: the store couldn't be checked before this write ("), "{how}: {e}");
+        assert!(!e.contains("nothing changed"), "{how}: {e}");
         match how {
             "mode" => std::fs::set_permissions(&live, std::fs::Permissions::from_mode(0o600)).unwrap(),
             _ => on.store(false, std::sync::atomic::Ordering::SeqCst),

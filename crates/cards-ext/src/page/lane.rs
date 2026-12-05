@@ -82,8 +82,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use cards_spec::page::PageId;
 use cards_spec::page::ids::{Boot, Inc};
+use cards_spec::page::record::GoneState;
+use cards_spec::page::{PAGES_MAX, PageId};
 use serde_json::{Value, json};
 
 use super::proof::Proven;
@@ -154,6 +155,7 @@ impl Limits {
             "wait_max_ms": WAIT_MAX_MS,
             "changes_kept": CHANGES_KEPT,
             "gone_page_max": GONE_PAGE_MAX,
+            "pages_max": PAGES_MAX,
         })
     }
 }
@@ -201,6 +203,18 @@ struct Seen {
     sgen: u64,
 }
 
+/// A deletion record, or a marker, as the lists answer it (§7.2; R2a.1a):
+/// its deleted row by every field `pages.gone` serves, or none when it
+/// isn't one (`purging`, a marker); and whether it is one of the index's
+/// `gone_n`. So a record that came, went, changed a field, stopped being a
+/// row or stopped being counted differs here.
+#[derive(Clone, Debug, PartialEq)]
+struct Kept {
+    id: PageId,
+    row: Option<Value>,
+    counted: bool,
+}
+
 /// The owner's changes since its start: `boot`, `seq`, the last
 /// [`CHANGES_KEPT`], and what the store looked like when last counted.
 /// Kept with the store, under the one lock both lanes write by.
@@ -209,7 +223,7 @@ pub struct Feed {
     pub seq: u64,
     changes: VecDeque<(u64, Change)>,
     live: BTreeMap<Inc, Seen>,
-    gone: BTreeMap<Inc, (PageId, bool)>,
+    gone: BTreeMap<Inc, Kept>,
 }
 
 impl Feed {
@@ -233,9 +247,11 @@ impl Feed {
             .collect()
     }
 
-    /// Deletion records and markers: whether each is a marker.
-    fn gone_of(store: &Store) -> BTreeMap<Inc, (PageId, bool)> {
-        store.gone().map(|g| (g.inc, (g.id.clone(), g.content.is_none()))).collect()
+    /// Deletion records and markers, held by `inc` (their files' names),
+    /// each as the lists answer it. Counted as the index counts `gone_n`
+    /// (`Store::deleted_n`): every record but a marker.
+    fn gone_of(store: &Store) -> BTreeMap<Inc, Kept> {
+        store.gone().map(|g| (g.inc, Kept { id: g.id.clone(), row: methods::gone_row(g), counted: g.state != GoneState::Purged })).collect()
     }
 
     /// Count what changed since last time. Whether anything did.
@@ -258,7 +274,8 @@ impl Feed {
             went.insert(inc);
         }
         for inc in went {
-            let id = self.live.get(inc).map(|s| &s.id).or_else(|| gone.get(inc).map(|g| &g.0)).or_else(|| self.gone.get(inc).map(|g| &g.0));
+            let id =
+                self.live.get(inc).map(|s| &s.id).or_else(|| gone.get(inc).map(|g| &g.id)).or_else(|| self.gone.get(inc).map(|g| &g.id));
             if let Some(id) = id {
                 out.push(Change::Gone { id: id.clone(), inc: *inc });
             }

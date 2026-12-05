@@ -55,8 +55,10 @@ fn a_read_error_ends_the_connection() {
                 until("the injected error is read", || reads.lock().unwrap().is_empty());
                 until("the connection ends", || conns(&l) == 0);
             }
-            cl.send("{\"id\":1,\"method\":\"info\"}\n");
-            assert!(cl.line().is_none(), "{k:?}, early {early}: answered after a read error");
+            cl.send_closing("{\"id\":1,\"method\":\"info\"}\n");
+            // An end of file or a reset: a real close, never a read that
+            // only timed out.
+            assert!(cl.closed(), "{k:?}, early {early}: answered, or not closed, after a read error");
             assert!(reads.lock().unwrap().is_empty(), "{k:?} wasn't read");
         }
     }
