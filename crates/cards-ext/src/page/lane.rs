@@ -249,7 +249,11 @@ impl Feed {
 
     /// Deletion records and markers, held by `inc` (their files' names),
     /// each as the lists answer it. Counted as the index counts `gone_n`
-    /// (`Store::deleted_n`): every record but a marker.
+    /// (`Store::deleted_n`): every record but a marker. (`counted` is only
+    /// ever compared, so its polarity is free: a mutant of its `!=` to `==`
+    /// flips it for every record alike, and differs where this does. It is
+    /// equivalent; a purge's finish, `purging` to a marker, is the case
+    /// that needs the field, and `row_05` holds it.)
     fn gone_of(store: &Store) -> BTreeMap<Inc, Kept> {
         store.gone().map(|g| (g.inc, Kept { id: g.id.clone(), row: methods::gone_row(g), counted: g.state != GoneState::Purged })).collect()
     }

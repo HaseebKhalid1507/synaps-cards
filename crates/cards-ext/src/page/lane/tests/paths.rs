@@ -351,9 +351,9 @@ fn row_06_a_purge_behind_another_records_journal() {
     assert_eq!(l.checks(), k + 1);
     did_nothing(&e, "row 6");
     assert_eq!(l.state_of(&x), Some(GoneState::Gone));
-    assert_eq!(l.state_of(&y.x), Some(GoneState::Purging));
     assert_eq!(snapshot(&store_dir(&l)), before);
     assert!(since(&mut c, &boot, seq).is_empty());
+    as_f_left(&l, &mut c, &y.x, &y.receipts, &y.trash, y.n);
 }
 
 /// Row 7: a restore of X, `purging`, F still there: A3, never `not_found`.
@@ -595,6 +595,8 @@ fn row_14_a_delete_at_the_cap_whose_room_isnt_made() {
         let p = l.inc("p");
         assert_eq!(gone_n(&mut c), 256, "{what}");
         let page = std::fs::read(store_dir(&l).join("p/page.json")).unwrap();
+        let receipts = record(&l, &x).unwrap()["receipts"].clone();
+        let trash = trash_of(&l, &x);
         let (boot, seq) = at(&mut c);
         arm(&l, &f, &x, At::Two);
         let k = l.checks();
@@ -618,6 +620,7 @@ fn row_14_a_delete_at_the_cap_whose_room_isnt_made() {
         assert_eq!(c.ok("pages.index", Value::Null)["pages"][0]["inc"], p);
         assert_eq!(records_n(&l), 256, "{what}");
         assert!(names_gone(&since(&mut c, &boot, seq), &x), "{what}: X's commit isn't in the feed");
+        as_f_left(&l, &mut c, &x, &receipts, &trash, 256);
         // Again, F there: rows 11 and 10.
         let k = l.checks();
         if by_chat {
@@ -659,6 +662,7 @@ fn row_15_reads_with_f_there() {
     assert!(since(&mut c, &p.boot, p.seq).is_empty());
     assert!(l.call(json!({ "page": "a", "read": true })).is_ok());
     assert!(l.call(json!({ "list": true })).unwrap().contains("a"));
+    as_f_left(&l, &mut c, &p.x, &p.receipts, &p.trash, p.n);
     assert_eq!(l.checks(), k, "a read ran the check");
 }
 

@@ -1071,3 +1071,52 @@ fn the_outline_says_the_kept_values() {
     let r = t.ok(json!({ "page": "a", "read": true }));
     assert!(r.lines().any(|l| l == "saved: f.limit=\"7\""), "{r}");
 }
+
+/// `removed for good` is said from a marker only (§1.10): a record left
+/// `purging` (its files may still be there) has its own words, should a
+/// path ever meet it without the check that finishes it first. Here the
+/// helpers are called as no admitted call can: on the store as F left it.
+#[test]
+fn a_record_purging_is_never_said_removed() {
+    let mut t = t();
+    let c = make("a", "A");
+    let v = base(&t.ok(c.clone()));
+    let d = delete("a", &v);
+    t.ok(d.clone());
+    let inc = t.store(|s| s.gone().next().unwrap().inc);
+    let r = t.store(|s| {
+        s.set_hook(Box::new(|step, p| {
+            (step == Step::Remove && p.to_string_lossy().contains("/.trash/")).then_some(store::Fault::Errno(5))
+        }));
+        s.purge(&inc)
+    });
+    assert!(matches!(r, Ok(Purged::Unfinished { .. })), "{r:?}");
+    let (roots, env) = (t.roots(), t.env());
+    let at =
+        Caller { conv: Conv::parse("s1").unwrap(), cwd: t.cwd.clone(), cwd_given: t.cwd.clone(), roots: &roots, env: &env, parent: None };
+    let page = |id: &PageId, note: Note, ver: Ver| {
+        Envelope::Page {
+            page: id.clone(),
+            note,
+            ver,
+            catalog: CATALOG,
+            digest: cards_spec::digest::Digest::parse("0123456789abcdef").unwrap(),
+        }
+        .to_string()
+    };
+    let (created, retried) = t.store(|s| {
+        let call = parse_call(&c, &OFFER).unwrap();
+        let Call::Change(ch) = &call else { panic!() };
+        let created = at.create(s, ch, &call, page).unwrap();
+        let call = parse_call(&d, &OFFER).unwrap();
+        let Call::Delete { page: id, base } = &call else { panic!() };
+        let retried = match at.incarnation(s, id, *base, call.digest(), true, &page) {
+            Ok(Found2::Answer(a)) => a,
+            _ => panic!("no answer"),
+        };
+        (created, retried)
+    });
+    for r in [&created, &retried] {
+        assert_eq!(line2(r), "already applied · that page was deleted 15:02 UTC; its removal for good isn't finished", "{r}");
+    }
+}
