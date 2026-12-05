@@ -2134,3 +2134,82 @@ fn a_store_at_rest_is_taken_whole_from_its_index() {
     assert_eq!(s.hashes(), 0);
     assert_eq!(s.entries().count(), 4);
 }
+
+/// The index is taken whole up to 4 MiB, at any size below it (§1.4), and
+/// a cache that isn't taken is not the same start: a row taken from it
+/// whose stats match answers without its folder being read, so a start
+/// that took it succeeds where one that reads every folder fails on a read
+/// that fails (Shady's P3-1 on #23: the limit cut to `4 + 1024 * 1024`
+/// bytes was called equivalent, and isn't). Here the index is large by its
+/// rows (24 pages, each owner's folder 4,096 bytes at its widest escaping),
+/// then padded to exactly 4 MiB, then one byte past it. Up to 4 MiB it is
+/// taken: no record is read and no fingerprint computed, and a page record
+/// whose read fails with EIO is never reached, so the store opens. Past it
+/// every record is read, and that read fails the open.
+#[test]
+fn a_large_index_is_taken_up_to_4_mib_and_the_start_reads_no_record() {
+    const MAX: usize = 4 * 1024 * 1024;
+    const PAGES: u8 = 24;
+    let t = Tmp::new("index-large");
+    let h = hand();
+    let mut s = open(&t, &h);
+    let cwd: String = format!("/{}", "\u{1}".repeat(CWD_MAX - 1));
+    let owner = Owner { conv: conv("s1"), cwd: cwd.clone(), cwd_given: cwd };
+    for n in 0..PAGES {
+        let (i, p) = made(&format!("p{n:02}"), "P", n + 1);
+        s.create(&Ident { owner: owner.clone(), ..i }, &Page { owner: owner.clone(), ..p }).unwrap();
+    }
+    drop(s);
+    let root = t.0.join("pages");
+    let index = root.join(INDEX);
+    let natural = std::fs::read(&index).unwrap();
+    assert!((1024 * 1024 + 5..MAX).contains(&natural.len()), "the index is {} bytes", natural.len());
+    let padded = |len: usize| {
+        let mut b = natural.clone();
+        b.resize(len, b' ');
+        b
+    };
+    let records = |p: &Path| [IDENT, PAGE, SAVED].iter().any(|r| p.file_name().is_some_and(|n| n == *r));
+    let failing = root.join("p07").join(PAGE);
+    let before = tree(&root.join("p07"));
+    for (bytes, taken) in [(natural.clone(), true), (padded(MAX), true), (padded(MAX + 1), false)] {
+        let case = format!("an index of {} bytes", bytes.len());
+        // Fault-free: the records read, and the fingerprints computed.
+        std::fs::write(&index, &bytes).unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let n = reads.clone();
+        let s = open_with(
+            &t,
+            &h,
+            Box::new(move |step, p| {
+                if step == Step::Read && records(p) {
+                    n.fetch_add(1, Ordering::SeqCst);
+                }
+                None
+            }),
+        );
+        // Past the limit, each folder's three records are read (one isn't
+        // there: `saved.json`), and each folder's fingerprint computed.
+        let want = if taken { (0, 0) } else { (usize::from(PAGES) * 3, u64::from(PAGES)) };
+        assert_eq!((reads.load(Ordering::SeqCst), s.hashes()), want, "{case}: (records read, fingerprints)");
+        assert_eq!(s.entries().count(), usize::from(PAGES), "{case}");
+        drop(s);
+        // One page record whose read fails.
+        std::fs::write(&index, &bytes).unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        match Store::open(&t.0, None, Arc::new(h.clone()), Some(eio_reading(failing.clone(), on, hits.clone()))) {
+            Ok(s) => {
+                assert!(taken, "{case}: the store opened past a record it couldn't read");
+                assert_eq!((hits.load(Ordering::SeqCst), s.hashes()), (0, 0), "{case}");
+                assert_eq!(s.entry(&pid("p07")).map(|e| e.state.clone()), Some(State::Live), "{case}");
+            }
+            Err(e) => {
+                assert!(!taken, "{case}: the store didn't open (the index wasn't taken, and a record's read failed): {e:?}");
+                assert_eq!(hits.load(Ordering::SeqCst), 1, "{case}: {e:?}");
+                assert!(matches!(&e, OpenError::Io(m) if m.contains("p07")), "{case}: {e:?}");
+            }
+        }
+        assert_eq!(tree(&root.join("p07")), before, "{case}: the page's records changed");
+    }
+}
