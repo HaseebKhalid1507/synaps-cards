@@ -516,3 +516,93 @@ fn a_cli_gone_leaves_anothers_seen() {
     d.line(&json!({"id": ask["id"], "result": {"state": {"is": "committed", "window": "w1", "grant": grant(1)}}}));
     assert_eq!(c.read()["method"], json!("routed"));
 }
+
+fn hello_of(n: u8) -> Value {
+    json!({"id": 1, "method": "desk.hello", "params": {"instance": desk_id(n), "host": "bella", "version": "0.9", "daemon": {"boot_id": "b-1", "generation": 2, "pid": 41}}})
+}
+
+/// A second `desk.hello` on one connection is `protocol`, and closes it,
+/// as every refusal of `desk.hello` does.
+#[test]
+fn a_desk_hello_twice_closes() {
+    let t = lane();
+    let mut d = desk(&t, 1, 1);
+    d.line(&hello_of(1));
+    assert_eq!(d.read()["error"]["code"], json!("protocol"));
+    assert!(d.closed());
+}
+
+/// The ping's id is its own: a call sent to the old desk while the ping
+/// is out gets its own answer, not the ping's.
+#[test]
+fn a_pings_answer_is_never_a_calls() {
+    let t = lane();
+    let mut old = desk(&t, 1, 1);
+    let mut new = End::hello(&t, "desk");
+    new.line(&hello_of(1));
+    assert_eq!(new.read()["error"]["code"], json!("duplicate"));
+    assert!(new.closed(), "closed, and gone from the router");
+    let ping = old.read();
+    assert_eq!(ping["method"], json!("desk.seen"));
+    tick(&t, 10);
+    let mut c = End::hello(&t, "cli");
+    c.line(&call(1, &rid(&t, 1), "state"));
+    assert_eq!(c.read()["method"], json!("routed"));
+    let dc = old.read();
+    assert_eq!(dc["method"], json!("desk.call"));
+    assert_ne!(dc["id"], ping["id"]);
+    old.line(&json!({"id": ping["id"], "result": {}}));
+    old.line(&json!({"id": dc["id"], "result": {"the": "call's"}}));
+    assert_eq!(c.read(), json!({"id": 1, "result": {"the": "call's"}}));
+}
+
+/// Two desks asked: each answer counts, and the second settles it at once.
+#[test]
+fn every_desk_asked_answers_seen() {
+    let t = lane_with(Limits { seen: Duration::from_secs(20), ..LIMITS }, T0);
+    let mut a = desk(&t, 1, 1);
+    let mut b = desk(&t, 2, 2);
+    let mut c = End::hello(&t, "cli");
+    c.line(&call(1, &RequestId::mint(at(T0 - 5_000), [3; 16]), "pane.split"));
+    let (qa, qb) = (a.read(), b.read());
+    assert_eq!((qa["method"].clone(), qb["method"].clone()), (json!("desk.seen"), json!("desk.seen")));
+    assert_ne!(qa["id"], qb["id"], "one id each");
+    a.line(&json!({"id": qa["id"], "result": {}}));
+    b.line(&json!({"id": qb["id"], "result": {}}));
+    assert_eq!(c.read()["error"]["detail"], json!("relay_restarted"), "both said, before the 20 s");
+}
+
+/// Two `desk.seen` fan-outs at once: the first settling leaves the
+/// second's question open.
+#[test]
+fn two_seen_fanouts_settle_apart() {
+    let t = lane_with(Limits { seen: Duration::from_secs(20), ..LIMITS }, T0);
+    let mut d = desk(&t, 1, 1);
+    let mut c = End::hello(&t, "cli");
+    c.line(&call(1, &RequestId::mint(at(T0 - 5_000), [3; 16]), "pane.split"));
+    c.line(&call(2, &RequestId::mint(at(T0 - 5_000), [4; 16]), "pane.split"));
+    let (q1, q2) = (d.read(), d.read());
+    d.line(&json!({"id": q1["id"], "result": {}}));
+    assert_eq!(c.read()["id"], json!(1));
+    d.line(&json!({"id": q2["id"], "result": {}}));
+    assert_eq!(c.read()["id"], json!(2), "answered, not left for the timer");
+}
+
+/// A connection's calls in flight count its `desk.seen` fan-outs too.
+#[test]
+fn seen_fanouts_count_as_calls_in_flight() {
+    let t = lane_with(Limits { seen: Duration::from_secs(20), ..LIMITS }, T0);
+    let mut d = desk(&t, 1, 1);
+    let mut c = End::hello(&t, "cli");
+    for n in 0..4u8 {
+        c.line(&call(u64::from(n), &RequestId::mint(at(T0 - 5_000), [n; 16]), "pane.split"));
+        assert_eq!(d.read()["method"], json!("desk.seen"));
+    }
+    c.line(&call(9, &rid(&t, 9), "pane.split"));
+    assert_eq!(c.read()["error"]["code"], json!("overloaded"));
+    // Another connection's count is its own.
+    tick(&t, 10);
+    let mut other = End::hello(&t, "cli");
+    other.line(&call(1, &rid(&t, 10), "state"));
+    assert_eq!(other.read()["method"], json!("routed"));
+}
