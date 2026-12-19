@@ -1,0 +1,234 @@
+{
+  "about": "docs/control.md §2.3: a target as the wire carries it, in a call or a desk.call. `verdict` (`ok` or `bad_params`) is written by scripts/oracle_control.py.",
+  "cases": [
+    {
+      "about": "no target at all",
+      "target": {},
+      "verdict": "ok"
+    },
+    {
+      "about": "a full path",
+      "target": {
+        "desk": "3fa91c",
+        "window": "w1",
+        "pane": "p2",
+        "tab": "t7"
+      },
+      "verdict": "ok"
+    },
+    {
+      "about": "a desk by its instance",
+      "target": {
+        "desk": "desktop-3fa91c0d5e6f708192a3b4c5d6e7f801"
+      },
+      "verdict": "ok"
+    },
+    {
+      "about": "a desk by host",
+      "target": {
+        "desk": "bella"
+      },
+      "verdict": "ok"
+    },
+    {
+      "about": "a window alone",
+      "target": {
+        "window": "w3"
+      },
+      "verdict": "ok"
+    },
+    {
+      "about": "a pane and a relative tab",
+      "target": {
+        "pane": "p2",
+        "tab": "nth:3"
+      },
+      "verdict": "ok"
+    },
+    {
+      "about": "showing, with a pane",
+      "target": {
+        "pane": "p4",
+        "showing": "zero-17664"
+      },
+      "verdict": "ok"
+    },
+    {
+      "about": "showing, with a pane and a tab",
+      "target": {
+        "pane": "p4",
+        "tab": "next",
+        "showing": "zero-17664"
+      },
+      "verdict": "ok"
+    },
+    {
+      "about": "showing alone",
+      "target": {
+        "showing": "a1b2c3:main"
+      },
+      "verdict": "ok"
+    },
+    {
+      "about": "showing with a desk: contradictory",
+      "target": {
+        "desk": "3fa91c",
+        "showing": "zero-17664"
+      },
+      "verdict": "bad_params"
+    },
+    {
+      "about": "showing with a window: contradictory",
+      "target": {
+        "window": "w1",
+        "showing": "zero-17664"
+      },
+      "verdict": "bad_params"
+    },
+    {
+      "about": "showing with a desk and a window: contradictory",
+      "target": {
+        "desk": "bella",
+        "window": "w1",
+        "pane": "p2",
+        "showing": "zero-17664"
+      },
+      "verdict": "bad_params"
+    },
+    {
+      "about": "showing with a host desk: contradictory",
+      "target": {
+        "desk": "bella",
+        "showing": "zero"
+      },
+      "verdict": "bad_params"
+    },
+    {
+      "about": "an unknown key",
+      "target": {
+        "desk": "bella",
+        "chat": "zero"
+      },
+      "verdict": "bad_params"
+    },
+    {
+      "about": "five hex is a host label",
+      "target": {
+        "desk": "3fa91"
+      },
+      "verdict": "ok"
+    },
+    {
+      "about": "desktop- with no hex",
+      "target": {
+        "desk": "desktop-bella"
+      },
+      "verdict": "bad_params"
+    },
+    {
+      "about": "a host with a space",
+      "target": {
+        "desk": "bel la"
+      },
+      "verdict": "bad_params"
+    },
+    {
+      "about": "a host of 65",
+      "target": {
+        "desk": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh"
+      },
+      "verdict": "bad_params"
+    },
+    {
+      "about": "a host of 64",
+      "target": {
+        "desk": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh"
+      },
+      "verdict": "ok"
+    },
+    {
+      "about": "window zero",
+      "target": {
+        "window": "w0"
+      },
+      "verdict": "bad_params"
+    },
+    {
+      "about": "a window with a leading zero",
+      "target": {
+        "window": "w01"
+      },
+      "verdict": "bad_params"
+    },
+    {
+      "about": "a pane named as a window",
+      "target": {
+        "pane": "w2"
+      },
+      "verdict": "bad_params"
+    },
+    {
+      "about": "tab nth:0",
+      "target": {
+        "tab": "nth:0"
+      },
+      "verdict": "bad_params"
+    },
+    {
+      "about": "tab nth past u32",
+      "target": {
+        "tab": "nth:4294967296"
+      },
+      "verdict": "bad_params"
+    },
+    {
+      "about": "tab nth at u32",
+      "target": {
+        "tab": "nth:4294967295"
+      },
+      "verdict": "ok"
+    },
+    {
+      "about": "tab first: no such word",
+      "target": {
+        "tab": "first"
+      },
+      "verdict": "bad_params"
+    },
+    {
+      "about": "a chat of 129",
+      "target": {
+        "showing": "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "verdict": "bad_params"
+    },
+    {
+      "about": "a chat of 128",
+      "target": {
+        "showing": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "verdict": "ok"
+    },
+    {
+      "about": "a chat with a slash",
+      "target": {
+        "showing": "a/b"
+      },
+      "verdict": "bad_params"
+    },
+    {
+      "about": "a selector not a string",
+      "target": {
+        "window": 1
+      },
+      "verdict": "bad_params"
+    },
+    {
+      "about": "an empty chat",
+      "target": {
+        "showing": ""
+      },
+      "verdict": "bad_params"
+    }
+  ]
+}

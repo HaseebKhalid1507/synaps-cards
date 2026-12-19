@@ -18,6 +18,9 @@
 //! - [`block`]: blocks, the editable transcript (`docs/blocks.md` v1.3): the
 //!   ops, the kinds, paths and patches, the incarnation tag, the edit and
 //!   notice grammar.
+//! - [`control`]: app control (`docs/control.md` v4.1): the lane's frames,
+//!   the target grammar, the code↔exit table, the limits, an attempt's
+//!   `op` and the request id.
 //! - [`page`]: agent-made pages (`pages/1`, `docs/pages.md`): the page
 //!   model, its identities and records, the kinds, sources and selectors,
 //!   the charge, provenance and health, and the page message.
@@ -41,6 +44,7 @@ pub mod answer;
 pub mod block;
 pub mod board;
 mod casefold;
+pub mod control;
 pub mod digest;
 pub mod doc;
 pub mod fold;
