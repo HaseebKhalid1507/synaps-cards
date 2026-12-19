@@ -392,9 +392,15 @@ mod unix {
                 writeln!(w, "{WELCOME}").unwrap();
                 line.clear();
                 r.read_line(&mut line).unwrap();
+                // The CLI may be gone already (a reply to an id it never
+                // asked ends it): what it doesn't read is dropped.
                 match answer.unwrap() {
-                    Value::Array(lines) => lines.iter().for_each(|l| writeln!(w, "{l}").unwrap()),
-                    one => writeln!(w, "{one}").unwrap(),
+                    Value::Array(lines) => lines.iter().for_each(|l| {
+                        let _ = writeln!(w, "{l}");
+                    }),
+                    one => {
+                        let _ = writeln!(w, "{one}");
+                    }
                 }
             }
         });
