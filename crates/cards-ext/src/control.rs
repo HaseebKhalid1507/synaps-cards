@@ -34,6 +34,20 @@ pub fn gate(config: Option<&Value>) -> bool {
     crate::block::gate_of(config, GATE, "app control")
 }
 
+/// The lane being served, so that the end of input stops it too.
+#[cfg(unix)]
+static SERVED: std::sync::Mutex<Option<lane::Lane>> = std::sync::Mutex::new(None);
+
+/// Stop the lane, if one is served, its path removed: when the parent
+/// changes, and at the end of input or `shutdown` (a reload), so that a
+/// relay the gate no longer serves leaves no socket behind.
+pub fn stop() {
+    #[cfg(unix)]
+    if let Some(l) = SERVED.lock().map(|mut s| s.take()).unwrap_or(None) {
+        l.stop();
+    }
+}
+
 /// Start the relay: prove the parent on pages' schedule, then bind the lane,
 /// and stop it when the parent changes. Says why in the log when it can't.
 #[cfg(unix)]
@@ -95,10 +109,11 @@ pub fn start(home: Option<std::ffi::OsString>) {
                 return;
             }
         };
+        *SERVED.lock().expect("served") = Some(lane);
         while sys::ppid() == p.pid {
             std::thread::sleep(page::KEEPER_EVERY);
         }
-        lane.stop();
+        stop();
     }
 }
 
