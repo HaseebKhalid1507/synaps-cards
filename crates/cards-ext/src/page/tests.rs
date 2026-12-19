@@ -866,7 +866,7 @@ fn a_create_retried_while_listing_the_deletion_records_fails() {
 /// never twice.
 #[test]
 fn the_keeper_starts_once_with_the_first_proof() {
-    let p = Proven { pid: 7, profile: None, generation: 1, record: "test".into() };
+    let p = Proven { pid: 7, profile: None, generation: 1, boot_id: String::new(), record: "test".into() };
     let mut d = Disc::default();
     assert!(d.prove(p.clone()), "the first proof starts the keeper");
     assert!(!d.prove(p.clone()), "a second keeper");
@@ -1031,7 +1031,7 @@ fn a_call_between_a_proof_and_its_store_is_left_as_it_left_it() {
             wait.recv().unwrap();
         }));
         let s = shared.clone();
-        let proven = Proven { pid: 1, profile: None, generation: 1, record: "test".into() };
+        let proven = Proven { pid: 1, profile: None, generation: 1, boot_id: String::new(), record: "test".into() };
         let attempt = std::thread::spawn(move || publish(&s, Ok(proven)));
         at_pause.recv_timeout(Duration::from_secs(10)).expect("the attempt reached its pause");
         // Between: a call sees the proof and opens the store.

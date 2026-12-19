@@ -230,7 +230,13 @@ impl Pages {
         let dir = roots.profile_dir(profile);
         let store = Store::open(&dir, profile, env.clock.clone(), hook)?;
         let disc = Disc {
-            proven: Some(Proven { pid, profile: profile.map(str::to_string), generation: 1, record: "test".into() }),
+            proven: Some(Proven {
+                pid,
+                profile: profile.map(str::to_string),
+                generation: 1,
+                boot_id: String::new(),
+                record: "test".into(),
+            }),
             ..Disc::default()
         };
         let own = Own { feed: Some(lane::Feed::new(&store)), store: Some(store), ..Own::default() };
@@ -243,7 +249,10 @@ impl Pages {
     #[cfg(test)]
     pub fn unopened(roots: Roots, env: Env, hook: Arc<dyn Fn() -> store::Hook + Send + Sync>) -> Pages {
         let pid = (env.ppid)();
-        let disc = Disc { proven: Some(Proven { pid, profile: None, generation: 1, record: "test".into() }), ..Disc::default() };
+        let disc = Disc {
+            proven: Some(Proven { pid, profile: None, generation: 1, boot_id: String::new(), record: "test".into() }),
+            ..Disc::default()
+        };
         let shared = Arc::new(Shared::new(roots, env, disc, Own::default()));
         *shared.probe.hook.lock().expect("probe") = Some(hook);
         Pages { shared, closed: None, started: true, rate: Rate::default() }

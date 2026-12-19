@@ -22,6 +22,8 @@ mod chats;
 #[cfg(unix)]
 mod page;
 mod rpc;
+#[cfg(unix)]
+mod sock;
 mod tool;
 
 use std::io;
