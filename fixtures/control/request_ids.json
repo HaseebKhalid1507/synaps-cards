@@ -1,0 +1,257 @@
+{
+  "about": "docs/control.md §3.6: request ids and the relay's first check against `now`, its host's boot tag and boot clock in ms. `verdict` is written by scripts/oracle_control.py.",
+  "cases": [
+    {
+      "about": "minted a minute ago, 32 hex of randomness",
+      "id": "r1-9c41d2e0-5843210-7f3a0c11d2e94b5a8c6f1e2d3b4a5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "ok"
+    },
+    {
+      "about": "16 hex of randomness, the least (64 bits)",
+      "id": "r1-9c41d2e0-5843210-7f3a0c11d2e94b5a",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "ok"
+    },
+    {
+      "about": "15 hex of randomness: under 64 bits",
+      "id": "r1-9c41d2e0-5843210-7f3a0c11d2e94b5",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "bad_request"
+    },
+    {
+      "about": "33 hex of randomness: past the grammar",
+      "id": "r1-9c41d2e0-5843210-7f3a0c11d2e94b5a8c6f1e2d3b4a59600",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "bad_request"
+    },
+    {
+      "about": "an odd count of hex digits is fine",
+      "id": "r1-9c41d2e0-5843210-7f3a0c11d2e94b5aa",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "ok"
+    },
+    {
+      "about": "minted this very ms",
+      "id": "r1-9c41d2e0-5903210-7f3a0c11d2e94b5a8c6f1e2d3b4a5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "ok"
+    },
+    {
+      "about": "1 ms from the future",
+      "id": "r1-9c41d2e0-5903211-7f3a0c11d2e94b5a8c6f1e2d3b4a5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "bad_request"
+    },
+    {
+      "about": "from the future, far",
+      "id": "r1-9c41d2e0-18446744073709551615-7f3a0c11d2e94b5a8c6f1e2d3b4a5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "bad_request"
+    },
+    {
+      "about": "1 ms short of H",
+      "id": "r1-9c41d2e0-1000-7f3a0c11d2e94b5a8c6f1e2d3b4a5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 900999
+      },
+      "verdict": "ok"
+    },
+    {
+      "about": "exactly H: expired",
+      "id": "r1-9c41d2e0-1000-7f3a0c11d2e94b5a8c6f1e2d3b4a5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 901000
+      },
+      "verdict": "unknown_outcome: expired"
+    },
+    {
+      "about": "an hour old",
+      "id": "r1-9c41d2e0-1000-7f3a0c11d2e94b5a8c6f1e2d3b4a5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 3601000
+      },
+      "verdict": "unknown_outcome: expired"
+    },
+    {
+      "about": "another boot",
+      "id": "r1-0badb007-5843210-7f3a0c11d2e94b5a8c6f1e2d3b4a5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "unknown_outcome: expired"
+    },
+    {
+      "about": "another boot, and from the future on this one's clock",
+      "id": "r1-0badb007-5903215-7f3a0c11d2e94b5a8c6f1e2d3b4a5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "unknown_outcome: expired"
+    },
+    {
+      "about": "ms 0, on a clock at 0",
+      "id": "r1-9c41d2e0-0-7f3a0c11d2e94b5a8c6f1e2d3b4a5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 0
+      },
+      "verdict": "ok"
+    },
+    {
+      "about": "ms with a leading zero",
+      "id": "r1-9c41d2e0-05843210-7f3a0c11d2e94b5a8c6f1e2d3b4a5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "bad_request"
+    },
+    {
+      "about": "ms past u64",
+      "id": "r1-9c41d2e0-18446744073709551616-7f3a0c11d2e94b5a8c6f1e2d3b4a5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "bad_request"
+    },
+    {
+      "about": "ms of 21 digits",
+      "id": "r1-9c41d2e0-100000000000000000000-7f3a0c11d2e94b5a8c6f1e2d3b4a5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "bad_request"
+    },
+    {
+      "about": "u64::MAX ms, on a clock there",
+      "id": "r1-9c41d2e0-18446744073709551615-7f3a0c11d2e94b5a8c6f1e2d3b4a5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 18446744073709551615
+      },
+      "verdict": "ok"
+    },
+    {
+      "about": "an empty ms",
+      "id": "r1-9c41d2e0--7f3a0c11d2e94b5a8c6f1e2d3b4a5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "bad_request"
+    },
+    {
+      "about": "capital hex in the boot",
+      "id": "r1-9C41D2E0-5843210-7f3a0c11d2e94b5a8c6f1e2d3b4a5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "bad_request"
+    },
+    {
+      "about": "capital hex in the random part",
+      "id": "r1-9c41d2e0-5843210-7F3A0C11D2E94B5A8C6F1E2D3B4A5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "bad_request"
+    },
+    {
+      "about": "a boot of 7 hex",
+      "id": "r1-9c41d2e-5843210-7f3a0c11d2e94b5a8c6f1e2d3b4a5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "bad_request"
+    },
+    {
+      "about": "another version",
+      "id": "r2-9c41d2e0-5843210-7f3a0c11d2e94b5a8c6f1e2d3b4a5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "bad_request"
+    },
+    {
+      "about": "no prefix",
+      "id": "9c41d2e0-5843210-7f3a0c11d2e94b5a8c6f1e2d3b4a5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "bad_request"
+    },
+    {
+      "about": "a part too many",
+      "id": "r1-9c41d2e0-5843210-7f3a0c11d2e94b5a8c6f1e2d3b4a5960-00",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "bad_request"
+    },
+    {
+      "about": "a sign on the ms",
+      "id": "r1-9c41d2e0-+5843210-7f3a0c11d2e94b5a8c6f1e2d3b4a5960",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "bad_request"
+    },
+    {
+      "about": "a space after",
+      "id": "r1-9c41d2e0-5843210-7f3a0c11d2e94b5a8c6f1e2d3b4a5960 ",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "bad_request"
+    },
+    {
+      "about": "empty",
+      "id": "",
+      "now": {
+        "boot": "9c41d2e0",
+        "ms": 5903210
+      },
+      "verdict": "bad_request"
+    }
+  ]
+}

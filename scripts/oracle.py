@@ -15,7 +15,10 @@ on:
   fields cut to the 1 KiB cap, the trailer (`fixtures/results.json`).
 
 And the blocks corpus (`fixtures/blocks/`, docs/blocks.md v1.3) from
-`scripts/oracle_blocks.py`, a second implementation of `cards_spec::block`.
+`scripts/oracle_blocks.py`, a second implementation of `cards_spec::block`;
+and app control's (`fixtures/control/`, docs/control.md v4.1) from
+`scripts/oracle_control.py`: the code↔exit table, the request id's grammar
+and check, and an attempt's `op`.
 
 The `doc` of each fixture is the C1 corpus's (normalization is not
 reimplemented here; cards-spec's output is checked against it directly).
@@ -28,6 +31,7 @@ import unicodedata
 from pathlib import Path
 
 import oracle_blocks
+import oracle_control
 
 ROOT = Path(__file__).resolve().parent.parent
 FIX = ROOT / "fixtures"
@@ -262,8 +266,9 @@ def main():
             stale.append(path.relative_to(ROOT))
             if not check:
                 path.write_text(after)
-    for path in oracle_blocks.files():
-        before, after = oracle_blocks.fill(path, dump)
+    for path in oracle_blocks.files() + oracle_control.files():
+        oracle = oracle_blocks if path.parent.name == "blocks" else oracle_control
+        before, after = oracle.fill(path, dump)
         if after != before:
             stale.append(path.relative_to(ROOT))
             if not check:

@@ -1,0 +1,149 @@
+{
+  "about": "docs/control.md §3.6: an attempt's op. `preimage` and `op` are written by scripts/oracle_control.py.",
+  "cases": [
+    {
+      "about": "a split, no target",
+      "cmd": "pane.split",
+      "args": {
+        "side": "right"
+      },
+      "preimage": "control/op/1\u0000pane.split\u0000{\"side\":\"right\"}\u0000\u0000{}",
+      "op": "c6fc846a31a46462cc8954394b6ad4cf"
+    },
+    {
+      "about": "the same args in another order are one op",
+      "cmd": "session.open",
+      "args": {
+        "chat": "zero-17664",
+        "split": "right"
+      },
+      "preimage": "control/op/1\u0000session.open\u0000{\"chat\":\"zero-17664\",\"split\":\"right\"}\u0000\u0000{}",
+      "op": "896e76efc14eb717272e5ec56d9456bd"
+    },
+    {
+      "about": "(its twin)",
+      "cmd": "session.open",
+      "args": {
+        "split": "right",
+        "chat": "zero-17664"
+      },
+      "preimage": "control/op/1\u0000session.open\u0000{\"chat\":\"zero-17664\",\"split\":\"right\"}\u0000\u0000{}",
+      "op": "896e76efc14eb717272e5ec56d9456bd"
+    },
+    {
+      "about": "if_rev is in it",
+      "cmd": "tab.show",
+      "args": {
+        "tab": "t7"
+      },
+      "if_rev": 418,
+      "preimage": "control/op/1\u0000tab.show\u0000{\"tab\":\"t7\"}\u0000418\u0000{}",
+      "op": "3b16a5c32fa92902056a58be95697f30"
+    },
+    {
+      "about": "if_rev 0 is not none",
+      "cmd": "tab.show",
+      "args": {
+        "tab": "t7"
+      },
+      "if_rev": 0,
+      "preimage": "control/op/1\u0000tab.show\u0000{\"tab\":\"t7\"}\u00000\u0000{}",
+      "op": "b4b137468d34134cb3572e59d0a4a491"
+    },
+    {
+      "about": "a desk named in full is its hex",
+      "cmd": "pane.split",
+      "args": {
+        "side": "right"
+      },
+      "target": {
+        "desk": "desktop-3fa91c0d5e6f708192a3b4c5d6e7f801",
+        "window": "w1",
+        "pane": "p2"
+      },
+      "preimage": "control/op/1\u0000pane.split\u0000{\"side\":\"right\"}\u0000\u0000{\"desk\":\"3fa91c0d5e6f708192a3b4c5d6e7f801\",\"window\":\"w1\",\"pane\":\"p2\"}",
+      "op": "db5e4ea141267f6cd4e354ec0197863d"
+    },
+    {
+      "about": "a desk by its prefix",
+      "cmd": "pane.split",
+      "args": {
+        "side": "right"
+      },
+      "target": {
+        "desk": "3fa91c",
+        "window": "w1",
+        "pane": "p2"
+      },
+      "preimage": "control/op/1\u0000pane.split\u0000{\"side\":\"right\"}\u0000\u0000{\"desk\":\"3fa91c\",\"window\":\"w1\",\"pane\":\"p2\"}",
+      "op": "c200a493d4fc5f2e9b0f9d060d54d8c2"
+    },
+    {
+      "about": "(desktop- and the same prefix)",
+      "cmd": "pane.split",
+      "args": {
+        "side": "right"
+      },
+      "target": {
+        "desk": "desktop-3fa91c",
+        "window": "w1",
+        "pane": "p2"
+      },
+      "preimage": "control/op/1\u0000pane.split\u0000{\"side\":\"right\"}\u0000\u0000{\"desk\":\"3fa91c\",\"window\":\"w1\",\"pane\":\"p2\"}",
+      "op": "c200a493d4fc5f2e9b0f9d060d54d8c2"
+    },
+    {
+      "about": "a host, a tab relative",
+      "cmd": "tab.show",
+      "target": {
+        "desk": "bella",
+        "pane": "p3",
+        "tab": "nth:2"
+      },
+      "preimage": "control/op/1\u0000tab.show\u0000{}\u0000\u0000{\"desk\":\"bella\",\"pane\":\"p3\",\"tab\":\"nth:2\"}",
+      "op": "6a825e96448a57cfed79dc8fee86829e"
+    },
+    {
+      "about": "--showing",
+      "cmd": "scroll.to",
+      "args": {
+        "to": "bottom"
+      },
+      "target": {
+        "showing": "zero-17664",
+        "pane": "p4"
+      },
+      "preimage": "control/op/1\u0000scroll.to\u0000{\"to\":\"bottom\"}\u0000\u0000{\"pane\":\"p4\",\"showing\":\"zero-17664\"}",
+      "op": "498f1feaa9a358534e885e3e85123fd8"
+    },
+    {
+      "about": "a read, args nested and unicode",
+      "cmd": "log",
+      "args": {
+        "last": 20,
+        "filter": {
+          "z": [
+            1,
+            2
+          ],
+          "a": "é \u2028 \"q\" \\ \u0001"
+        }
+      },
+      "preimage": "control/op/1\u0000log\u0000{\"filter\":{\"a\":\"é \u2028 \\\"q\\\" \\\\ \\u0001\",\"z\":[1,2]},\"last\":20}\u0000\u0000{}",
+      "op": "12a6266fe957dff9f16947f0964100d8"
+    },
+    {
+      "about": "no args is {}",
+      "cmd": "state",
+      "preimage": "control/op/1\u0000state\u0000{}\u0000\u0000{}",
+      "op": "e2d4479549a07c5a519b604b6921e381"
+    },
+    {
+      "about": "(args {} given)",
+      "cmd": "state",
+      "args": {},
+      "preimage": "control/op/1\u0000state\u0000{}\u0000\u0000{}",
+      "op": "e2d4479549a07c5a519b604b6921e381"
+    }
+  ]
+}

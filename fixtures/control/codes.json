@@ -1,0 +1,207 @@
+{
+  "about": "docs/control.md §1.4 and §3.5: each code, its exit, and its reasons. Written by scripts/oracle_control.py.",
+  "exit_ok": 0,
+  "exit_no_lane": 3,
+  "codes": [
+    {
+      "code": "bad_request",
+      "exit": 2,
+      "reason_key": "why",
+      "why": [],
+      "why_required": false
+    },
+    {
+      "code": "bad_params",
+      "exit": 2,
+      "reason_key": "why",
+      "why": [],
+      "why_required": false
+    },
+    {
+      "code": "unknown_method",
+      "exit": 2,
+      "reason_key": "why",
+      "why": [],
+      "why_required": false
+    },
+    {
+      "code": "too_large",
+      "exit": 2,
+      "reason_key": "why",
+      "why": [],
+      "why_required": false
+    },
+    {
+      "code": "ambiguous",
+      "exit": 2,
+      "reason_key": "why",
+      "why": [],
+      "why_required": false
+    },
+    {
+      "code": "conflict",
+      "exit": 2,
+      "reason_key": "why",
+      "why": [],
+      "why_required": false
+    },
+    {
+      "code": "no_desk",
+      "exit": 3,
+      "reason_key": "why",
+      "why": [],
+      "why_required": false
+    },
+    {
+      "code": "unavailable",
+      "exit": 3,
+      "reason_key": "why",
+      "why": [],
+      "why_required": false
+    },
+    {
+      "code": "wrong_daemon",
+      "exit": 3,
+      "reason_key": "why",
+      "why": [],
+      "why_required": false
+    },
+    {
+      "code": "duplicate",
+      "exit": 3,
+      "reason_key": "why",
+      "why": [],
+      "why_required": false
+    },
+    {
+      "code": "not_allowed",
+      "exit": 4,
+      "reason_key": "why",
+      "why": [
+        "user_only",
+        "off",
+        "stopped",
+        "grant_ended",
+        "focused_pane",
+        "id_predates_grant"
+      ],
+      "why_required": true
+    },
+    {
+      "code": "stale",
+      "exit": 5,
+      "reason_key": "why",
+      "why": [],
+      "why_required": false
+    },
+    {
+      "code": "busy",
+      "exit": 6,
+      "reason_key": "why",
+      "why": [
+        "needs_you",
+        "unsent_text",
+        "gesture",
+        "pointer",
+        "attaching",
+        "restoring",
+        "no_room",
+        "fold"
+      ],
+      "why_required": true
+    },
+    {
+      "code": "in_progress",
+      "exit": 6,
+      "reason_key": "why",
+      "why": [],
+      "why_required": false
+    },
+    {
+      "code": "rate_limited",
+      "exit": 7,
+      "reason_key": "why",
+      "why": [],
+      "why_required": false
+    },
+    {
+      "code": "overloaded",
+      "exit": 7,
+      "reason_key": "why",
+      "why": [],
+      "why_required": false
+    },
+    {
+      "code": "not_found",
+      "exit": 8,
+      "reason_key": "why",
+      "why": [],
+      "why_required": false
+    },
+    {
+      "code": "unsupported",
+      "exit": 9,
+      "reason_key": "why",
+      "why": [
+        "not_live",
+        "reveals_not_live",
+        "phase"
+      ],
+      "why_required": true
+    },
+    {
+      "code": "protocol",
+      "exit": 9,
+      "reason_key": "why",
+      "why": [],
+      "why_required": false
+    },
+    {
+      "code": "full",
+      "exit": 1,
+      "reason_key": "why",
+      "why": [
+        "attachments"
+      ],
+      "why_required": false
+    },
+    {
+      "code": "internal",
+      "exit": 1,
+      "reason_key": "why",
+      "why": [],
+      "why_required": false
+    },
+    {
+      "code": "cancelled",
+      "exit": 11,
+      "reason_key": "why",
+      "why": [
+        "deadline",
+        "disconnected",
+        "stopped",
+        "grant_ended"
+      ],
+      "why_required": true
+    },
+    {
+      "code": "timeout",
+      "exit": 10,
+      "reason_key": "why",
+      "why": [],
+      "why_required": false
+    },
+    {
+      "code": "unknown_outcome",
+      "exit": 10,
+      "reason_key": "detail",
+      "why": [
+        "expired",
+        "desk_gone",
+        "relay_restarted",
+        "several_desks"
+      ],
+      "why_required": true
+    }
+  ]
+}
