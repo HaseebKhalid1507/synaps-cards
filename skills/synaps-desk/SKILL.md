@@ -49,7 +49,7 @@ A retry is the **same call**: the same id, command, args, `--if-rev` and target 
 | 6 | `busy`, `in_progress` (`why` says) | it waited `--wait` and didn't run; try later with the same id |
 | 7 | `rate_limited`, `overloaded` | wait (`retry_ms` if given), then resend the same id |
 | 8 | `not_found` | the target is gone: read `state` |
-| 9 | `unsupported`, `protocol` | not live, not in this version, or the CLI and relay disagree |
+| 9 | `unsupported`, `protocol` | not live, not in this version, split panes off in that window (`split_off`: ask the user), or the CLI and relay disagree |
 | 10 | `timeout`, `unknown_outcome` | it may have run: read `state` and `log --request-id`, then resend the same id where `detail` allows (`several_desks`: add `--desk`) |
 | 11 | `cancelled` | `deadline`, `disconnected`: resend the same id; `stopped`, `grant_ended`: the user stopped it, don't retry |
 

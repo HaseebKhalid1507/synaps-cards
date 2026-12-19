@@ -133,6 +133,22 @@ fn faults_take_only_their_codes_reasons() {
     }
 }
 
+/// Shady's ruling on desk #218: split panes off in a window's settings is
+/// `unsupported: split_off`, exit 9, and a desk's reply carrying it parses.
+/// Not `busy`: `--wait` doesn't outlast a setting.
+#[test]
+fn split_off_is_unsupporteds_reason() {
+    let w = Why::parse("split_off").expect("a reason");
+    let f = Fault::new(Code::Unsupported, Some(w)).expect("unsupported's");
+    assert_eq!((f.exit(), f.to_string()), (9, "unsupported: split_off".to_string()));
+    assert_eq!(Fault::new(Code::Busy, Some(w)), None);
+    let line = br#"{"id":7,"error":{"code":"unsupported","message":"split panes are off in this window","why":"split_off"}}"#;
+    match frame::Frame::parse(line) {
+        Ok(frame::Frame::Reply { id: 7, outcome: Err(e) }) => assert_eq!(e.fault, f),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn the_limits_are_the_designs() {
     assert_eq!(FRAME_MAX, 65_536);
