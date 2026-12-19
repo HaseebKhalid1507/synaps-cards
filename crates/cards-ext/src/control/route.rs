@@ -111,11 +111,9 @@ struct Key {
 impl Key {
     fn of(id: &RequestId) -> Key {
         let hex = id.as_str().rsplit('-').next().unwrap_or("");
-        let mut rand = [0u8; 16];
-        for (i, b) in hex.bytes().take(32).enumerate() {
-            let v = (b as char).to_digit(16).unwrap_or(0) as u8;
-            rand[i / 2] |= if i % 2 == 0 { v << 4 } else { v };
-        }
+        // 16 to 32 hex (the grammar's), so it fits; with its length, the
+        // whole text.
+        let rand = u128::from_str_radix(hex, 16).unwrap_or(0).to_be_bytes();
         Key { ms: id.ms(), len: hex.len() as u8, rand }
     }
 
@@ -251,11 +249,6 @@ impl Router {
             })
             .collect();
         Desks { desks }
-    }
-
-    /// Whether `conn` is a desk past its first summary.
-    pub fn is_ready(&self, conn: Conn) -> bool {
-        self.desks.get(&conn).is_some_and(Desk::ready)
     }
 
     /// The routes held now.

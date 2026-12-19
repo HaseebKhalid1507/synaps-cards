@@ -185,7 +185,8 @@ struct Fanout {
     call: Call,
     asked: Vec<Conn>,
     answers: Vec<(Conn, Option<Held>)>,
-    started: Instant,
+    /// On the relay's clock (§3.6's), whose ms the deadline is spent in.
+    started: u64,
     timer: Option<Key>,
 }
 
@@ -334,6 +335,13 @@ impl Lane {
     pub fn wakes(&self) -> usize {
         self.shared.wakes.load(Ordering::SeqCst)
     }
+}
+
+/// A number no call, question, ping or fan-out has had.
+fn fresh(st: &mut State) -> u64 {
+    let id = st.next_id;
+    st.next_id += 1;
+    id
 }
 
 /// Add a timer entry; the timer thread is woken to see it.
@@ -817,13 +825,18 @@ fn dispatch(s: &Arc<Shared>, st: &mut State, cli: Conn, cli_id: u64, call: Call,
         Go::Refuse(f) => fail(s, st, cli, Some(cli_id), &f),
         Go::Desk { conn, route } => forward(s, st, cli, cli_id, &call, conn, route, call.deadline_ms),
         Go::Seen(asked) => {
-            let fid = st.next_id;
-            st.next_id += 1;
-            let mut fan =
-                Fanout { cli, cli_id, call: call.clone(), asked: asked.clone(), answers: Vec::new(), started: Instant::now(), timer: None };
+            let fid = fresh(st);
+            let mut fan = Fanout {
+                cli,
+                cli_id,
+                call: call.clone(),
+                asked: asked.clone(),
+                answers: Vec::new(),
+                started: (s.cfg.clock)().ms,
+                timer: None,
+            };
             for d in &asked {
-                let id = st.next_id;
-                st.next_id += 1;
+                let id = fresh(st);
                 if send(s, st, *d, frame::request(id, Method::DeskSeen, &DeskSeen { request_id: call.request_id.clone() })) {
                     st.asks.insert(id, Ask::Seen { fid, desk: *d });
                 } else {
@@ -849,8 +862,7 @@ fn dispatch(s: &Arc<Shared>, st: &mut State, cli: Conn, cli_id: u64, call: Call,
 /// `routed`, then its waiter; a desk that can't take it refuses it.
 #[allow(clippy::too_many_arguments)]
 fn forward(s: &Shared, st: &mut State, cli: Conn, cli_id: u64, call: &Call, desk: Conn, route: Route, deadline_ms: u64) {
-    let id = st.next_id;
-    st.next_id += 1;
+    let id = fresh(st);
     let pid = st.peers.get(&cli).and_then(|p| p.pid);
     let dc = DeskCall::of(call, route.window, route.grant, deadline_ms, pid);
     if !send(s, st, desk, frame::request(id, Method::DeskCall, &dc)) {
@@ -871,7 +883,7 @@ fn settle(s: &Shared, st: &mut State, fid: u64) {
     disarm(st, fan.timer);
     let now = (s.cfg.clock)();
     let go = st.router.seen(&fan.call, &fan.answers, now);
-    let spent = u64::try_from(fan.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let spent = now.ms.saturating_sub(fan.started);
     match go {
         Go::Desk { conn, route } => match fan.call.deadline_ms.checked_sub(spent).filter(|left| *left > 0) {
             Some(left) => forward(s, st, fan.cli, fan.cli_id, &fan.call, conn, route, left),
@@ -918,7 +930,8 @@ fn desk_frame(s: &Arc<Shared>, conn: Conn, f: Frame) -> bool {
                 let now = (s.cfg.clock)();
                 st.router.desk_summary(conn, sum, now).map_err(|f| f.message)
             });
-            if ok.is_ok() && st.router.is_ready(conn) {
+            // A summary taken is a desk's first or later one: it's ready.
+            if ok.is_ok() {
                 through(&mut st, conn);
             }
             ok.is_ok()
@@ -983,8 +996,7 @@ fn ping(s: &Arc<Shared>, st: &mut State, old: Conn) {
     if st.asks.values().any(|a| matches!(a, Ask::Ping { old: o, .. } if *o == old)) {
         return;
     }
-    let id = st.next_id;
-    st.next_id += 1;
+    let id = fresh(st);
     let mut r = [0u8; 16];
     sys::random(&mut r);
     let probe = RequestId::mint((s.cfg.clock)(), r);

@@ -255,8 +255,14 @@ mod unix {
         end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or(Lost::Timeout)
     }
 
-    fn timed_out(e: &std::io::Error) -> bool {
-        matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+    /// What an I/O error means here: try again (`None`, a signal), the
+    /// deadline, or the connection lost.
+    fn lost(e: std::io::Error) -> Option<Lost> {
+        match e.kind() {
+            std::io::ErrorKind::Interrupted => None,
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => Some(Lost::Timeout),
+            _ => Some(Lost::Closed(e.to_string())),
+        }
     }
 
     impl Lane {
@@ -268,40 +274,42 @@ mod unix {
                 match self.s.write(&line[at..]) {
                     Ok(0) => return Err(Lost::Closed("closed".into())),
                     Ok(n) => at += n,
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(e) if timed_out(&e) => return Err(Lost::Timeout),
-                    Err(e) => return Err(Lost::Closed(e.to_string())),
+                    Err(e) => {
+                        if let Some(l) = lost(e) {
+                            return Err(l);
+                        }
+                    }
                 }
             }
             Ok(())
         }
 
-        /// The next line by `end`, without its newline; one past
-        /// [`FRAME_MAX`] with it is `protocol`, unread past that.
+        /// The next line by `end`, without its newline. The buffer holds at
+        /// most [`FRAME_MAX`] bytes: that many with no newline is a line
+        /// past a frame, `protocol`, and nothing more is read.
         fn line(&mut self, end: Instant) -> Result<Vec<u8>, Lost> {
             loop {
                 if let Some(i) = self.buf.iter().position(|b| *b == b'\n') {
-                    if i + 1 > FRAME_MAX {
-                        return Err(Lost::Protocol(format!("a line past {FRAME_MAX} bytes")));
-                    }
                     let mut l: Vec<u8> = self.buf.drain(..=i).collect();
                     l.pop();
                     return Ok(l);
                 }
-                if self.buf.len() >= FRAME_MAX {
+                if self.buf.len() == FRAME_MAX {
                     return Err(Lost::Protocol(format!("a line past {FRAME_MAX} bytes")));
                 }
                 // macOS refuses a timeout on a socket its peer has closed
                 // (EINVAL); what is buffered is still read.
                 let _ = self.s.set_read_timeout(Some(left(end)?));
                 let mut chunk = [0u8; 8192];
-                let room = (FRAME_MAX + 1 - self.buf.len()).min(chunk.len());
+                let room = (FRAME_MAX - self.buf.len()).min(chunk.len());
                 match self.s.read(&mut chunk[..room]) {
                     Ok(0) => return Err(Lost::Closed("closed".into())),
                     Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(e) if timed_out(&e) => return Err(Lost::Timeout),
-                    Err(e) => return Err(Lost::Closed(e.to_string())),
+                    Err(e) => {
+                        if let Some(l) = lost(e) {
+                            return Err(l);
+                        }
+                    }
                 }
             }
         }
