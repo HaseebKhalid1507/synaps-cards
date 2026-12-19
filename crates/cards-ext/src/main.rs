@@ -19,6 +19,7 @@
 
 mod block;
 mod chats;
+mod control;
 #[cfg(unix)]
 mod page;
 mod rpc;

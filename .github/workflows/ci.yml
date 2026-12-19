@@ -69,3 +69,25 @@ jobs:
           bash scripts/setup.sh
           command=$(python3 -c "import json; print(json.load(open('.synaps-plugin/plugin.json'))['extension']['command'])")
           test "$command" = target/release/cards-ext && test -x "$command"
+
+  # docs/control.md §3.6, §6: the request id's clock on macOS, on the
+  # deployed API (kern.boottime and CLOCK_MONOTONIC, which counts sleep),
+  # and the CLI's id minted from it. A hosted runner can't sleep or set its
+  # wall clock, so those two stay with the desk's manual macOS runs.
+  clock-canary-macos:
+    name: macos-latest (the clock canary)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (rust-toolchain.toml)
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: The clock canary, and the CLI's ids
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p cards-ext --locked --bin cards-ext control::tests:: 2>&1 | tee canary.log
+          cargo test -p cards-ext --locked --bin synaps-desk 2>&1 | tee -a canary.log
+          grep -qE '^test control::tests::the_clock_canary \.\.\. ok' canary.log
+          grep -qE '^test tests::unix::a_minted_id_is_this_hosts_and_fresh \.\.\. ok' canary.log

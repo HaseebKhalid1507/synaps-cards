@@ -292,6 +292,8 @@ const CASES: &[(&str, fn())] = &[
     ("pinned_daemon", pinned_daemon),
     ("e1_producer", e1_producer),
     ("e1_recovery_by_a_mode", e1_recovery_by_a_mode),
+    ("control_family_1_relay_side", control_family_1_relay_side),
+    ("control_off_binds_nothing", control_off_binds_nothing),
 ];
 
 const HEAVY: &[(&str, fn())] = &[
@@ -1547,7 +1549,7 @@ fn daemon(plan_path: &Path) {
             let r = request(
                 kids[k as usize].as_mut().unwrap(),
                 "initialize",
-                init_params(plan["plugin_root"].as_str().unwrap(), json!({ "pages": true })),
+                init_params(plan["plugin_root"].as_str().unwrap(), step.get("config").cloned().unwrap_or(json!({ "pages": true }))),
             );
             log.ev(json!({ "ev": "init", "child": k, "ms": t.elapsed().as_millis() as u64, "result": r }));
         } else if let Some(k) = step.get("call").and_then(Value::as_u64) {
@@ -1697,4 +1699,193 @@ fn daemon(plan_path: &Path) {
         let _ = h.kill();
         let _ = h.wait();
     }
+}
+
+// ── App control (docs/control.md, C1): family 1's relay side ─────────────
+
+const CLI: &str = env!("CARGO_BIN_EXE_synaps-desk");
+
+/// The parent on a plan, in the background: the case acts meanwhile.
+fn start(plan: &Value) -> Child {
+    let path = PathBuf::from(plan["home"].as_str().unwrap()).join("plan.json");
+    fs::write(&path, plan.to_string()).unwrap();
+    let me = std::env::current_exe().unwrap();
+    Command::new(me).arg("daemon").arg(&path).stdin(Stdio::null()).spawn().unwrap()
+}
+
+/// One `synaps-desk` process: its exit and its JSON.
+fn cli(sock: &Path, args: &[&str]) -> (i32, Value) {
+    let out = Command::new(CLI)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .arg("--socket")
+        .arg(sock)
+        .args(args)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    (out.status.code().unwrap_or(-1), serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text:?}")))
+}
+
+/// A desk played here, on the real relay.
+struct FakeDesk {
+    w: std::os::unix::net::UnixStream,
+    r: BufReader<std::os::unix::net::UnixStream>,
+}
+
+impl FakeDesk {
+    fn dial(sock: &Path, instance: &str, life: &Value) -> FakeDesk {
+        let s = std::os::unix::net::UnixStream::connect(sock).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut d = FakeDesk { w: s.try_clone().unwrap(), r: BufReader::new(s) };
+        d.send(&json!({ "id": 0, "method": "hello", "params": { "role": "desk", "protocol": 1 } }));
+        assert!(d.read()["result"]["relay_boot"].is_string());
+        d.send(
+            &json!({ "id": 1, "method": "desk.hello", "params": { "instance": instance, "host": "fake", "version": "0", "daemon": life } }),
+        );
+        assert_eq!(d.read(), json!({ "id": 1, "result": {} }));
+        d
+    }
+
+    fn summary(&mut self, grant: &str) {
+        self.send(
+            &json!({ "method": "desk.summary", "params": { "windows": [{ "id": "w1", "any": true, "grant": grant, "showing": [] }] } }),
+        );
+    }
+
+    fn send(&mut self, v: &Value) {
+        writeln!(self.w, "{v}").unwrap();
+    }
+
+    fn read(&mut self) -> Value {
+        let mut line = String::new();
+        assert!(self.r.read_line(&mut line).unwrap() > 0, "the relay closed the desk");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    /// Answer the next `desk.call` in another thread, as `answer` says;
+    /// what it was.
+    fn answer(mut self, answer: Value) -> std::thread::JoinHandle<(FakeDesk, Value)> {
+        std::thread::spawn(move || {
+            let call = self.read();
+            assert_eq!(call["method"], "desk.call", "{call}");
+            let mut a = answer;
+            a["id"] = call["id"].clone();
+            if !a.get("error").is_some_and(|e| e.get("code").is_some()) && a.get("result").is_none() {
+                a = json!({ "id": call["id"], "result": { "request_id": call["params"]["request_id"], "result": { "pane": "p3" } } });
+            }
+            self.send(&a);
+            (self, call)
+        })
+    }
+}
+
+/// Family 1's relay side (§6), every attempt from its own `synaps-desk`
+/// process, against cards-ext under a parent that proves itself the
+/// daemon, and a desk played here: an id minted before the grant never
+/// runs; a call `cancelled: deadline` is resent under its id and reaches
+/// the same desk, window and grant; a resend naming another target is
+/// `conflict` at the relay; a desk gone with a call in flight is
+/// `desk_gone` until it is back; a CLI gone mid-call is withdrawn at the
+/// desk; no desk is `no_desk`, exit 3.
+fn control_family_1_relay_side() {
+    let home = Home::new("control1");
+    let sock = home.run().join("synaps-desk-control.sock");
+    let mut daemon = start(&plan(
+        &home,
+        vec![record(&home.run(), "daemon", None, "welcome")],
+        vec![json!({ "init": 0, "config": { "control": true } }), json!({ "at": 60_000 })],
+    ));
+    let t = Instant::now();
+    while fs::symlink_metadata(&sock).is_err() {
+        assert!(t.elapsed() < Duration::from_secs(15), "the relay never bound");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (code, v) = cli(&sock, &["state"]);
+    assert_eq!((code, v["error"]["code"].clone()), (3, json!("no_desk")), "{v}");
+    // An id minted while no window had Any.
+    let (_, early) = cli(&sock, &["request-id"]);
+    let early = early.as_str().unwrap().to_string();
+    std::thread::sleep(Duration::from_millis(5));
+    // The relay's welcome says the daemon a desk must match.
+    let life = {
+        let s = std::os::unix::net::UnixStream::connect(&sock).unwrap();
+        writeln!(&s, "{}", json!({ "id": 0, "method": "hello", "params": { "role": "cli", "protocol": 1 } })).unwrap();
+        let mut line = String::new();
+        BufReader::new(s).read_line(&mut line).unwrap();
+        let d = serde_json::from_str::<Value>(&line).unwrap()["result"]["daemon"].clone();
+        json!({ "boot_id": d["boot_id"], "generation": d["generation"], "pid": d["pid"] })
+    };
+    assert_eq!(life["boot_id"], "63abd944d0dc4b25", "proof.rs keeps the welcome's boot_id");
+    let instance = format!("desktop-{}", "3fa91c".repeat(5) + "00");
+    let grant = format!("g{}", "5e0c".repeat(4));
+    let mut desk = FakeDesk::dial(&sock, &instance, &life);
+    desk.summary(&grant);
+    std::thread::sleep(Duration::from_millis(200));
+    let (code, v) = cli(&sock, &["--request-id", &early, "pane", "split", "--side", "right"]);
+    assert_eq!((code, v["error"]["why"].clone()), (4, json!("id_predates_grant")), "{v}");
+    // Minted after the stamp: the first attempt is cancelled at its
+    // deadline, the resend runs, both on the pinned desk, window and grant.
+    let (_, rid) = cli(&sock, &["request-id"]);
+    let rid = rid.as_str().unwrap().to_string();
+    let h = desk.answer(json!({ "error": { "code": "cancelled", "message": "not admitted by its deadline", "why": "deadline" } }));
+    let (code, v) = cli(&sock, &["--request-id", &rid, "pane", "split", "--side", "right"]);
+    assert_eq!((code, v["error"]["why"].clone(), v["target"]["desk"].clone()), (11, json!("deadline"), json!(instance)), "{v}");
+    let (desk, first) = h.join().unwrap();
+    let h = desk.answer(json!({}));
+    let (code, v) = cli(&sock, &["--request-id", &rid, "pane", "split", "--side", "right"]);
+    assert_eq!((code, v["result"].clone()), (0, json!({ "pane": "p3" })), "{v}");
+    let (desk, second) = h.join().unwrap();
+    for k in ["request_id", "window", "grant", "cmd", "args"] {
+        assert_eq!(first["params"][k], second["params"][k], "{k}");
+    }
+    assert_eq!(second["params"]["request_id"], json!(rid));
+    // The same id naming another target: conflict, and no desk.call.
+    let (code, v) = cli(&sock, &["--request-id", &rid, "--window", "w2", "pane", "split", "--side", "right"]);
+    assert_eq!((code, v["error"]["code"].clone()), (2, json!("conflict")), "{v}");
+    // A desk gone with a call in flight; then back.
+    let (_, gone) = cli(&sock, &["request-id"]);
+    let gone = gone.as_str().unwrap().to_string();
+    let killer = std::thread::spawn(move || {
+        let mut desk = desk;
+        assert_eq!(desk.read()["method"], "desk.call");
+        drop(desk);
+    });
+    let (code, v) = cli(&sock, &["--request-id", &gone, "tab", "close", "t3"]);
+    assert_eq!((code, v["error"]["code"].clone(), v["error"]["detail"].clone()), (10, json!("unknown_outcome"), json!("desk_gone")), "{v}");
+    killer.join().unwrap();
+    let (code, v) = cli(&sock, &["--request-id", &gone, "tab", "close", "t3"]);
+    assert_eq!((code, v["error"]["detail"].clone()), (10, json!("desk_gone")), "{v}");
+    let mut desk = FakeDesk::dial(&sock, &instance, &life);
+    desk.summary(&grant);
+    std::thread::sleep(Duration::from_millis(200));
+    let h = desk.answer(json!({}));
+    let (code, _) = cli(&sock, &["--request-id", &gone, "tab", "close", "t3"]);
+    assert_eq!(code, 0, "back: the resend reaches it");
+    let (mut desk, _) = h.join().unwrap();
+    // A CLI gone mid-call: the desk is told, by id.
+    let (_, cut) = cli(&sock, &["request-id"]);
+    let cut = cut.as_str().unwrap().to_string();
+    let mut child =
+        Command::new(CLI).arg("--socket").arg(&sock).args(["--request-id", &cut, "pane", "split"]).stdout(Stdio::null()).spawn().unwrap();
+    let call = desk.read();
+    assert_eq!(call["params"]["request_id"], json!(cut));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(desk.read(), json!({ "method": "desk.cancel", "params": { "request_id": cut, "call": call["id"] } }));
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+}
+
+/// The setting off (its default): nothing is bound, and the CLI says so.
+fn control_off_binds_nothing() {
+    let home = Home::new("control0");
+    let sock = home.run().join("synaps-desk-control.sock");
+    let mut daemon =
+        start(&plan(&home, vec![record(&home.run(), "daemon", None, "welcome")], vec![json!({ "init": 0 }), json!({ "at": 4_000 })]));
+    std::thread::sleep(Duration::from_millis(3_000));
+    assert!(fs::symlink_metadata(&sock).is_err(), "bound with control off");
+    let (code, v) = cli(&sock, &["state"]);
+    assert_eq!((code, v["error"]["code"].clone()), (3, json!("unavailable")), "{v}");
+    let _ = daemon.wait();
 }
