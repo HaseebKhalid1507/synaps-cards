@@ -535,22 +535,22 @@ mod unix {
         assert_eq!((code, v["error"]["code"].clone()), (2, json!("too_large")), "not unavailable: never connected");
     }
 
-    /// A line one past a frame, its last bytes late: the CLI reads to a
-    /// frame and no further, so it's `protocol`, never a frame.
+    /// A line past a frame, its bytes arriving out of step with the reads:
+    /// the CLI reads to a frame and no further (`protocol` at once), never
+    /// on to its deadline.
     #[test]
-    fn a_line_one_past_a_frame_is_never_read_whole() {
+    fn a_line_past_a_frame_is_read_no_further() {
         let script: Vec<Box<dyn FnOnce(std::os::unix::net::UnixStream) + Send>> = vec![after_call(WELCOME, |w| {
             let head = r#"{"id":1,"result":{"pad":""#;
-            let tail = "\"}}";
-            let line = format!("{head}{}{tail}\n", "p".repeat(spec_frame_max() - head.len() - tail.len()));
-            assert_eq!(line.len(), spec_frame_max() + 1);
-            let _ = w.write_all(&line.as_bytes()[..spec_frame_max() - 6]);
+            let _ = w.write_all(format!("{head}{}", "p".repeat(spec_frame_max() - 6 - head.len())).as_bytes());
             std::thread::sleep(std::time::Duration::from_millis(300));
-            let _ = w.write_all(&line.as_bytes()[spec_frame_max() - 6..]);
+            let _ = w.write_all("p".repeat(8_000).as_bytes());
         })];
         let (sock, h) = played("onepast", script);
-        let (code, v) = run(&format!("--socket {} state", sock.display()));
+        let start = std::time::Instant::now();
+        let (code, v) = run(&format!("--socket {} --wait 0s --timeout 2s state", sock.display()));
         assert_eq!((code, v["error"]["code"].clone()), (9, json!("protocol")), "{v}");
+        assert!(start.elapsed() < std::time::Duration::from_millis(2_000), "at a frame, not at the deadline");
         h.join().unwrap();
     }
 
