@@ -1,7 +1,5 @@
 //! The CLI's words, flags and output (`docs/control.md` §3.5), apart from
 //! the socket: what a test can run without one.
-#![allow(unused, clippy::all)]
-// Red: every body is `todo!()` until the next commit.
 
 use cards_spec::control::code::{Code, Fault};
 use cards_spec::control::frame::{Call, Cmd, Failure};
@@ -52,22 +50,163 @@ const VALUED: [&str; 13] =
 /// (`--all`); `--args '{…}'` gives them typed. Positionals go into args as
 /// `_`, in order: the desk's registry names them.
 pub fn parse(argv: &[String]) -> Result<(Globals, Ask), String> {
-    todo!()
+    let mut g = Globals::default();
+    let mut words: Vec<String> = Vec::new();
+    let mut own: Map<String, Value> = Map::new();
+    let mut typed: Option<Map<String, Value>> = None;
+    let mut it = argv.iter().peekable();
+    while let Some(a) = it.next() {
+        let Some(flag) = a.strip_prefix("--") else {
+            words.push(a.clone());
+            continue;
+        };
+        if flag.is_empty() {
+            words.extend(it.by_ref().cloned());
+            break;
+        }
+        let (name, inline) = match flag.split_once('=') {
+            Some((n, v)) => (n, Some(v.to_string())),
+            None => (flag, None),
+        };
+        match name {
+            "help" => return Ok((g, Ask::Help(None))),
+            "human" => {
+                g.human = true;
+                continue;
+            }
+            _ => {}
+        }
+        let value = |it: &mut std::iter::Peekable<std::slice::Iter<String>>| -> Option<String> {
+            inline.clone().or_else(|| if it.peek().is_some_and(|n| !n.starts_with("--")) { it.next().cloned() } else { None })
+        };
+        if VALUED.contains(&name) {
+            let v = value(&mut it).ok_or_else(|| format!("--{name} takes a value"))?;
+            let slot = match name {
+                "desk" => &mut g.desk,
+                "window" => &mut g.window,
+                "pane" => &mut g.pane,
+                "tab" => &mut g.tab,
+                "target" => &mut g.target,
+                "showing" => &mut g.showing,
+                "request-id" => &mut g.request_id,
+                "profile" => &mut g.profile,
+                "socket" => &mut g.socket,
+                "if-rev" => {
+                    g.if_rev = Some(v.parse().map_err(|_| format!("--if-rev {v:?} isn't a revision"))?);
+                    continue;
+                }
+                "wait" => {
+                    g.wait_ms = Some(duration(&v)?);
+                    continue;
+                }
+                "timeout" => {
+                    g.timeout_ms = Some(duration(&v)?);
+                    continue;
+                }
+                _ => {
+                    match serde_json::from_str::<Value>(&v) {
+                        Ok(Value::Object(m)) if typed.is_none() => typed = Some(m),
+                        Ok(Value::Object(_)) => return Err("--args is given once".into()),
+                        _ => return Err("--args takes a JSON object".into()),
+                    }
+                    continue;
+                }
+            };
+            if slot.replace(v).is_some() {
+                return Err(format!("--{name} is given once"));
+            }
+            continue;
+        }
+        let key = name.replace('-', "_");
+        let v = value(&mut it).map(Value::String).unwrap_or(Value::Bool(true));
+        if own.insert(key, v).is_some() {
+            return Err(format!("--{name} is given once"));
+        }
+    }
+    let ask = ask(&words, &mut g, own, typed)?;
+    Ok((g, ask))
 }
 
 fn ask(words: &[String], g: &mut Globals, own: Map<String, Value>, typed: Option<Map<String, Value>>) -> Result<Ask, String> {
-    todo!()
+    let Some(first) = words.first() else { return Ok(Ask::Help(None)) };
+    let lone = |a: Ask| if words.len() == 1 { Ok(a) } else { Err(format!("{first} takes no words after it")) };
+    match first.as_str() {
+        "request-id" => return lone(Ask::RequestId),
+        "info" => return lone(Ask::Info),
+        "watch" => return lone(Ask::Watch),
+        "help" => return Ok(Ask::Help(words.get(1).cloned())),
+        _ => {}
+    }
+    // The reads are one word; every other command is a noun and a verb.
+    let (cmd, rest) = match first.as_str() {
+        "state" | "commands" | "log" => (first.clone(), &words[1..]),
+        _ => match words.get(1) {
+            Some(verb) => (format!("{first}.{verb}"), &words[2..]),
+            None => return Err(format!("{first}: a noun takes a verb (synaps-desk --help)")),
+        },
+    };
+    Cmd::parse(&cmd).ok_or_else(|| format!("{cmd:?} isn't a command"))?;
+    let mut args = typed.unwrap_or_default();
+    for (k, v) in own {
+        if args.insert(k.clone(), v).is_some() {
+            return Err(format!("{k} is in --args and given as a flag"));
+        }
+    }
+    // `log --request-id ID` reads that id's entries: reads are never
+    // reserved, so the read's own id is a fresh one.
+    if cmd == "log"
+        && let Some(id) = g.request_id.take()
+    {
+        args.insert("request_id".into(), Value::String(id));
+    }
+    if !rest.is_empty() {
+        if args.contains_key("_") {
+            return Err("positionals and --args' \"_\" both".into());
+        }
+        args.insert("_".into(), json!(rest));
+    }
+    Ok(Ask::Call { cmd, args })
 }
 
 /// `5s`, `500ms`, `2m`; a bare number is seconds.
 pub fn duration(s: &str) -> Result<u64, String> {
-    todo!()
+    let bad = || format!("{s:?} isn't a duration (5s, 500ms, 2m)");
+    let (n, unit) = match s.find(|c: char| !c.is_ascii_digit()) {
+        Some(i) => s.split_at(i),
+        None => (s, "s"),
+    };
+    let n: u64 = n.parse().map_err(|_| bad())?;
+    let per = match unit {
+        "ms" => 1,
+        "s" => 1_000,
+        "m" => 60_000,
+        _ => return Err(bad()),
+    };
+    n.checked_mul(per).ok_or_else(bad)
 }
 
 /// The call a command makes, its id given: its wait, its deadline (the
 /// timeout, `--wait` plus 10 s unless given), and its target from the flags.
 pub fn call(g: &Globals, cmd: &str, args: Map<String, Value>, request_id: RequestId) -> Result<Call, String> {
-    todo!()
+    let wait_ms = g.wait_ms.unwrap_or(WAIT_MS);
+    if wait_ms > WAIT_MAX_MS {
+        return Err(format!("--wait is at most {} s", WAIT_MAX_MS / 1000));
+    }
+    let deadline_ms = g.timeout_ms.unwrap_or(wait_ms + TIMEOUT_EXTRA_MS);
+    if deadline_ms == 0 || deadline_ms > DEADLINE_MAX_MS {
+        return Err(format!("--timeout is 1 ms to {} s", DEADLINE_MAX_MS / 1000));
+    }
+    let flags = Flags {
+        target: g.target.as_deref(),
+        desk: g.desk.as_deref(),
+        window: g.window.as_deref(),
+        pane: g.pane.as_deref(),
+        tab: g.tab.as_deref(),
+        showing: g.showing.as_deref(),
+    };
+    let target = Target::from_flags(&flags).map_err(|e| e.to_string())?;
+    let target = (target != Target::default()).then_some(target);
+    Ok(Call { request_id, target, cmd: Cmd::parse(cmd).ok_or("no such command")?, args, if_rev: g.if_rev, wait_ms, deadline_ms })
 }
 
 /// What the CLI prints and exits with.
@@ -80,23 +219,59 @@ pub struct Out {
 /// A desk's answer to a call: its result's fields beside `ok`, with the
 /// request id always.
 pub fn ok(request_id: &str, result: Value) -> Out {
-    todo!()
+    let mut o = Map::new();
+    o.insert("ok".into(), Value::Bool(true));
+    o.insert("request_id".into(), json!(request_id));
+    match result {
+        Value::Object(m) if m.contains_key("result") => {
+            for (k, v) in m {
+                o.entry(k).or_insert(v);
+            }
+        }
+        r => {
+            o.insert("result".into(), r);
+        }
+    }
+    Out { json: Value::Object(o), exit: 0 }
 }
 
 /// An error, the lane's or the CLI's own. A code this CLI doesn't know is
 /// `protocol`'s exit: an older CLI.
 pub fn failed(request_id: Option<&str>, desk: Option<&str>, error: Value) -> Out {
-    todo!()
+    let exit = match Failure::read(&error) {
+        Ok(f) => f.fault.exit(),
+        Err(_) => Code::Protocol.exit(),
+    };
+    let mut o = Map::new();
+    o.insert("ok".into(), Value::Bool(false));
+    if let Some(r) = request_id {
+        o.insert("request_id".into(), json!(r));
+    }
+    o.insert("error".into(), error);
+    if let Some(d) = desk {
+        o.insert("target".into(), json!({ "desk": d }));
+    }
+    Out { json: Value::Object(o), exit }
 }
 
 /// The CLI's own failure, with its code.
 pub fn own(request_id: Option<&str>, fault: Fault, message: impl Into<String>) -> Out {
-    todo!()
+    failed(request_id, None, Failure::new(fault, message).to_json())
 }
 
 /// `--human`'s line.
 pub fn human(o: &Out) -> String {
-    todo!()
+    let j = &o.json;
+    if j["ok"] == true {
+        let rest = match &j["result"] {
+            Value::Null => String::new(),
+            r => format!(" {r}"),
+        };
+        return format!("ok {}{rest}", j["request_id"].as_str().unwrap_or(""));
+    }
+    let e = &j["error"];
+    let why = e.get("why").or_else(|| e.get("detail")).and_then(Value::as_str).map(|w| format!(" ({w})")).unwrap_or_default();
+    format!("{}{why}: {}", e["code"].as_str().unwrap_or("error"), e["message"].as_str().unwrap_or(""))
 }
 
 pub const USAGE: &str = "\
