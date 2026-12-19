@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use cards_spec::control::frame::Daemon;
@@ -923,8 +923,10 @@ fn the_handshake_is_one_deadline() {
     // A bad first frame: told, and closed.
     let mut c = End::to(&t);
     c.raw(b"nope\n");
+    let start = Instant::now();
     assert_eq!(c.read()["error"]["code"], json!("bad_request"));
     assert!(c.closed());
+    assert!(start.elapsed() < Duration::from_millis(1_000), "at once, not at the deadline");
     // A desk by role alone, then one named but never described.
     let mut role_only = End::hello(&t, "desk");
     let mut named = named_desk(&t, 3);
@@ -1078,4 +1080,63 @@ fn a_relay_restart_rebinds_and_recovers_by_asking() {
     d.line(&json!({"id": ask["id"], "result": {"state": {"is": "committed", "window": "w1", "grant": grant(1)}}}));
     assert_eq!(c.read()["method"], json!("routed"));
     assert_eq!(d.read()["params"]["request_id"], json!(r));
+}
+
+/// §5.3's stop reading: a CLI that isn't reading its answers isn't read
+/// once it holds more than half its bound; when it reads again, it's read
+/// again, and nothing was dropped or closed.
+#[test]
+fn a_cli_not_reading_is_not_read() {
+    let t = lane();
+    let mut d = desk(&t, 1, 1);
+    let got = Arc::new(AtomicUsize::new(0));
+    let seen = got.clone();
+    let blob = "x".repeat(50_000);
+    std::thread::spawn(move || {
+        loop {
+            let mut line = String::new();
+            if !matches!(d.r.read_line(&mut line), Ok(n) if n > 0) {
+                return;
+            }
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v["method"] == json!("desk.call") {
+                seen.fetch_add(1, Ordering::SeqCst);
+                d.line(&json!({"id": v["id"], "result": {"blob": blob}}));
+            }
+        }
+    });
+    let mut c = End::hello(&t, "cli");
+    let mut stalled = None;
+    for n in 0..30u8 {
+        tick(&t, 300);
+        c.line(&call(u64::from(n) + 1, &rid(&t, n + 1), "state"));
+        let until = Instant::now() + Duration::from_millis(500);
+        while got.load(Ordering::SeqCst) <= usize::from(n) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if got.load(Ordering::SeqCst) <= usize::from(n) {
+            stalled = Some(n);
+            break;
+        }
+    }
+    let n = stalled.expect("a CLI that isn't reading stops being read");
+    // Ten answers of 50,000 bytes are under half of 1 MiB: still read.
+    assert!(n >= 10, "stopped at {n}, before half its bound");
+    let mut answered = 0;
+    while answered <= n {
+        let v = c.read();
+        if v.get("result").is_some() {
+            assert_eq!(v["result"]["blob"].as_str().map(str::len), Some(50_000), "whole");
+            answered += 1;
+        }
+    }
+    assert_eq!(got.load(Ordering::SeqCst), usize::from(n) + 1, "the held call went on once it read");
+    c.line(&json!({"id": 99, "method": "info"}));
+    assert_eq!(c.read()["id"], json!(99), "and it's still connected");
+}
+
+/// §5.3's limits, as the relay holds them: 256 waiters, 4 per CLI of 64.
+#[test]
+fn the_waiters_bound_is_every_clis_in_flight() {
+    assert_eq!((LIMITS.waiters, LIMITS.in_flight, LIMITS.cli_conns), (256, 4, 64));
 }
