@@ -1212,3 +1212,16 @@ fn a_cli_gone_mid_lookup_takes_only_its_own_questions() {
     assert_eq!(b.read()["method"], json!("routed"), "answered by the desk, not left to the timer");
     assert_eq!(d.read()["method"], json!("desk.call"));
 }
+
+/// A first frame that isn't one closes at once, well inside hello's 2 s:
+/// it's never read past.
+#[test]
+fn a_bad_first_frame_closes_at_once() {
+    let t = lane();
+    let mut c = End::to(&t);
+    c.raw(b"nope\n");
+    let start = Instant::now();
+    assert_eq!(c.read()["error"]["code"], json!("bad_request"));
+    assert!(c.closed());
+    assert!(start.elapsed() < Duration::from_millis(1_000), "at once, not at hello's 2 s");
+}
