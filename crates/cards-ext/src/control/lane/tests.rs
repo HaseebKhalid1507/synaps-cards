@@ -408,11 +408,16 @@ fn another_user_is_closed_before_a_byte_is_read() {
     let cfg = Cfg { limits: LIMITS, me: sys::uid(), daemon: daemon(), clock: Arc::new(|| at(T0)), peers_as: Some(sys::uid() + 1) };
     let lane = bind(&run, Some("work"), cfg).unwrap();
     assert_eq!(lane.path, run.join("synaps-desk-control-work.sock"));
-    let s = UnixStream::connect(&lane.path).unwrap();
+    let mut s = UnixStream::connect(&lane.path).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    // A hello, which another user's connection never gets an answer to:
+    // it is closed at once, not at hello's 2 s.
+    let _ = s.write_all(b"{\"id\":0,\"method\":\"hello\",\"params\":{\"role\":\"cli\",\"protocol\":1}}\n");
+    let start = std::time::Instant::now();
     let mut r = BufReader::new(s);
     let mut line = String::new();
-    assert_eq!(r.read_line(&mut line).unwrap_or(0), 0, "closed, nothing said");
+    assert!(matches!(r.read_line(&mut line), Ok(0) | Err(_)) && line.is_empty(), "closed, nothing said: {line:?}");
+    assert!(start.elapsed() < Duration::from_millis(1_500), "closed at accept, not at hello's time");
     lane.stop();
     assert!(!run.join("synaps-desk-control-work.sock").exists(), "stop removes the path");
 }
