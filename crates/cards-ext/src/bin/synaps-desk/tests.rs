@@ -362,7 +362,7 @@ mod unix {
         let l = UnixListener::bind(&sock).unwrap();
         const WELCOME: &str = r#"{"id":0,"result":{"relay_boot":"00000000000000000000000000000000","features":[],"daemon":{"pid":1,"generation":1,"boot_id":"b","profile":null}}}"#;
         let script: Vec<(Option<Value>, Option<Value>)> = vec![
-            (None, Some(json!([{"id": 7, "error": {"code": "busy", "message": "not this call's"}}, {"id": 1, "result": {"desks": []}}]))),
+            (None, Some(json!([{"id": 7, "result": {"desks": []}}, {"id": 1, "result": {"desks": []}}]))),
             (Some(Value::Null), None),
             (
                 None,
@@ -373,6 +373,7 @@ mod unix {
             (Some(json!({"id": 0, "error": {"code": "protocol", "message": "this relay speaks protocol 1"}})), None),
             (Some(json!({"id": 0, "error": {"code": "overloaded", "message": "at most 64 cli connections"}})), None),
             (None, Some(json!({"id": null, "error": {"code": "too_large", "message": "a frame is at most 65536 bytes"}}))),
+            (None, Some(json!({"id": null, "error": {"code": "too_large", "message": "m"}, "and": "more"}))),
         ];
         let relay = std::thread::spawn(move || {
             for (hello, answer) in script {
@@ -407,6 +408,7 @@ mod unix {
         let s = sock.display();
         let (code, v) = run(&format!("--socket {s} info"));
         assert_eq!((code, v["error"]["code"].clone()), (9, json!("protocol")), "a reply to an id never asked: {v}");
+        assert!(v["error"]["message"].as_str().unwrap().contains("a reply to 7, which wasn't asked"), "{v}");
         let (code, v) = run(&format!("--socket {s} state"));
         assert_eq!((code, v["error"]["message"].clone()), (3, json!("the relay's hello: closed")), "{v}");
         let (code, v) = run(&format!("--socket {s} state"));
@@ -421,6 +423,8 @@ mod unix {
         assert_eq!((code, v["error"]["code"].clone()), (7, json!("overloaded")), "the code's own exit (B10): {v}");
         let (code, v) = run(&format!("--socket {s} state"));
         assert_eq!((code, v["error"]["code"].clone()), (2, json!("too_large")), "{v}");
+        let (code, v) = run(&format!("--socket {s} state"));
+        assert_eq!((code, v["error"]["code"].clone()), (9, json!("protocol")), "a refusal is the id and the error alone: {v}");
         relay.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -529,5 +533,70 @@ mod unix {
         let code = crate::run(&a, &mut out);
         let v: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!((code, v["error"]["code"].clone()), (2, json!("too_large")), "not unavailable: never connected");
+    }
+
+    /// A line one past a frame, its last bytes late: the CLI reads to a
+    /// frame and no further, so it's `protocol`, never a frame.
+    #[test]
+    fn a_line_one_past_a_frame_is_never_read_whole() {
+        let script: Vec<Box<dyn FnOnce(std::os::unix::net::UnixStream) + Send>> = vec![after_call(WELCOME, |w| {
+            let head = r#"{"id":1,"result":{"pad":""#;
+            let tail = "\"}}";
+            let line = format!("{head}{}{tail}\n", "p".repeat(spec_frame_max() - head.len() - tail.len()));
+            assert_eq!(line.len(), spec_frame_max() + 1);
+            let _ = w.write_all(&line.as_bytes()[..spec_frame_max() - 6]);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let _ = w.write_all(&line.as_bytes()[spec_frame_max() - 6..]);
+        })];
+        let (sock, h) = played("onepast", script);
+        let (code, v) = run(&format!("--socket {} state", sock.display()));
+        assert_eq!((code, v["error"]["code"].clone()), (9, json!("protocol")), "{v}");
+        h.join().unwrap();
+    }
+
+    /// A relay gone with the hello unread: the connection is reset, and the
+    /// CLI says so (unavailable), not a timeout.
+    #[test]
+    fn a_relay_reset_is_unavailable_not_a_timeout() {
+        let script: Vec<Box<dyn FnOnce(std::os::unix::net::UnixStream) + Send>> = vec![Box::new(|s| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(s);
+        })];
+        let (sock, h) = played("reset", script);
+        let (code, v) = run(&format!("--socket {} state", sock.display()));
+        assert_eq!((code, v["error"]["code"].clone()), (3, json!("unavailable")), "{v}");
+        #[cfg(target_os = "linux")]
+        assert!(v["error"]["message"].as_str().unwrap().contains("reset"), "{v}");
+        h.join().unwrap();
+    }
+
+    /// The bound before connecting, at its edge: a call of exactly a frame
+    /// is sent (here: no relay, unavailable); one byte more is too_large.
+    #[test]
+    fn a_call_of_exactly_a_frame_is_sent() {
+        let dir = std::env::temp_dir().join(format!("synaps-desk-cli-edge-{}", std::process::id()));
+        let with = |n: usize| {
+            let a = [
+                "--socket".to_string(),
+                format!("{}/none.sock", dir.display()),
+                "pane".into(),
+                "split".into(),
+                "--args".into(),
+                format!(r#"{{"text":"{}"}}"#, "x".repeat(n)),
+            ];
+            let mut out = Vec::new();
+            let code = crate::run(&a, &mut out);
+            (code, serde_json::from_slice::<Value>(&out).unwrap())
+        };
+        let (_, v) = with(spec_frame_max());
+        let m = v["error"]["message"].as_str().unwrap().to_string();
+        let size: usize = m.trim_start_matches("this call is ").split(' ').next().unwrap().parse().unwrap();
+        let fits = spec_frame_max() - (size - spec_frame_max());
+        let (code, v) = with(fits);
+        assert_eq!((code, v["error"]["code"].clone()), (3, json!("unavailable")), "exactly a frame: {v}");
+        let (code, v) = with(fits + 1);
+        assert_eq!((code, v["error"]["code"].clone()), (2, json!("too_large")), "{v}");
+        let one_more = format!("this call is {} bytes as a frame", spec_frame_max() + 1);
+        assert!(v["error"]["message"].as_str().unwrap().starts_with(&one_more), "{v}");
     }
 }

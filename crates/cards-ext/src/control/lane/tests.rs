@@ -954,22 +954,31 @@ fn a_lookup_never_extends_the_deadline() {
     let old = |n: u8| RequestId::mint(at(T0 - 5_000), [n; 16]);
     let holder = json!({"state": {"is": "committed", "window": "w1", "grant": grant(1)}});
     let with = |id: u64, r: &RequestId, ms: u64| json!({"id": id, "method": "call", "params": {"request_id": r, "cmd": "pane.split", "args": {}, "wait_ms": 0, "deadline_ms": ms}});
+    // The lookup took the whole deadline, to the millisecond: nothing left.
     c.line(&with(1, &old(1), 150));
     let ask = d.read();
-    settle_for(250);
+    tick(&t, 150);
     d.line(&json!({"id": ask["id"], "result": holder}));
     let e = c.read();
     assert_eq!((e["id"].clone(), e["error"]["code"].clone()), (json!(1), json!("timeout")), "{e}");
-    // In time: forwarded with less than it had.
-    c.line(&with(2, &old(2), 5_000));
+    // A millisecond short of it: forwarded with that millisecond.
+    c.line(&with(2, &old(2), 150));
     let ask = d.read();
-    settle_for(100);
+    tick(&t, 149);
     d.line(&json!({"id": ask["id"], "result": holder}));
     assert_eq!(c.read()["method"], json!("routed"));
     let dc = d.read();
     assert_eq!(dc["method"], json!("desk.call"), "the first never reached the desk");
-    let left = dc["params"]["deadline_ms"].as_u64().unwrap();
-    assert!((1..=4_900).contains(&left), "{left}");
+    assert_eq!(dc["params"]["deadline_ms"], json!(1));
+    d.line(&json!({"id": dc["id"], "result": {}}));
+    assert_eq!(c.read()["id"], json!(2));
+    // In time: forwarded with what's left, on the relay's clock.
+    c.line(&with(3, &old(3), 5_000));
+    let ask = d.read();
+    tick(&t, 100);
+    d.line(&json!({"id": ask["id"], "result": holder}));
+    assert_eq!(c.read()["method"], json!("routed"));
+    assert_eq!(d.read()["params"]["deadline_ms"], json!(4_900));
 }
 
 /// Shady's B10: an id is checked first, as an id: whatever isn't one is
@@ -1139,4 +1148,67 @@ fn a_cli_not_reading_is_not_read() {
 #[test]
 fn the_waiters_bound_is_every_clis_in_flight() {
     assert_eq!((LIMITS.waiters, LIMITS.in_flight, LIMITS.cli_conns), (256, 4, 64));
+}
+
+/// An id refused at the door says which way it's wrong: not this host's
+/// clock's (mint one), or past its life (read state and log first).
+#[test]
+fn a_refused_id_says_why() {
+    let t = lane();
+    let _d = desk(&t, 1, 1);
+    let mut c = End::hello(&t, "cli");
+    let future = RequestId::mint(at(T0 + 60_000), [1; 16]);
+    c.line(&call(1, &future, "state"));
+    let e = c.read();
+    assert_eq!(e["error"]["code"], json!("bad_request"));
+    assert!(e["error"]["message"].as_str().unwrap().contains("this host's clock"), "{e}");
+    let old = RequestId::mint(at(T0 - HORIZON_MS - 1), [2; 16]);
+    c.line(&call(2, &old, "state"));
+    let e = c.read();
+    assert_eq!(e["error"]["detail"], json!("expired"));
+    assert!(e["error"]["message"].as_str().unwrap().contains("past its 15 minutes"), "{e}");
+}
+
+/// A desk that leaves while its duplicate ping is out takes the ping with
+/// it at once: no question or timer is left to the ping's second.
+#[test]
+fn a_pinged_desk_gone_leaves_no_ping() {
+    let t = lane_with(Limits { ping: Duration::from_secs(20), ..LIMITS }, T0);
+    let lane = t.lane.as_ref().unwrap();
+    let old = desk(&t, 1, 1);
+    settle_for(100);
+    let base = lane.retained();
+    let mut new = End::hello(&t, "desk");
+    new.line(&json!({"id": 1, "method": "desk.hello", "params": {"instance": desk_id(1), "host": "bella", "version": "0.9", "daemon": {"boot_id": "b-1", "generation": 2, "pid": 41}}}));
+    assert_eq!(new.read()["error"]["code"], json!("duplicate"));
+    assert!(new.closed());
+    settle_for(100);
+    assert_eq!(lane.retained()[3..5], [base[3] + 1, base[4] + 1], "the ping out: one question, one timer");
+    drop(old);
+    settle_for(200);
+    assert_eq!(lane.retained()[1..6], [0, 0, 0, 0, 0], "{:?}", lane.retained());
+}
+
+/// A CLI that leaves mid-lookup takes only its own questions: another
+/// CLI's lookup of the same desk is still answered by the desk.
+#[test]
+fn a_cli_gone_mid_lookup_takes_only_its_own_questions() {
+    let t = lane_with(Limits { seen: Duration::from_secs(20), ..LIMITS }, T0);
+    let lane = t.lane.as_ref().unwrap();
+    let mut d = desk(&t, 1, 1);
+    let old = |n: u8| RequestId::mint(at(T0 - 5_000), [n; 16]);
+    let mut a = End::hello(&t, "cli");
+    let mut b = End::hello(&t, "cli");
+    a.line(&call(1, &old(1), "pane.split"));
+    let ask_a = d.read();
+    b.line(&call(1, &old(2), "pane.split"));
+    let ask_b = d.read();
+    assert_eq!(lane.retained()[2..4], [2, 2], "two fan-outs, a question each");
+    drop(a);
+    settle_for(200);
+    assert_eq!(lane.retained()[2..4], [1, 1], "a's went with it, b's stayed");
+    d.line(&json!({"id": ask_a["id"], "result": {}}));
+    d.line(&json!({"id": ask_b["id"], "result": {"state": {"is": "committed", "window": "w1", "grant": grant(1)}}}));
+    assert_eq!(b.read()["method"], json!("routed"), "answered by the desk, not left to the timer");
+    assert_eq!(d.read()["method"], json!("desk.call"));
 }

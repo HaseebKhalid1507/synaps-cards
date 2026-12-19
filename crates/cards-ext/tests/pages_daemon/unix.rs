@@ -294,6 +294,7 @@ const CASES: &[(&str, fn())] = &[
     ("e1_recovery_by_a_mode", e1_recovery_by_a_mode),
     ("control_family_1_relay_side", control_family_1_relay_side),
     ("control_off_binds_nothing", control_off_binds_nothing),
+    ("control_goes_with_its_input", control_goes_with_its_input),
 ];
 
 const HEAVY: &[(&str, fn())] = &[
@@ -1569,6 +1570,29 @@ fn daemon(plan_path: &Path) {
             }
         } else if let Some(r) = step.get("record") {
             write_record(r, me);
+        } else if let Some(k) = step.get("eof").and_then(Value::as_u64) {
+            // End the extension's input, as a reload does; its exit, in 10 s.
+            if let Some(mut kid) = kids[k as usize].take() {
+                drop(kid.ext_in);
+                let t = Instant::now();
+                let code = loop {
+                    if let Some(st) = kid.child.try_wait().unwrap() {
+                        break st.code();
+                    }
+                    if t.elapsed() > Duration::from_secs(10) {
+                        let _ = kid.child.kill();
+                        break None;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                };
+                log.ev(json!({ "ev": "eof", "child": k, "code": code }));
+            }
+        } else if let Some(p) = step.get("until").and_then(Value::as_str) {
+            // Until `p` exists, at most 15 s.
+            let t = Instant::now();
+            while fs::symlink_metadata(p).is_err() && t.elapsed() < Duration::from_secs(15) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
         } else if let Some(k) = step.get("kill").and_then(Value::as_u64) {
             if let Some(mut kid) = kids[k as usize].take() {
                 let _ = kid.child.kill();
@@ -1910,4 +1934,26 @@ fn control_off_binds_nothing() {
     let (code, v) = cli(&sock, &["state"]);
     assert_eq!((code, v["error"]["code"].clone()), (3, json!("unavailable")), "{v}");
     let _ = daemon.wait();
+}
+
+/// A reload ends the extension's input: the relay's socket goes with it,
+/// under the same parent (Shady's G1 found it left behind).
+fn control_goes_with_its_input() {
+    let home = Home::new("control2");
+    let sock = home.run().join("synaps-desk-control.sock");
+    let ev = run(&plan(
+        &home,
+        vec![record(&home.run(), "daemon", None, "welcome")],
+        vec![
+            json!({ "init": 0, "config": { "control": true } }),
+            json!({ "until": sock }),
+            json!({ "exists": sock }),
+            json!({ "eof": 0 }),
+            json!({ "exists": sock }),
+            json!({ "exit": true }),
+        ],
+    ));
+    assert_eq!(exists(&ev), [true, false], "bound, then gone at the end of input");
+    let eof = ev.iter().find(|e| e["ev"] == "eof").unwrap();
+    assert_eq!(eof["code"], json!(0), "{eof}");
 }
