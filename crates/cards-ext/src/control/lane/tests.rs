@@ -611,3 +611,33 @@ fn seen_fanouts_count_as_calls_in_flight() {
     other.line(&call(1, &rid(&t, 10), "state"));
     assert_eq!(other.read()["method"], json!("routed"));
 }
+
+/// A desk that leaves settles only the fan-outs that asked it and it
+/// hadn't answered: another desk's question stays open, and one already
+/// answered by the other desk settles at once.
+#[test]
+fn a_desk_gone_settles_only_its_own_questions() {
+    let t = lane_with(Limits { seen: Duration::from_secs(20), ..LIMITS }, T0);
+    let mut a = desk(&t, 1, 1);
+    let b = desk(&t, 2, 2);
+    let mut c = End::hello(&t, "cli");
+    // Asked of a alone; b leaves: still open, and a's answer routes it.
+    c.line(&json!({"id": 1, "method": "call", "params": {"request_id": RequestId::mint(at(T0 - 5_000), [3; 16]), "target": {"desk": desk_id(1).hex()}, "cmd": "pane.split", "args": {}, "wait_ms": 5000, "deadline_ms": 15000}}));
+    let q = a.read();
+    assert_eq!(q["method"], json!("desk.seen"));
+    drop(b);
+    std::thread::sleep(Duration::from_millis(200));
+    a.line(&json!({"id": q["id"], "result": {"state": {"is": "committed", "window": "w1", "grant": grant(1)}}}));
+    assert_eq!(c.read()["method"], json!("routed"), "b's going didn't settle a question it wasn't asked");
+    assert_eq!(a.read()["method"], json!("desk.call"));
+    // Asked of both; a answers, then b leaves: settled at once.
+    let mut b = desk(&t, 2, 2);
+    c.line(&call(2, &RequestId::mint(at(T0 - 5_000), [4; 16]), "pane.split"));
+    let (qa, qb) = (a.read(), b.read());
+    assert_eq!((qa["method"].clone(), qb["method"].clone()), (json!("desk.seen"), json!("desk.seen")));
+    a.line(&json!({"id": qa["id"], "result": {}}));
+    std::thread::sleep(Duration::from_millis(100));
+    drop(b);
+    let e = c.read();
+    assert_eq!((e["id"].clone(), e["error"]["detail"].clone()), (json!(2), json!("relay_restarted")), "{e}");
+}
