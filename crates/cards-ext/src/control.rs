@@ -5,7 +5,7 @@
 //! **When:** only while the manifest's `control` config is on
 //! (`extension.cards.control`, default off) and the parent has proven itself
 //! the daemon of the default run folder (`page::proof`, as pages do it, on
-//! its own thread with pages' schedule). Otherwise nothing is bound and no
+//! its own thread with pages' schedule, `page::discovery_times`). Otherwise nothing is bound and no
 //! thread runs. cards gains no permission, hook or tool for it: one config
 //! key. The lane stops when the parent does.
 //!
@@ -38,7 +38,7 @@ pub fn gate(config: Option<&Value>) -> bool {
 /// and stop it when the parent changes. Says why in the log when it can't.
 #[cfg(unix)]
 pub fn start(home: Option<std::ffi::OsString>) {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use cards_spec::control::frame::Daemon;
 
@@ -50,18 +50,10 @@ pub fn start(home: Option<std::ffi::OsString>) {
     };
     let start = Instant::now();
     let _ = std::thread::Builder::new().name("control-proof".into()).spawn(move || {
-        let mut times: Vec<u64> = page::DISCOVERY.to_vec();
-        let mut t = page::DISCOVERY_EVERY_MS;
-        while t <= page::DISCOVERY_FOR_MS {
-            times.push(t);
-            t += page::DISCOVERY_EVERY_MS;
-        }
         let shown = roots.shown(&roots.run);
         let mut last = None;
-        for at in times {
-            if let Some(wait) = (start + Duration::from_millis(at)).checked_duration_since(Instant::now()) {
-                std::thread::sleep(wait);
-            }
+        for at in page::discovery_times() {
+            page::sleep_until(start, at);
             match proof::attempt(&roots.run, &shown, &sys::ppid, env!("CARGO_PKG_VERSION")) {
                 Ok(p) => {
                     serve(&roots.run, p);

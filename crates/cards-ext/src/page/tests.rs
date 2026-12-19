@@ -1130,3 +1130,18 @@ fn a_record_purging_is_never_said_removed() {
         assert_eq!(line2(r), "already applied · that page was deleted 15:02 UTC; its removal for good isn't finished", "{r}");
     }
 }
+
+/// §1.3's schedule, which app control's relay shares: at once, at 250 ms,
+/// 500 ms and 1 s, then every 2 s to a minute; and the wait for each.
+#[test]
+fn discovery_times_pages_and_control_share() {
+    let t = discovery_times();
+    assert_eq!(&t[..6], &[0, 250, 500, 1000, 2000, 4000]);
+    assert_eq!((t.len(), t.last()), (34, Some(&60_000)));
+    let start = Instant::now();
+    sleep_until(start, 60);
+    assert!(start.elapsed() >= Duration::from_millis(60));
+    let before = Instant::now();
+    sleep_until(start, 0);
+    assert!(before.elapsed() < Duration::from_millis(30), "a time past is no wait");
+}

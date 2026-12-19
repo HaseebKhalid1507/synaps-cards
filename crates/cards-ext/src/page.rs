@@ -356,20 +356,32 @@ impl Pages {
     }
 }
 
-/// Discovery's schedule (§1.3), stopping once proven.
-fn discover(s: &Arc<Shared>) {
-    let start = Instant::now();
+/// Discovery's attempts (§1.3), in ms from its start: [`DISCOVERY`], then
+/// every [`DISCOVERY_EVERY_MS`] to [`DISCOVERY_FOR_MS`]. App control's
+/// relay proves its parent on the same schedule.
+pub fn discovery_times() -> Vec<u64> {
     let mut times: Vec<u64> = DISCOVERY.to_vec();
     let mut t = DISCOVERY_EVERY_MS;
     while t <= DISCOVERY_FOR_MS {
         times.push(t);
         t += DISCOVERY_EVERY_MS;
     }
-    for at in times {
-        let due = start + Duration::from_millis(at);
-        if let Some(wait) = due.checked_duration_since(Instant::now()) {
-            std::thread::sleep(wait);
-        }
+    times
+}
+
+/// Sleep until `at` ms after `start`, if that is still ahead.
+pub fn sleep_until(start: Instant, at: u64) {
+    let due = start + Duration::from_millis(at);
+    if let Some(wait) = due.checked_duration_since(Instant::now()) {
+        std::thread::sleep(wait);
+    }
+}
+
+/// Discovery's schedule (§1.3), stopping once proven.
+fn discover(s: &Arc<Shared>) {
+    let start = Instant::now();
+    for at in discovery_times() {
+        sleep_until(start, at);
         {
             let mut d = s.disc.lock().expect("disc");
             if d.proven.is_some() {
