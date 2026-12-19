@@ -157,11 +157,12 @@ struct Peer {
     pid: Option<u32>,
 }
 
-/// A timer entry's key: when, then a sequence number of its own.
-type Key = (Instant, u64);
+/// A timer entry's key: when, then what for (each is one connection's, or
+/// one id's from the one counter, so no two live entries share a key).
+type Key = (Instant, Timer);
 
 /// What a timer entry is for.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Timer {
     Handshake(Conn),
     Fanout(u64),
@@ -337,8 +338,7 @@ impl Lane {
 
 /// Add a timer entry; the timer thread is woken to see it.
 fn arm(s: &Shared, st: &mut State, after: Duration, t: Timer) -> Key {
-    let key = (Instant::now() + after, st.next_id);
-    st.next_id += 1;
+    let key = (Instant::now() + after, t);
     st.timers.insert(key, t);
     s.wake.notify_all();
     key
