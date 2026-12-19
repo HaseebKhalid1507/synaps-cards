@@ -28,6 +28,7 @@ struct T {
     lane: Option<Lane>,
     path: PathBuf,
     ms: Arc<AtomicU64>,
+    clock: Arc<dyn Fn() -> Clock + Send + Sync>,
 }
 
 fn at(ms: u64) -> Clock {
@@ -35,17 +36,30 @@ fn at(ms: u64) -> Clock {
 }
 
 fn lane_with(limits: Limits, start_ms: u64) -> T {
+    lane_on(limits, start_ms, false)
+}
+
+/// A lane whose clock runs, as a real one does, from `start_ms`; `tick`
+/// still moves it on.
+fn lane_live(limits: Limits) -> T {
+    lane_on(limits, T0, true)
+}
+
+fn lane_on(limits: Limits, start_ms: u64, live: bool) -> T {
     let tmp = Tmp::new("control");
     let run = tmp.0.join("run");
     std::fs::create_dir_all(&run).unwrap();
     std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
     let ms = Arc::new(AtomicU64::new(start_ms));
     let m2 = ms.clone();
-    let cfg = Cfg { limits, me: sys::uid(), daemon: daemon(), clock: Arc::new(move || at(m2.load(Ordering::SeqCst))), peers_as: None };
+    let since = Instant::now();
+    let clock: Arc<dyn Fn() -> Clock + Send + Sync> =
+        Arc::new(move || at(m2.load(Ordering::SeqCst) + if live { since.elapsed().as_millis() as u64 } else { 0 }));
+    let cfg = Cfg { limits, me: sys::uid(), daemon: daemon(), clock: clock.clone(), peers_as: None };
     let lane = bind(&run, None, cfg).unwrap();
     let path = lane.path.clone();
     assert_eq!(path, run.join("synaps-desk-control.sock"));
-    T { _tmp: tmp, lane: Some(lane), path, ms }
+    T { _tmp: tmp, lane: Some(lane), path, ms, clock }
 }
 
 const T0: u64 = 1_000_000;
@@ -142,7 +156,7 @@ fn desk(t: &T, n: u8, g: u8) -> End {
 }
 
 fn rid(t: &T, n: u8) -> RequestId {
-    RequestId::mint(at(t.ms.load(Ordering::SeqCst)), [n; 16])
+    RequestId::mint((t.clock)(), [n; 16])
 }
 
 fn call(id: u64, rid: &RequestId, cmd: &str) -> Value {
@@ -1224,4 +1238,99 @@ fn a_bad_first_frame_closes_at_once() {
     assert_eq!(c.read()["error"]["code"], json!("bad_request"));
     assert!(c.closed());
     assert!(start.elapsed() < Duration::from_millis(1_000), "at once, not at hello's 2 s");
+}
+
+/// Limits under which nothing else wakes the timer within a test: a
+/// handshake's or a lookup's deadline is a minute off.
+const QUIET: Limits = Limits { hello: Duration::from_secs(60), seen: Duration::from_secs(60), ..LIMITS };
+
+/// The log watched, never touched (no lock that could wake the timer, no
+/// poke, no traffic): `id`'s route goes at its mint + H on the relay's
+/// running clock, not before and not long after; `left` routes stay.
+fn expires_on_its_own(t: &T, id: &RequestId, left: usize) {
+    let lane = t.lane.as_ref().unwrap();
+    let due = id.ms() + HORIZON_MS;
+    assert!((t.clock)().ms < due, "the case is late: the id has expired already");
+    assert_eq!(lane.retained()[0], left + 1, "pinned");
+    while lane.retained()[0] > left {
+        let now = (t.clock)().ms;
+        assert!(now < due + 1_500, "still held {} ms past its expiry", now - due);
+        settle_for(5);
+    }
+    assert!((t.clock)().ms >= due, "expired early");
+    assert_eq!(lane.retained()[0], left);
+}
+
+/// Shady's B5-R2: a route pinned and never handed off (its desk couldn't
+/// take the call) leaves the log at mint + H on its own, first with the
+/// timer idle, then with it waiting for a later route; an emptied log
+/// gives its room back and keeps no wake.
+#[test]
+fn a_route_its_desk_refused_expires_on_its_own() {
+    let t = lane_live(Limits { pending_desk: 600, ..QUIET });
+    let lane = t.lane.as_ref().unwrap();
+    let mut d = desk(&t, 1, 1);
+    let mut c = End::hello(&t, "cli");
+    let big = |id: u64, r: &RequestId| json!({"id": id, "method": "call", "params": {"request_id": r, "cmd": "pane.split", "args": {"x": "y".repeat(700)}, "wait_ms": 0, "deadline_ms": 1000}});
+    // The timer idle: an id with half a second left, refused at its desk.
+    tick(&t, 10);
+    let early = rid(&t, 1);
+    tick(&t, HORIZON_MS - 500);
+    c.line(&big(1, &early));
+    assert_eq!(c.read()["error"]["code"], json!("overloaded"));
+    expires_on_its_own(&t, &early, 0);
+    let w = lane.wakes();
+    settle_for(300);
+    assert_eq!(lane.wakes(), w, "an empty log: no wake");
+    // The timer waiting for a later route, one handed off and answered.
+    tick(&t, 10);
+    let early = rid(&t, 2);
+    tick(&t, HORIZON_MS - 500);
+    c.line(&call(2, &rid(&t, 3), "pane.split"));
+    assert_eq!(c.read()["method"], json!("routed"));
+    let dc = d.read();
+    d.line(&json!({"id": dc["id"], "result": {}}));
+    assert_eq!(c.read()["id"], json!(2));
+    c.line(&big(3, &early));
+    assert_eq!(c.read()["error"]["code"], json!("overloaded"));
+    expires_on_its_own(&t, &early, 1);
+}
+
+/// Shady's B5-R2: a route recovered and kept without being forwarded (a
+/// selector it contradicts; a lookup that spent the whole deadline)
+/// leaves the log at mint + H on its own, with the timer idle and with it
+/// waiting for a later route; the log's room goes back toward empty.
+#[test]
+fn a_recovered_route_kept_unforwarded_expires_on_its_own() {
+    let t = lane_live(QUIET);
+    let lane = t.lane.as_ref().unwrap();
+    let mut d = desk(&t, 1, 1);
+    let mut c = End::hello(&t, "cli");
+    let held = json!({"state": {"is": "committed", "window": "w1", "grant": grant(1)}});
+    // Minted before this bind, with `left` ms to live: asked of the desk.
+    let old = |n: u8, left: u64| RequestId::mint(at((t.clock)().ms + left - HORIZON_MS), [n; 16]);
+    // The timer idle: recovered to w1, the call named w2.
+    let id = old(1, 600);
+    c.line(&json!({"id": 1, "method": "call", "params": {"request_id": id, "target": {"window": "w2"}, "cmd": "pane.split", "args": {}, "wait_ms": 0, "deadline_ms": 1000}}));
+    let ask = d.read();
+    assert_eq!(ask["method"], json!("desk.seen"));
+    d.line(&json!({"id": ask["id"], "result": held}));
+    assert_eq!(c.read()["error"]["code"], json!("conflict"));
+    expires_on_its_own(&t, &id, 0);
+    // The timer waiting for a later route; the lookup takes the deadline.
+    tick(&t, 10);
+    c.line(&call(2, &rid(&t, 2), "pane.split"));
+    assert_eq!(c.read()["method"], json!("routed"));
+    let dc = d.read();
+    d.line(&json!({"id": dc["id"], "result": {}}));
+    assert_eq!(c.read()["id"], json!(2));
+    let id = old(3, 800);
+    c.line(&json!({"id": 3, "method": "call", "params": {"request_id": id, "cmd": "pane.split", "args": {}, "wait_ms": 0, "deadline_ms": 150}}));
+    let ask = d.read();
+    tick(&t, 150);
+    d.line(&json!({"id": ask["id"], "result": held}));
+    assert_eq!(c.read()["error"]["code"], json!("timeout"));
+    expires_on_its_own(&t, &id, 1);
+    let room = lane.shared.state.lock().unwrap().router.log_capacity();
+    assert!(room <= 8, "{room}");
 }

@@ -315,10 +315,11 @@ impl Lane {
     }
 
     /// What the relay retains now, for a test: routes, waiters, fan-outs,
-    /// asks, timer entries, peers, and the bytes queued relay-wide.
+    /// asks, timer entries, peers, and the bytes queued relay-wide. Read
+    /// as the timer would never know: nothing is woken.
     #[cfg(test)]
     pub fn retained(&self) -> [usize; 7] {
-        let st = self.shared.lock();
+        let st = self.shared.state.lock().expect("state");
         [
             st.router.routes(),
             st.calls.len(),
