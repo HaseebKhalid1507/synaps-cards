@@ -370,6 +370,10 @@ fn every_methods_params() {
     assert!(with("cmd", json!("a.b.c.d")).is_ok());
     assert!(with("cmd", json!("x".repeat(65))).is_err());
     assert!(with("cmd", json!("x".repeat(64))).is_ok());
+    assert!(with("cmd", json!("view_2.open")).is_ok(), "digits and _ after the first letter");
+    assert!(with("cmd", json!("view-2.open")).is_err());
+    assert!(with("cmd", json!("2view.open")).is_err());
+    assert!(with("cmd", json!("_view.open")).is_err());
     assert!(with("request_id", json!("r1-9c41d2e0-5843210-7f3a")).is_err());
     assert!(with("args", json!([])).is_err());
     assert!(with("target", json!({"desk": "3fa91c", "pane": "p2"})).is_ok());
@@ -409,8 +413,10 @@ fn every_methods_params() {
     assert!(dh("version", json!("")).is_err());
     assert!(dh("version", json!("v\n1")).is_err());
     assert!(dh("version", json!("v".repeat(65))).is_err());
+    assert!(dh("version", json!("v".repeat(64))).is_ok());
     assert!(dh("daemon", json!({"boot_id": "", "generation": 2, "pid": 41})).is_ok(), "an older daemon has no boot id");
     assert!(dh("daemon", json!({"boot_id": "x".repeat(129), "generation": 2, "pid": 41})).is_err());
+    assert!(dh("daemon", json!({"boot_id": "x".repeat(128), "generation": 2, "pid": 41})).is_ok());
     assert!(dh("instance", json!("desktop-3FA91C0D5E6F708192A3B4C5D6E7F801")).is_err());
 
     let seen: frame::Seen = params(json!({"state": {"is": "committed", "window": "w1", "grant": "g5e0c1a2b3c4d5e6f"}})).unwrap();
@@ -419,6 +425,40 @@ fn every_methods_params() {
     assert!(params::<frame::DeskCancel>(json!({"request_id": RID, "call": 7})).is_ok());
     assert!(params::<frame::DeskSeen>(json!({"request_id": RID})).is_ok());
     assert!(params::<frame::Routed>(json!({"request_id": RID, "desk": "desktop-3fa91c0d5e6f708192a3b4c5d6e7f801"})).is_ok());
+}
+
+/// `hello`'s answer, checked as a desk or the CLI reads it.
+#[test]
+fn the_welcome_is_bounded() {
+    let welcome =
+        json!({"relay_boot": "0".repeat(32), "features": [], "daemon": {"pid": 41, "generation": 2, "boot_id": "b-1", "profile": null}});
+    let w: frame::Welcome = params(welcome.clone()).unwrap();
+    assert_eq!(w.daemon.life(), frame::DaemonLife { boot_id: "b-1".into(), generation: 2, pid: 41 });
+    let with = |k: &str, v: Value| {
+        let mut x = welcome.clone();
+        x[k] = v;
+        params::<frame::Welcome>(x)
+    };
+    let feature = |n: usize| json!((0..n).map(|i| format!("f{i}")).collect::<Vec<_>>());
+    assert!(with("features", feature(16)).is_ok());
+    assert!(with("features", feature(17)).is_err());
+    assert!(with("features", json!(["own"])).is_ok(), "Own's, later (§8)");
+    assert!(with("features", json!([""])).is_err());
+    assert!(with("features", json!(["x".repeat(32)])).is_ok());
+    assert!(with("features", json!(["x".repeat(33)])).is_err());
+    assert!(with("daemon", json!({"pid": 41, "generation": 2, "boot_id": "x".repeat(129), "profile": null})).is_err());
+    assert!(with("daemon", json!({"pid": 41, "generation": 2, "boot_id": "", "profile": "work"})).is_ok());
+    assert!(with("daemon", json!({"pid": 41, "generation": 2, "boot_id": "b", "profile": ""})).is_err());
+    assert!(with("daemon", json!({"pid": 41, "generation": 2, "boot_id": "b", "profile": "p".repeat(64)})).is_ok());
+    assert!(with("daemon", json!({"pid": 41, "generation": 2, "boot_id": "b", "profile": "p".repeat(65)})).is_err());
+    assert!(with("relay_boot", json!("0".repeat(31))).is_err());
+}
+
+#[test]
+fn only_the_reads_are_reads() {
+    let read = |c: &str| frame::Cmd::parse(c).unwrap().is_read();
+    assert!(read("state") && read("commands") && read("log"));
+    assert!(!read("pane.split") && !read("session.open") && !read("watch") && !read("state.x"));
 }
 
 #[test]
@@ -436,6 +476,14 @@ fn a_desk_call_carries_its_call_whole() {
     assert_eq!(back.deadline_ms, 14_000);
     assert_eq!(back.call().deadline_ms, 14_000);
     assert_eq!((back.window, back.grant, back.peer_pid), (w1, g, Some(4242)));
+    // A desk checks what the relay hands it as the relay checked the call.
+    let mut v = serde_json::to_value(&dc).unwrap();
+    v["wait_ms"] = json!(30_001);
+    assert!(frame::params::<frame::DeskCall>(v.as_object().unwrap()).is_err());
+    v["wait_ms"] = json!(30_000);
+    assert!(frame::params::<frame::DeskCall>(v.as_object().unwrap()).is_ok());
+    v["deadline_ms"] = json!(0);
+    assert!(frame::params::<frame::DeskCall>(v.as_object().unwrap()).is_err());
 }
 
 #[test]
@@ -471,6 +519,16 @@ fn replies_and_refusals_are_one_line_each() {
     let v: Value = serde_json::from_str(&frame::refusal(&r)).unwrap();
     assert_eq!(v["id"], Value::Null);
     assert_eq!(frame::not_yet(Method::Watch).fault, Fault::with(Code::Unsupported, Why::Phase));
+    // A field of its own never stands in for the code, message or reason.
+    let mut forged = frame::Failure::new(Fault::with(Code::Busy, Why::Gesture), "m");
+    for (k, v) in [("code", "internal"), ("message", "x"), ("why", "fold")] {
+        forged.extra.insert(k.into(), json!(v));
+    }
+    assert_eq!(forged.to_json(), json!({"code": "busy", "message": "m", "why": "gesture"}));
+    assert_eq!(
+        frame::reply(3, Err::<&Value, _>(&forged)),
+        "{\"id\":3,\"error\":{\"code\":\"busy\",\"message\":\"m\",\"why\":\"gesture\"}}\n"
+    );
 }
 
 /// `docs/control.md` is the design embedded byte for byte below its line:

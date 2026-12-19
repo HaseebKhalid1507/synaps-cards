@@ -55,6 +55,8 @@ fn a_minted_id_reads_back() {
     assert_eq!(id.expires_ms(), 5_843_210 + HORIZON_MS);
     let longest = RequestId::mint(clock(u64::MAX), [0; 16]);
     assert_eq!(longest.as_str().len(), MAX_LEN);
+    assert_eq!(RequestId::parse(longest.as_str()), Ok(longest.clone()), "the longest id reads");
+    assert_eq!(format!("{longest}"), longest.as_str(), "it writes as it reads");
     assert_eq!(longest.expires_ms(), u64::MAX, "saturates");
     assert_eq!(RequestId::parse(&format!("{}0", longest.as_str())), Err(Fault::plain(Code::BadRequest)));
     assert_eq!(RequestId::mint(clock(0), [0; 16]).as_str(), format!("r1-{BOOT}-0-{}", "0".repeat(32)));
@@ -99,6 +101,20 @@ fn ids_of_every_kind() {
 }
 
 #[test]
+fn a_chat_reads_back_as_written() {
+    let c = target::Chat::parse("zero-17664").unwrap();
+    assert_eq!((c.as_str(), c.to_string()), ("zero-17664", "zero-17664".to_string()));
+}
+
+#[test]
+fn an_ops_bytes_are_its_hex() {
+    let op = Op::of("pane.split", &serde_json::Map::new(), None, &Target::default());
+    let hex: String = op.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(hex, op.to_string());
+    assert_eq!(hex.len(), 32);
+}
+
+#[test]
 fn faults_take_only_their_codes_reasons() {
     assert_eq!(Fault::new(Code::Busy, None), None, "busy needs a why");
     assert_eq!(Fault::new(Code::Busy, Some(Why::Expired)), None);
@@ -128,6 +144,9 @@ fn the_limits_are_the_designs() {
     assert_eq!((PENDING_CLI_MAX, PENDING_RELAY_MAX, PENDING_DESK_MAX), (1 << 20, 16 << 20, 4 << 20));
     assert_eq!((NOT_READING_MS, IDLE_MS, HELLO_MS), (30_000, 60_000, 2_000));
     assert_eq!((WAITING_PER_WINDOW, WAITING_PER_DESK, WAITERS_MAX, ENTRIES_MAX), (8, 32, 8, 2_112));
+    assert_eq!((STATE_MAX, LABEL_MAX, PATH_MAX, LOG_LAST_MAX, HOST_MAX), (65_536, 120, 1_024, 200, 64));
+    assert_eq!((SUMMARY_PER_S, REDIAL_MS, DEADLINE_MAX_MS, DUPLICATE_PING_MS), (4, (1_000, 30_000), 90_000, 1_000));
+    assert_eq!((PROTOCOL, SOCKET, SOCKET_ENV), (1, "synaps-desk-control", "SYNAPS_DESK_CONTROL_SOCKET"));
     // §3.6: the relay routes at most 4 a second, so within H it can't
     // fill its log.
     assert!(ROUTE_PER_S as u64 * HORIZON_MS / 1_000 < ROUTES_MAX as u64);
