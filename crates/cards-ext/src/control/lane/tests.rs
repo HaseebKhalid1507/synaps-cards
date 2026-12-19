@@ -312,6 +312,15 @@ fn a_frame_past_64_kib_is_too_large_and_closes() {
     c.raw(&vec![b'x'; spec::FRAME_MAX]);
     assert_eq!(c.read()["error"]["code"], json!("too_large"));
     assert!(c.closed());
+    // 64 KiB with its newline is a frame: not JSON, so bad_request, and
+    // the connection stays.
+    let mut c = End::hello(&t, "cli");
+    let mut edge = vec![b'x'; spec::FRAME_MAX - 1];
+    edge.push(b'\n');
+    c.raw(&edge);
+    assert_eq!(c.read()["error"]["code"], json!("bad_request"));
+    c.line(&json!({"id": 3, "method": "info"}));
+    assert_eq!(c.read()["id"], json!(3));
     // A bad line short of it is answered, and the connection stays.
     let mut c = End::hello(&t, "cli");
     c.raw(b"nope\n");
@@ -421,4 +430,89 @@ fn in_flight_calls_are_bounded_per_connection() {
     }
     c.line(&call(9, &rid(&t, 9), "pane.split"));
     assert_eq!(c.read()["error"]["code"], json!("overloaded"));
+}
+
+/// §5.3's connection caps: per role at hello, and all of them at accept.
+#[test]
+fn connections_are_bounded_per_role_and_in_all() {
+    let t = lane_with(Limits { cli_conns: 2, desk_conns: 1, ..LIMITS }, T0);
+    let _d = desk(&t, 1, 1);
+    // `desk()` held a CLI of its own for a moment; let it go.
+    std::thread::sleep(Duration::from_millis(100));
+    let _c1 = End::hello(&t, "cli");
+    let _c2 = End::hello(&t, "cli");
+    let mut c3 = End::to(&t);
+    let refused = c3.read();
+    assert_eq!(refused["error"]["code"], json!("overloaded"), "the fourth, at accept: {refused}");
+    drop(c3);
+    drop(_c2);
+    std::thread::sleep(Duration::from_millis(100));
+    let mut d2 = End::to(&t);
+    d2.line(&json!({"id": 0, "method": "hello", "params": {"role": "desk", "protocol": 1}}));
+    assert_eq!(d2.read()["error"]["code"], json!("overloaded"), "a second desk, at hello");
+    assert!(d2.closed());
+    std::thread::sleep(Duration::from_millis(100));
+    let _c2 = End::hello(&t, "cli");
+}
+
+/// A CLI idles out; a desk never does.
+#[test]
+fn a_cli_idles_out_and_a_desk_doesnt() {
+    let t = lane_with(Limits { idle: Duration::from_millis(200), ..LIMITS }, T0);
+    let mut d = desk(&t, 1, 1);
+    let mut c = End::hello(&t, "cli");
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(c.closed(), "idle past its time");
+    tick(&t, 10);
+    let mut c = End::hello(&t, "cli");
+    c.line(&call(1, &rid(&t, 1), "state"));
+    assert_eq!(c.read()["method"], json!("routed"));
+    assert_eq!(d.read()["method"], json!("desk.call"), "the desk, idle as long, still there");
+}
+
+/// A connection's output past its bound closes it: a CLI's at its own
+/// bound, a desk's at its own.
+#[test]
+fn output_past_a_connections_bound_closes_it() {
+    let t = lane_with(Limits { pending_cli: 600, ..LIMITS }, T0);
+    let mut d = desk(&t, 1, 1);
+    tick(&t, 10);
+    let mut c = End::hello(&t, "cli");
+    c.line(&call(1, &rid(&t, 1), "state"));
+    assert_eq!(c.read()["method"], json!("routed"));
+    let dc = d.read();
+    assert_eq!(dc["method"], json!("desk.call"), "a desk's line is past the CLI's bound, not its own");
+    d.line(&json!({"id": dc["id"], "result": {"big": "x".repeat(700)}}));
+    assert!(c.closed(), "the reply would pass the CLI's 600 bytes");
+}
+
+/// A desk that leaves before it answers `desk.seen` is "not here" at once.
+#[test]
+fn a_desk_gone_during_seen_settles_it_at_once() {
+    let t = lane_with(Limits { seen: Duration::from_secs(20), ..LIMITS }, T0);
+    let mut d = desk(&t, 1, 1);
+    let mut c = End::hello(&t, "cli");
+    c.line(&call(1, &RequestId::mint(at(T0 - 5_000), [3; 16]), "pane.split"));
+    assert_eq!(d.read()["method"], json!("desk.seen"));
+    let start = std::time::Instant::now();
+    drop(d);
+    assert_eq!(c.read()["error"]["detail"], json!("relay_restarted"));
+    assert!(start.elapsed() < Duration::from_secs(5), "not at the 20 s");
+}
+
+/// One CLI's going leaves another's `desk.seen` in place.
+#[test]
+fn a_cli_gone_leaves_anothers_seen() {
+    let t = lane();
+    let mut d = desk(&t, 1, 1);
+    let mut c = End::hello(&t, "cli");
+    let old = RequestId::mint(at(T0 - 5_000), [3; 16]);
+    c.line(&call(1, &old, "pane.split"));
+    let ask = d.read();
+    assert_eq!(ask["method"], json!("desk.seen"));
+    let other = End::hello(&t, "cli");
+    drop(other);
+    std::thread::sleep(Duration::from_millis(100));
+    d.line(&json!({"id": ask["id"], "result": {"state": {"is": "committed", "window": "w1", "grant": grant(1)}}}));
+    assert_eq!(c.read()["method"], json!("routed"));
 }

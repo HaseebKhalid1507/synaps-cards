@@ -101,6 +101,8 @@ fn every_global_flag_has_its_place() {
     assert_eq!(cli::parse(&twice).unwrap_err(), "--args is given once");
 }
 
+/// Unix paths: the relay is Unix only in this version (§1.6).
+#[cfg(unix)]
 #[test]
 fn where_the_relay_is() {
     use std::ffi::OsString;
