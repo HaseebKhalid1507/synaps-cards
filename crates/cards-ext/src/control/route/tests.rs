@@ -214,6 +214,25 @@ fn ids_the_relay_refuses_before_anything() {
     let other = RequestId::mint(Clock { boot: BootTag::parse("0badb007").unwrap(), ms: BIND + 200 }, [1; 16]);
     assert_eq!(code(&r.call(&split(&other), at(BIND + 300))), "unknown_outcome: expired", "another boot");
     assert_eq!(r.routes(), 0);
+    // Each says what to do.
+    let mut message = |rid: &RequestId, now| match r.call(&split(rid), now) {
+        Go::Refuse(f) => f.message,
+        other => panic!("{other:?}"),
+    };
+    assert!(message(&id(BIND + HORIZON_MS + 1, 1), now).contains("mint one with synaps-desk request-id"));
+    let expired = message(&id(BIND, 1), now);
+    assert!(expired.contains("past its 15 minutes") && expired.contains("mint a new one"), "{expired}");
+}
+
+/// An id minted in the very ms the relay bound is this relay's (§3.6's
+/// "before" is strict): no desk is asked, and the birth rule judges it.
+/// Every grant is stamped at or after the bind, so it can't be born.
+#[test]
+fn an_id_of_the_binds_own_ms_is_this_relays() {
+    let mut r = Router::new(life(), at(BIND));
+    connect(&mut r, 1, desk(1), "bella", vec![window(1, Some(1), &[])], BIND);
+    assert_eq!(code(&r.call(&split(&id(BIND, 1)), at(BIND + 10))), "not_allowed: id_predates_grant");
+    assert!(matches!(r.call(&split(&id(BIND - 1, 2)), at(BIND + 10)), Go::Seen(_)), "the ms before: the desks are asked");
 }
 
 #[test]
@@ -221,7 +240,14 @@ fn the_default_target() {
     let fresh = |n| id(BIND + 200, n);
     // No desk.
     let mut r = Router::new(life(), at(BIND));
-    assert_eq!(code(&r.call(&split(&fresh(1)), at(BIND + 300))), "no_desk");
+    let message = |r: &mut Router, c: &Call| match r.call(c, at(BIND + 300)) {
+        Go::Refuse(f) => format!("{}: {}", f.fault, f.message),
+        other => panic!("{other:?}"),
+    };
+    let hint = message(&mut r, &split(&fresh(1)));
+    assert!(hint.starts_with("no_desk") && hint.contains("\"Let agents drive this window\""), "the hint to ask the user: {hint}");
+    let named = message(&mut r, &call(&fresh(1), "pane.split", json!({"desk": "bella"})));
+    assert_eq!(named, "no_desk: no connected desk is named so");
     // A desk whose only window is Off.
     connect(&mut r, 1, desk(1), "bella", vec![window(1, None, &[])], BIND + 100);
     assert_eq!(code(&r.call(&split(&fresh(1)), at(BIND + 300))), "no_desk");
@@ -292,6 +318,9 @@ fn new_routes_are_at_most_20_then_4_a_second() {
     }
     let Go::Refuse(f) = r.call(&split(&id(BIND + 200, 20)), at(t)) else { panic!() };
     assert_eq!((f.fault.to_string(), f.extra["retry_ms"].clone()), ("rate_limited".into(), json!(250)));
+    // 100 ms on, 400 of the 1,000 milli-tokens are back: 150 ms more.
+    let Go::Refuse(f) = r.call(&split(&id(BIND + 200, 20)), at(t + 100)) else { panic!() };
+    assert_eq!(f.extra["retry_ms"], json!(150));
     assert_eq!(code(&r.call(&split(&id(BIND + 200, 20)), at(t + 249))), "rate_limited");
     assert_eq!(r.call(&split(&id(BIND + 200, 20)), at(t + 250)), to(1, 1, 1, 1));
     // A retry of a routed id costs nothing.
