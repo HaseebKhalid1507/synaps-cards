@@ -31,7 +31,14 @@ impl BootTag {
     /// trailing newline is dropped). Its first 8 hex digits, lowercased.
     /// `None` unless it is a UUID: 8-4-4-4-12 hex digits.
     pub fn linux(boot_id: &str) -> Option<Self> {
-        unimplemented!("C1a")
+        let s = boot_id.strip_suffix('\n').unwrap_or(boot_id);
+        let groups: Vec<&str> = s.split('-').collect();
+        let shape =
+            groups.len() == 5 && groups.iter().zip([8, 4, 4, 4, 12]).all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()));
+        if !shape {
+            return None;
+        }
+        unhex::<4>(&groups[0].to_ascii_lowercase()).map(BootTag)
     }
 
     /// macOS: `kern.boottime`, a `timeval`, rounded to whole seconds (half
@@ -39,12 +46,16 @@ impl BootTag {
     /// boot in two), as the low 32 bits of that second, big-endian. `None`
     /// for a time before the epoch or a `usec` outside a second.
     pub fn macos(sec: i64, usec: i64) -> Option<Self> {
-        unimplemented!("C1a")
+        if sec < 0 || !(0..1_000_000).contains(&usec) {
+            return None;
+        }
+        let rounded = sec as u64 + u64::from(usec >= 500_000);
+        Some(BootTag((rounded as u32).to_be_bytes()))
     }
 
     /// Exactly 8 lowercase hex digits.
     pub fn parse(s: &str) -> Option<Self> {
-        unimplemented!("C1a")
+        unhex::<4>(s).map(BootTag)
     }
 }
 
@@ -74,7 +85,8 @@ pub struct RequestId {
 impl RequestId {
     /// A fresh id at `now`, with 128 random bits from the caller.
     pub fn mint(now: Clock, random: [u8; 16]) -> Self {
-        unimplemented!("C1a")
+        let text = format!("{PREFIX}{}-{}-{}", now.boot, now.ms, hex(&random));
+        RequestId { boot: now.boot, ms: now.ms, text }
     }
 
     /// The grammar alone: `r1-`, 8 lowercase hex, `-`, the ms in decimal
@@ -82,7 +94,24 @@ impl RequestId {
     /// then lowercase hex. A random part under [`RAND_MIN_HEX`] digits is
     /// `bad_request` too (§3.6), and so is one over [`RAND_MAX_HEX`].
     pub fn parse(s: &str) -> Result<Self, Fault> {
-        unimplemented!("C1a")
+        let bad = Fault::plain(Code::BadRequest);
+        if s.len() > MAX_LEN {
+            return Err(bad);
+        }
+        let rest = s.strip_prefix(PREFIX).ok_or(bad)?;
+        let (boot, rest) = rest.split_once('-').ok_or(bad)?;
+        let (ms, rand) = rest.split_once('-').ok_or(bad)?;
+        let boot = BootTag::parse(boot).ok_or(bad)?;
+        let digits = !ms.is_empty() && ms.len() <= MS_MAX_DIGITS && ms.bytes().all(|b| b.is_ascii_digit());
+        if !digits || (ms.len() > 1 && ms.starts_with('0')) {
+            return Err(bad);
+        }
+        let ms: u64 = ms.parse().map_err(|_| bad)?;
+        let hexits = rand.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if !hexits || !(RAND_MIN_HEX..=RAND_MAX_HEX).contains(&rand.len()) {
+            return Err(bad);
+        }
+        Ok(RequestId { boot, ms, text: s.to_string() })
     }
 
     pub fn boot(&self) -> BootTag {
@@ -104,12 +133,21 @@ impl RequestId {
     /// from its mint until just before mint + H, which is when the routing
     /// log lets it go.
     pub fn check(&self, now: Clock) -> Result<(), Fault> {
-        unimplemented!("C1a")
+        if self.boot != now.boot {
+            return Err(Fault::with(Code::UnknownOutcome, Why::Expired));
+        }
+        let Some(age) = now.ms.checked_sub(self.ms) else {
+            return Err(Fault::plain(Code::BadRequest));
+        };
+        if age >= HORIZON_MS {
+            return Err(Fault::with(Code::UnknownOutcome, Why::Expired));
+        }
+        Ok(())
     }
 
     /// When it expires, on its host's boot clock: mint + H (saturating).
     pub fn expires_ms(&self) -> u64 {
-        unimplemented!("C1a")
+        self.ms.saturating_add(HORIZON_MS)
     }
 }
 

@@ -17,9 +17,6 @@
 //! The limits below are §1.3's, §3.5's, §3.6's and §5.3's. Each is a
 //! constant here so the relay, the desk and the CLI hold the same ones.
 
-// Tests first: every body is a stub until the next commit.
-#![allow(unused, clippy::all)]
-
 /// A closed set of names, each its own string on the wire.
 macro_rules! names {
     ($(#[$m:meta])* $name:ident { $($v:ident = $s:literal),+ $(,)? }) => {

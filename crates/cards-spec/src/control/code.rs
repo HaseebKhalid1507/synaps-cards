@@ -73,13 +73,37 @@ pub const EXIT_NO_LANE: u8 = 3;
 impl Code {
     /// §3.5's table: one exit for each code.
     pub fn exit(self) -> u8 {
-        unimplemented!("C1a")
+        use Code::*;
+        match self {
+            Full | Internal => 1,
+            BadRequest | BadParams | UnknownMethod | TooLarge | Ambiguous | Conflict => 2,
+            NoDesk | Unavailable | WrongDaemon | Duplicate => 3,
+            NotAllowed => 4,
+            Stale => 5,
+            Busy | InProgress => 6,
+            RateLimited | Overloaded => 7,
+            NotFound => 8,
+            Unsupported | Protocol => 9,
+            Timeout | UnknownOutcome => 10,
+            Cancelled => 11,
+        }
     }
 
     /// The reasons this code may carry (§3.5), and whether it must carry
     /// one. Every other code carries none.
     pub fn whys(self) -> (&'static [Why], bool) {
-        unimplemented!("C1a")
+        use Why::*;
+        match self {
+            Code::NotAllowed => (&[UserOnly, Off, Stopped, GrantEnded, FocusedPane, IdPredatesGrant], true),
+            Code::Busy => (&[NeedsYou, UnsentText, Gesture, Pointer, Attaching, Restoring, NoRoom, Fold], true),
+            Code::Unsupported => (&[NotLive, RevealsNotLive, Phase], true),
+            Code::Cancelled => (&[Deadline, Disconnected, Stopped, GrantEnded], true),
+            Code::UnknownOutcome => (&[Expired, DeskGone, RelayRestarted, SeveralDesks], true),
+            // §4.4: "past either, `full: attachments`". At 9 panes it is
+            // `full` alone.
+            Code::Full => (&[Attachments], false),
+            _ => (&[], false),
+        }
     }
 
     /// The key a reason goes under: `detail` for `unknown_outcome` (§1.4,
@@ -87,7 +111,7 @@ impl Code {
     /// codes with a `why`, for the object a seen id's outcome is told in
     /// (`detail.outcome`, §3.5).
     pub fn reason_key(self) -> &'static str {
-        unimplemented!("C1a")
+        if self == Code::UnknownOutcome { "detail" } else { "why" }
     }
 }
 
@@ -102,7 +126,12 @@ impl Fault {
     /// `None` if the reason isn't in the code's set, or a code that needs
     /// one has none.
     pub fn new(code: Code, why: Option<Why>) -> Option<Self> {
-        unimplemented!("C1a")
+        let (set, needed) = code.whys();
+        let ok = match why {
+            Some(w) => set.contains(&w),
+            None => !needed,
+        };
+        ok.then_some(Fault { code, why })
     }
 
     /// A code that takes no reason.
@@ -124,7 +153,7 @@ impl Fault {
     }
 
     pub fn exit(self) -> u8 {
-        unimplemented!("C1a")
+        self.code.exit()
     }
 }
 

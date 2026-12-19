@@ -13,11 +13,17 @@ use crate::Error;
 
 /// A number from 1, in decimal with no leading zero, at most `u64::MAX`.
 pub(crate) fn positive(s: &str) -> Option<u64> {
-    unimplemented!("C1a")
+    let digits = !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit()) && !s.starts_with('0');
+    if !digits {
+        return None;
+    }
+    s.parse().ok()
 }
 
 pub(crate) fn host_label(s: &str) -> bool {
-    unimplemented!("C1a")
+    s.len() <= HOST_MAX
+        && s.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 /// How a desk is named (§2.1): by a hex prefix of its instance (6 to 32
@@ -34,7 +40,14 @@ pub enum DeskSel {
 
 impl DeskSel {
     pub fn parse(s: &str) -> Option<Self> {
-        unimplemented!("C1a")
+        let hexits = |h: &str| (SHORT_HEX..=DeskId::HEX).contains(&h.len()) && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if let Some(h) = s.strip_prefix(DeskId::PREFIX) {
+            return hexits(h).then(|| DeskSel::Prefix(h.to_string()));
+        }
+        if hexits(s) {
+            return Some(DeskSel::Prefix(s.to_string()));
+        }
+        host_label(s).then(|| DeskSel::Host(s.to_string()))
     }
 
     /// Whether it names the desk `id` on `host`. A prefix also names a desk
@@ -43,7 +56,10 @@ impl DeskSel {
     /// one connected desk matches; otherwise `ambiguous`, with the list
     /// (§2.1). So a host names a desk only while it has exactly one.
     pub fn matches(&self, id: &DeskId, host: &str) -> bool {
-        unimplemented!("C1a")
+        match self {
+            DeskSel::Prefix(p) => id.hex().starts_with(p.as_str()) || host == p,
+            DeskSel::Host(h) => host == h,
+        }
     }
 
     pub fn as_str(&self) -> &str {
@@ -66,7 +82,15 @@ pub enum TabSel {
 
 impl TabSel {
     pub fn parse(s: &str) -> Option<Self> {
-        unimplemented!("C1a")
+        match s {
+            "next" => Some(TabSel::Next),
+            "prev" => Some(TabSel::Prev),
+            "last" => Some(TabSel::Last),
+            _ => match s.strip_prefix("nth:") {
+                Some(n) => positive(n).and_then(|n| u32::try_from(n).ok()).map(TabSel::Nth),
+                None => TabId::parse(s).map(TabSel::Id),
+            },
+        }
     }
 }
 
@@ -93,7 +117,9 @@ pub const CHAT_MAX: usize = 128;
 
 impl Chat {
     pub fn parse(s: &str) -> Option<Self> {
-        unimplemented!("C1a")
+        let ok =
+            !s.is_empty() && s.len() <= CHAT_MAX && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'));
+        ok.then(|| Chat(s.to_string()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -169,7 +195,49 @@ impl Target {
     /// `/`. Each level is named at most once, by the path or by its own
     /// flag. `--showing` picks the desk and window, so it takes neither.
     pub fn from_flags(f: &Flags) -> Result<Target, Error> {
-        unimplemented!("C1a")
+        let mut t = Target::default();
+        if let Some(path) = f.target {
+            let segs: Vec<&str> = path.split('/').collect();
+            let bad = || Error::new("--target", format!("{path:?} isn't a target; give <desk>[/w<n>[/p<n>[/t<n>]]], as 3fa91c/w1/p2/t7"));
+            if segs.len() > 4 {
+                return Err(bad());
+            }
+            t.desk = Some(DeskSel::parse(segs[0]).ok_or_else(bad)?);
+            if let Some(w) = segs.get(1) {
+                t.window = Some(WindowId::parse(w).ok_or_else(bad)?);
+            }
+            if let Some(p) = segs.get(2) {
+                t.pane = Some(PaneId::parse(p).ok_or_else(bad)?);
+            }
+            if let Some(tab) = segs.get(3) {
+                t.tab = Some(TabSel::Id(TabId::parse(tab).ok_or_else(bad)?));
+            }
+        }
+        fn level<T>(
+            slot: &mut Option<T>,
+            flag: &str,
+            given: Option<&str>,
+            parse: impl Fn(&str) -> Option<T>,
+            form: &str,
+        ) -> Result<(), Error> {
+            let Some(s) = given else { return Ok(()) };
+            if slot.is_some() {
+                return Err(Error::new(flag, format!("--target names it already; give {flag} or --target's level, not both")));
+            }
+            *slot = Some(parse(s).ok_or_else(|| Error::new(flag, format!("{s:?} isn't {form}")))?);
+            Ok(())
+        }
+        level(&mut t.desk, "--desk", f.desk, DeskSel::parse, "a desk (a hex prefix of 6 or more, or a host)")?;
+        level(&mut t.window, "--window", f.window, WindowId::parse, "a window (w<n>)")?;
+        level(&mut t.pane, "--pane", f.pane, PaneId::parse, "a pane (p<n>)")?;
+        level(&mut t.tab, "--tab", f.tab, TabSel::parse, "a tab (t<n>, next, prev, last or nth:<n>)")?;
+        if let Some(s) = f.showing {
+            if t.desk.is_some() || t.window.is_some() {
+                return Err(Error::new("--showing", "it picks the desk and the window; drop --desk, --window and --target's desk"));
+            }
+            t.showing = Some(Chat::parse(s).ok_or_else(|| Error::new("--showing", format!("{s:?} isn't a chat's id or name")))?);
+        }
+        Ok(t)
     }
 
     /// Whether a retry's selectors agree with the route its id is pinned to
@@ -177,6 +245,6 @@ impl Target {
     /// named, is that window. Otherwise the relay answers `conflict`. Panes
     /// and tabs are the desk's to judge: they are in the `op`.
     pub fn agrees(&self, desk: &DeskId, host: &str, window: WindowId) -> bool {
-        unimplemented!("C1a")
+        self.desk.as_ref().is_none_or(|d| d.matches(desk, host)) && self.window.is_none_or(|w| w == window)
     }
 }

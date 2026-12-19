@@ -28,7 +28,9 @@ pub struct Op([u8; 16]);
 
 impl Op {
     pub fn of(cmd: &str, args: &Map<String, Value>, if_rev: Option<u64>, target: &Target) -> Op {
-        unimplemented!("C1a")
+        let mut out = [0u8; 16];
+        out.copy_from_slice(&sha256(&preimage(cmd, args, if_rev, target))[..16]);
+        Op(out)
     }
 
     pub fn as_bytes(&self) -> &[u8; 16] {
@@ -38,7 +40,10 @@ impl Op {
 
 /// What [`Op::of`] hashes.
 pub fn preimage(cmd: &str, args: &Map<String, Value>, if_rev: Option<u64>, target: &Target) -> Vec<u8> {
-    unimplemented!("C1a")
+    let args = sorted_json(&Value::Object(args.clone()));
+    let target = serde_json::to_string(target).expect("a target always serializes");
+    let rev = if_rev.map(|r| r.to_string()).unwrap_or_default();
+    [TAG, cmd, &args, &rev, &target].join("\0").into_bytes()
 }
 
 impl std::fmt::Display for Op {

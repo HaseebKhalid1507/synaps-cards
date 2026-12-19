@@ -24,8 +24,8 @@ macro_rules! token {
 
             /// The prefix, then exactly [`Self::HEX`] lowercase hex digits.
             pub fn parse(s: &str) -> Option<Self> {
-        unimplemented!("C1a")
-    }
+                unhex::<$n>(s.strip_prefix($prefix)?).map($name)
+            }
 
             /// The hex digits alone.
             pub fn hex(&self) -> String {
@@ -82,7 +82,7 @@ pub const SHORT_HEX: usize = 6;
 impl DeskId {
     /// As the chip and `--human` show it: the first 6 hex after the prefix.
     pub fn short(&self) -> String {
-        unimplemented!("C1a")
+        self.hex()[..SHORT_HEX].to_string()
     }
 }
 
@@ -97,8 +97,8 @@ macro_rules! counter {
 
             /// `None` for 0: counters start at 1.
             pub fn new(n: u64) -> Option<Self> {
-        unimplemented!("C1a")
-    }
+                (n > 0).then_some($name(n))
+            }
 
             pub fn get(self) -> u64 {
                 self.0
@@ -107,8 +107,8 @@ macro_rules! counter {
             /// The prefix, then a number from 1 in decimal with no leading
             /// zero, at most `u64::MAX`.
             pub fn parse(s: &str) -> Option<Self> {
-        unimplemented!("C1a")
-    }
+                $name::new(super::target::positive(s.strip_prefix($prefix)?)?)
+            }
         }
 
         impl std::fmt::Display for $name {
