@@ -641,3 +641,34 @@ fn a_desk_gone_settles_only_its_own_questions() {
     let e = c.read();
     assert_eq!((e["id"].clone(), e["error"]["detail"].clone()), (json!(2), json!("relay_restarted")), "{e}");
 }
+
+/// The ping takes an id of its own from the one counter: a call out
+/// before it and one sent after it keep theirs, and each answer reaches
+/// its own caller.
+#[test]
+fn a_ping_between_two_calls_takes_no_calls_id() {
+    let t = lane();
+    let mut old = desk(&t, 1, 1);
+    tick(&t, 10);
+    let mut c1 = End::hello(&t, "cli");
+    c1.line(&call(1, &rid(&t, 1), "state"));
+    assert_eq!(c1.read()["method"], json!("routed"));
+    let first = old.read();
+    let mut new = End::hello(&t, "desk");
+    new.line(&hello_of(1));
+    assert_eq!(new.read()["error"]["code"], json!("duplicate"));
+    assert!(new.closed());
+    let ping = old.read();
+    assert_eq!(ping["method"], json!("desk.seen"));
+    let mut c2 = End::hello(&t, "cli");
+    c2.line(&call(2, &rid(&t, 2), "state"));
+    assert_eq!(c2.read()["method"], json!("routed"));
+    let second = old.read();
+    let ids = [first["id"].as_u64().unwrap(), ping["id"].as_u64().unwrap(), second["id"].as_u64().unwrap()];
+    assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2], "{ids:?}");
+    old.line(&json!({"id": ping["id"], "result": {}}));
+    old.line(&json!({"id": first["id"], "result": {"n": 1}}));
+    old.line(&json!({"id": second["id"], "result": {"n": 2}}));
+    assert_eq!(c1.read(), json!({"id": 1, "result": {"n": 1}}));
+    assert_eq!(c2.read(), json!({"id": 2, "result": {"n": 2}}));
+}
