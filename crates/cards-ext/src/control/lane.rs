@@ -14,7 +14,8 @@
 //! duplicate's ping, a `desk.call`'s waiter) is an entry in one timer table,
 //! removed when its work settles, and the timer thread sleeps until the
 //! first of them or the log's next expiry; with neither, it sleeps until
-//! woken.
+//! woken. Arming a timer wakes it, and so does letting go of the state
+//! with the log's next expiry moved, by whatever path ([`Locked`]).
 //!
 //! **Output** (§5.3) is counted at enqueue, the bytes a writer holds
 //! included: a line is queued only if it fits its connection's bound (1 MiB
@@ -200,6 +201,8 @@ struct State {
     /// A `desk.seen` frame's id → whose answer it waits for, and for what.
     asks: HashMap<u64, Ask>,
     timers: BTreeMap<Key, Timer>,
+    /// The log's next expiry as the timer last saw it, which it waits for.
+    alarm: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -220,8 +223,38 @@ struct Shared {
 }
 
 impl Shared {
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().expect("state")
+    fn lock(&self) -> Locked<'_> {
+        Locked { s: self, st: self.state.lock().expect("state") }
+    }
+}
+
+/// The state, held. Letting it go keeps the timer on the log: whatever
+/// moved the log's next expiry (a route pinned, recovered, refused at its
+/// desk or never forwarded), the timer is woken to wait for the new one.
+/// Only the timer itself holds the state without this.
+struct Locked<'a> {
+    s: &'a Shared,
+    st: MutexGuard<'a, State>,
+}
+
+impl std::ops::Deref for Locked<'_> {
+    type Target = State;
+    fn deref(&self) -> &State {
+        &self.st
+    }
+}
+
+impl std::ops::DerefMut for Locked<'_> {
+    fn deref_mut(&mut self) -> &mut State {
+        &mut self.st
+    }
+}
+
+impl Drop for Locked<'_> {
+    fn drop(&mut self) {
+        if self.st.router.next_expiry() != self.st.alarm {
+            self.s.wake.notify_all();
+        }
     }
 }
 
@@ -257,6 +290,7 @@ pub fn bind(run: &Path, profile: Option<&str>, cfg: Cfg) -> Result<Lane, Dormant
             fanouts: HashMap::new(),
             asks: HashMap::new(),
             timers: BTreeMap::new(),
+            alarm: None,
         }),
         wake: Condvar::new(),
         pending: AtomicUsize::new(0),
@@ -360,9 +394,10 @@ fn disarm(st: &mut State, key: Option<Key>) {
 }
 
 /// The one timer thread: it fires what is due, expires the log, and sleeps
-/// until the next of either, or until woken when there is neither.
+/// until the next of either, or until woken: by a timer armed, or by the
+/// log's next expiry moving (see [`Locked`]). An empty one sleeps.
 fn timer_loop(s: &Arc<Shared>) {
-    let mut st = s.lock();
+    let mut st = s.state.lock().expect("state");
     loop {
         if s.stop.load(Ordering::SeqCst) {
             return;
@@ -379,7 +414,8 @@ fn timer_loop(s: &Arc<Shared>) {
         }
         let clock = (s.cfg.clock)();
         st.router.expire(clock);
-        let route = st.router.next_expiry().map(|ms| Duration::from_millis(ms.saturating_sub(clock.ms)));
+        st.alarm = st.router.next_expiry();
+        let route = st.alarm.map(|ms| Duration::from_millis(ms.saturating_sub(clock.ms)));
         let timer = st.timers.first_key_value().map(|(k, _)| k.0.saturating_duration_since(Instant::now()));
         st = match route.into_iter().chain(timer).min() {
             None => s.wake.wait(st).expect("state"),

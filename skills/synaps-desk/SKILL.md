@@ -7,7 +7,7 @@ description: Arrange the user's synaps-desk window (open a chat beside theirs, s
 
 **The command is `synaps-desk`**, every example below as written. Cards' setup installs it as `~/.local/bin/synaps-desk`, a two-line wrapper for the binary it builds beside its extension (`<plugin>/target/release/synaps-desk`; the plugin is `~/.synaps-cli/plugins/cards` unless it was installed elsewhere). If your shell says `synaps-desk: command not found`, `~/.local/bin` isn't on its `PATH`, or setup found another `synaps-desk` there and left it alone: setup's last line says which. Then put the binary's full path where `synaps-desk` is written, the same in every command. The relay it talks to runs inside cards when `extension.cards.control` is on.
 
-`synaps-desk <noun> <verb> [args]` prints one JSON object and exits with a stable code. It only works while the user has switched on **Let agents drive this window** (palette or Settings › Agent control). If they haven't, you get `no_desk` (exit 3): ask them, once, in plain text. Never ask them to switch it on for you silently, and never try to work around it.
+`synaps-desk <noun> <verb> [args]` prints one JSON object and exits with a stable code. It only works while the user has switched on **Let agents drive this window** (palette or Settings › Agent control). If they haven't, you get `no_desk` (exit 3): ask them, once, in plain text. A `no_desk` saying a desk **is still connecting** isn't that: it's switched on and on its way, so wait a second, run `synaps-desk info` to see the desks again, and retry; don't ask. Never ask them to switch it on for you silently, and never try to work around it.
 
 What you can do is layout only: open a live chat as a new tab in a pane the user isn't in, show or close tabs there, split, close panes, set the panels, open Settings or Usage, scroll. You can't type, send, answer prompts, halt chats, move the user's focus, or touch the focused pane. Anything that needs the user freezes its pane: you wait (`busy`), you don't push.
 
@@ -43,7 +43,7 @@ A retry is the **same call**: the same id, command, args, `--if-rev` and target 
 | 0 | ok | |
 | 1 | ran and failed (`full`, `internal`) | read `state` |
 | 2 | fix the call (`bad_params`, `bad_request`, `ambiguous`, `conflict`, `too_large`) | `ambiguous`: name `--desk`/`--window`; `conflict`: see above, don't just re-mint |
-| 3 | nothing to talk to (`no_desk`, `unavailable`, `wrong_daemon`, `duplicate`) | `no_desk`: ask the user, once, to let agents drive a window. `unavailable`: the relay isn't there (`extension.cards.control` off, the daemon down, a desk still connecting): that is setup, not the user's consent; say what the message says |
+| 3 | nothing to talk to (`no_desk`, `unavailable`, `wrong_daemon`, `duplicate`) | `no_desk`: ask the user, once, to let agents drive a window, unless it says a desk is still connecting: then wait a second, `synaps-desk info`, and retry, without asking. `unavailable`: the relay isn't there (`extension.cards.control` off, the daemon down): that is setup, not the user's consent; say what the message says |
 | 4 | not allowed (`why` says) | `focused_pane`: use another pane or `--split right`; `id_predates_grant`: mint a new id |
 | 5 | `stale` | read `state`, decide again |
 | 6 | `busy`, `in_progress` (`why` says) | it waited `--wait` and didn't run; try later with the same id |

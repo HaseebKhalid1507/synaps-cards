@@ -79,7 +79,9 @@
 >   measured with the allocator's own block sizes, inside §5.3's 320 KiB (the
 >   last doubling briefly holds both halves, 384 KiB, while it copies).
 >   Entries leave at mint + H on the relay's timer, with no call to prompt it,
->   and an empty log keeps no wake.
+>   and an empty log keeps no wake. Whatever moves the log's next expiry (a
+>   route pinned, recovered, or kept without being forwarded) wakes the
+>   timer as it lets go of the relay's state; nothing else need happen.
 > - **A lookup (`desk.seen`) binds once.** When its answers are in, the id is
 >   checked again and the log read again: a route pinned meanwhile is the
 >   route (or its `conflict`, or `desk_gone`). Each question is owned by the
