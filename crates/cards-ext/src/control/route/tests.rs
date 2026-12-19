@@ -529,6 +529,7 @@ fn the_log_at_its_cap_fits_320_kib() {
     assert!(live <= 320 * 1024, "{live} bytes live at the cap");
     assert!(peak <= 320 * 1024 + 160 * 1024, "{peak}: the last doubling holds both");
     let (_, after, _) = counting::measure(|| r.expire(at(BIND + 200 + HORIZON_MS)));
+    println!("routing log at its cap of {ROUTES_MAX}: {live} B live, {peak} B at peak; its expiry gives back {} B", -after);
     assert_eq!(r.routes(), 0);
     assert!(r.log_capacity() <= 8, "{}", r.log_capacity());
     assert!(after <= -(250 * 1024), "{after}: given back");
