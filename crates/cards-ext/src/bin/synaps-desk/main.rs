@@ -200,7 +200,7 @@ mod unix {
         }
     }
 
-    enum Lost {
+    pub(crate) enum Lost {
         Timeout,
         Closed(String),
         Protocol(String),
@@ -257,7 +257,7 @@ mod unix {
 
     /// What an I/O error means here: try again (`None`, a signal), the
     /// deadline, or the connection lost.
-    fn lost(e: std::io::Error) -> Option<Lost> {
+    pub(crate) fn lost(e: std::io::Error) -> Option<Lost> {
         match e.kind() {
             std::io::ErrorKind::Interrupted => None,
             std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => Some(Lost::Timeout),

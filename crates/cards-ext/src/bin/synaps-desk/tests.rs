@@ -245,6 +245,18 @@ mod unix {
 
     use super::*;
 
+    /// A signal mid-read or mid-write is tried again, on the same deadline;
+    /// a timeout is the deadline; anything else is the connection lost.
+    #[test]
+    fn an_interrupted_io_is_tried_again() {
+        use crate::unix::{Lost, lost};
+        use std::io::{Error, ErrorKind};
+        assert!(lost(Error::from(ErrorKind::Interrupted)).is_none());
+        assert!(matches!(lost(Error::from(ErrorKind::WouldBlock)), Some(Lost::Timeout)));
+        assert!(matches!(lost(Error::from(ErrorKind::TimedOut)), Some(Lost::Timeout)));
+        assert!(matches!(lost(Error::from(ErrorKind::BrokenPipe)), Some(Lost::Closed(_))));
+    }
+
     fn run(s: &str) -> (u8, Value) {
         let mut out = Vec::new();
         let code = crate::run(&argv(s), &mut out);

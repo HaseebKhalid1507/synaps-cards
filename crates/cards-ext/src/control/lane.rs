@@ -641,6 +641,11 @@ fn next_line(r: &mut BufReader<UnixStream>, buf: &mut Vec<u8>) -> Result<(), boo
     }
 }
 
+/// A CLI with more than half its bound unread isn't read (§5.3).
+fn backs_off(pending: usize, limits: &Limits) -> bool {
+    pending > limits.pending_cli / 2
+}
+
 fn read_loop(s: &Arc<Shared>, conn: Conn, stream: UnixStream, q: &Out) {
     let limits = s.cfg.limits;
     let mut r = BufReader::with_capacity(64 * 1024, stream);
@@ -656,7 +661,7 @@ fn read_loop(s: &Arc<Shared>, conn: Conn, stream: UnixStream, q: &Out) {
             let _g = q
                 .drained
                 .wait_timeout_while(g, limits.not_reading, |_| {
-                    q.pending.load(Ordering::SeqCst) > limits.pending_cli / 2 && !s.stop.load(Ordering::SeqCst)
+                    backs_off(q.pending.load(Ordering::SeqCst), &limits) && !s.stop.load(Ordering::SeqCst)
                 })
                 .expect("out");
         }

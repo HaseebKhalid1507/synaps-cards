@@ -1334,3 +1334,12 @@ fn a_recovered_route_kept_unforwarded_expires_on_its_own() {
     let room = lane.shared.state.lock().unwrap().router.log_capacity();
     assert!(room <= 8, "{room}");
 }
+
+/// Backpressure's edge (§5.3): a CLI with half its bound unread is read
+/// still; one byte more, and it isn't.
+#[test]
+fn a_cli_is_read_until_past_half_its_bound() {
+    let l = Limits { pending_cli: 1_000, ..LIMITS };
+    assert!(!backs_off(500, &l));
+    assert!(backs_off(501, &l));
+}
