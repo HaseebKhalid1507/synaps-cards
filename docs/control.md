@@ -117,6 +117,19 @@
 >   isn't served before D2's registry (`unsupported: phase`). Positionals go
 >   in `args["_"]` for the desk's registry to name; a flag's value is a
 >   string and `--args` is typed, so the two are different calls.
+>
+> **Rulings since v4.1** (Shady, on desk #218's seam; the workspace design
+> takes them at its next revision):
+> - **`unsupported: split_off`** is a shared reason: `pane.split` (and
+>   `session.open --split`) when split panes are off in the window's
+>   settings. Exit 9, as `unsupported` is. A setting, not a transient state:
+>   `--wait` doesn't outlast it, so it isn't `busy`. §3.5's exit 9 row reads
+>   `unsupported` (`why`: `not_live`, `reveals_not_live`, `phase`,
+>   `split_off`).
+> - **A `cmd` the registry doesn't have is `bad_params`,** refused by the desk
+>   before anything is reserved (§3.6), with no reason: an unknown command is
+>   a bad argument to a known method (`desk.call`), not an unknown method.
+>   The message names `synaps-desk commands`.
 
 ---
 

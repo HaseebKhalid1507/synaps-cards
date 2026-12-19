@@ -45,7 +45,7 @@ CODES = (
 WHYS = {
     "not_allowed": ("user_only off stopped grant_ended focused_pane id_predates_grant", True),
     "busy": ("needs_you unsent_text gesture pointer attaching restoring no_room fold", True),
-    "unsupported": ("not_live reveals_not_live phase", True),
+    "unsupported": ("not_live reveals_not_live phase split_off", True),
     "cancelled": ("deadline disconnected stopped grant_ended", True),
     "unknown_outcome": ("expired desk_gone relay_restarted several_desks", True),
     "full": ("attachments", False),

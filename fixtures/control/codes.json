@@ -145,7 +145,8 @@
       "why": [
         "not_live",
         "reveals_not_live",
-        "phase"
+        "phase",
+        "split_off"
       ],
       "why_required": true
     },

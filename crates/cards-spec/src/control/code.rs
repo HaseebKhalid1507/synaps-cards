@@ -53,6 +53,9 @@ names!(
         NotLive = "not_live",
         RevealsNotLive = "reveals_not_live",
         Phase = "phase",
+        // Split panes are off in the window's settings (Shady's ruling on
+        // desk #218): a setting, so `unsupported`, never `busy`.
+        SplitOff = "split_off",
         Deadline = "deadline",
         Disconnected = "disconnected",
         Expired = "expired",
@@ -96,7 +99,7 @@ impl Code {
         match self {
             Code::NotAllowed => (&[UserOnly, Off, Stopped, GrantEnded, FocusedPane, IdPredatesGrant], true),
             Code::Busy => (&[NeedsYou, UnsentText, Gesture, Pointer, Attaching, Restoring, NoRoom, Fold], true),
-            Code::Unsupported => (&[NotLive, RevealsNotLive, Phase], true),
+            Code::Unsupported => (&[NotLive, RevealsNotLive, Phase, SplitOff], true),
             Code::Cancelled => (&[Deadline, Disconnected, Stopped, GrantEnded], true),
             Code::UnknownOutcome => (&[Expired, DeskGone, RelayRestarted, SeveralDesks], true),
             // §4.4: "past either, `full: attachments`". At 9 panes it is
