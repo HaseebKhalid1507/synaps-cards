@@ -670,3 +670,48 @@ mod counting {
         (out, LIVE.with(Cell::get), PEAK.with(Cell::get))
     }
 }
+
+/// The log's room, step by step: 8 for its first entry, doubled only when
+/// full, kept while over a quarter full, and halved to twice what's left
+/// (never under 8) once it's a quarter or less.
+#[test]
+fn the_log_grows_by_doubling_and_gives_back_a_quarter() {
+    let mut r = one_desk();
+    let route = Route { desk: desk(1), window: w(1), grant: grant(1) };
+    let mint = |n: u64, ms: u64| RequestId::mint(at(ms), (n as u128).to_be_bytes());
+    let mut rooms = Vec::new();
+    for n in 0..64u64 {
+        // The first 40 expire a minute before the last 24.
+        r.pin(&mint(n, if n < 40 { BIND + 200 } else { BIND + 60_200 }), route.clone());
+        rooms.push(r.log_capacity());
+    }
+    assert_eq!(&rooms[..3], &[8, 8, 8], "8 for the first, not grown again until full");
+    assert_eq!((rooms[7], rooms[8], rooms[15], rooms[16], rooms[63]), (8, 16, 16, 32, 64));
+    r.expire(at(BIND + 199 + HORIZON_MS));
+    assert_eq!((r.routes(), r.log_capacity()), (64, 64), "nothing expired, nothing given back");
+    for n in 64..96u64 {
+        r.pin(&mint(n, BIND + 120_200), route.clone());
+    }
+    assert_eq!((r.routes(), r.log_capacity()), (96, 128));
+    r.expire(at(BIND + 200 + HORIZON_MS));
+    assert_eq!((r.routes(), r.log_capacity()), (56, 128), "56 of 128 left: over a quarter, kept");
+    r.expire(at(BIND + 60_200 + HORIZON_MS));
+    assert_eq!((r.routes(), r.log_capacity()), (32, 64), "32 of 128, a quarter exactly: twice what's left");
+    for n in 0..11u64 {
+        r.pin(&mint(200 + n, BIND + 120_200), route.clone());
+    }
+    assert_eq!((r.routes(), r.log_capacity()), (43, 64));
+    r.expire(at(BIND + 120_200 + HORIZON_MS));
+    assert_eq!((r.routes(), r.log_capacity()), (0, 8), "emptied: 8 kept");
+    r.pin(&mint(300, BIND + 180_200), route.clone());
+    r.pin(&mint(301, BIND + 180_200), route.clone());
+    r.pin(&mint(302, BIND + 180_300), route.clone());
+    r.pin(&mint(303, BIND + 180_300), route.clone());
+    r.pin(&mint(304, BIND + 180_300), route.clone());
+    for n in 305..340u64 {
+        r.pin(&mint(n, BIND + 180_200), route.clone());
+    }
+    assert_eq!((r.routes(), r.log_capacity()), (40, 64));
+    r.expire(at(BIND + 180_200 + HORIZON_MS));
+    assert_eq!((r.routes(), r.log_capacity()), (3, 8), "3 of 64: twice 3 is under 8, so 8");
+}
