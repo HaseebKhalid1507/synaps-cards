@@ -40,12 +40,15 @@ fn the_hello_is_the_pinned_daemons() {
 }
 
 #[test]
-fn the_welcome_is_read_for_four_fields() {
+fn the_welcome_is_read_for_five_fields() {
     let w = read(fixture("welcome.json").as_bytes(), FRAME_MAX).unwrap();
     assert_eq!(w.ty.as_deref(), Some("welcome"));
     assert_eq!(w.pid, Some(2_179_184));
     assert_eq!(w.profile, Some(None));
     assert_eq!(w.generation, Some(1));
+    assert_eq!(w.boot_id.as_deref(), Some("63abd944d0dc4b25"), "the daemon's lifetime, for the control lane");
+    let older = fixture("welcome.json").replace(",\"boot_id\":\"63abd944d0dc4b25\"", "");
+    assert_eq!(read(older.as_bytes(), FRAME_MAX).unwrap().boot_id, None, "an older daemon gives none");
     let named = fixture("welcome.json").replace("\"profile\":null", "\"profile\":\"work\"");
     assert_eq!(read(named.as_bytes(), FRAME_MAX).unwrap().profile, Some(Some("work".into())));
 }

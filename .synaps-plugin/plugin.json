@@ -23,6 +23,12 @@
         "type": "bool",
         "description": "Offer the agent cards_page: pages of blocks that stay after a chat ends, for synaps-desk to show as tabs. Off by default, and served only under the Synaps daemon on its default folders. This build makes markdown, stats and status blocks. Takes effect at synaps daemon reload-extension cards.",
         "default": false
+      },
+      {
+        "key": "control",
+        "type": "bool",
+        "description": "Serve app control's relay: the synaps-desk CLI reaches a synaps-desk window whose user lets agents drive it, to arrange its panes, tabs and panels (never to type, send or answer). Off by default, and served only under the Synaps daemon on its default folders. Takes effect at synaps daemon reload-extension cards.",
+        "default": false
       }
     ]
   }

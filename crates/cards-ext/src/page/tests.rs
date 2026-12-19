@@ -866,7 +866,7 @@ fn a_create_retried_while_listing_the_deletion_records_fails() {
 /// never twice.
 #[test]
 fn the_keeper_starts_once_with_the_first_proof() {
-    let p = Proven { pid: 7, profile: None, generation: 1, record: "test".into() };
+    let p = Proven { pid: 7, profile: None, generation: 1, boot_id: String::new(), record: "test".into() };
     let mut d = Disc::default();
     assert!(d.prove(p.clone()), "the first proof starts the keeper");
     assert!(!d.prove(p.clone()), "a second keeper");
@@ -1031,7 +1031,7 @@ fn a_call_between_a_proof_and_its_store_is_left_as_it_left_it() {
             wait.recv().unwrap();
         }));
         let s = shared.clone();
-        let proven = Proven { pid: 1, profile: None, generation: 1, record: "test".into() };
+        let proven = Proven { pid: 1, profile: None, generation: 1, boot_id: String::new(), record: "test".into() };
         let attempt = std::thread::spawn(move || publish(&s, Ok(proven)));
         at_pause.recv_timeout(Duration::from_secs(10)).expect("the attempt reached its pause");
         // Between: a call sees the proof and opens the store.
@@ -1129,4 +1129,19 @@ fn a_record_purging_is_never_said_removed() {
     for r in [&created, &retried] {
         assert_eq!(line2(r), "already applied · that page was deleted 15:02 UTC; its removal for good isn't finished", "{r}");
     }
+}
+
+/// §1.3's schedule, which app control's relay shares: at once, at 250 ms,
+/// 500 ms and 1 s, then every 2 s to a minute; and the wait for each.
+#[test]
+fn discovery_times_pages_and_control_share() {
+    let t = discovery_times();
+    assert_eq!(&t[..6], &[0, 250, 500, 1000, 2000, 4000]);
+    assert_eq!((t.len(), t.last()), (34, Some(&60_000)));
+    let start = Instant::now();
+    sleep_until(start, 60);
+    assert!(start.elapsed() >= Duration::from_millis(60));
+    let before = Instant::now();
+    sleep_until(start, 0);
+    assert!(before.elapsed() < Duration::from_millis(30), "a time past is no wait");
 }

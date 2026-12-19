@@ -72,10 +72,8 @@ mod methods;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -166,12 +164,6 @@ pub fn path(run: &Path, profile: Option<&str>) -> PathBuf {
         None => format!("{SERVICE}.sock"),
         Some(p) => format!("{SERVICE}-{p}.sock"),
     })
-}
-
-fn lock_path(sock: &Path) -> PathBuf {
-    let mut s = sock.as_os_str().to_owned();
-    s.push(".lock");
-    PathBuf::from(s)
 }
 
 // ── What a change is, counted ─────────────────────────────────────────────
@@ -432,11 +424,9 @@ impl Cfg {
 
 /// A lane being served.
 pub struct Lane {
-    pub path: PathBuf,
-    ours: (u64, u64),
+    placed: crate::sock::Placed,
     hub: Arc<Hub>,
     accept: Option<std::thread::JoinHandle<()>>,
-    _lock: File,
     #[cfg_attr(not(test), allow(dead_code))]
     pub counts: Arc<Counts>,
 }
@@ -455,9 +445,7 @@ pub struct Counts {
     pub polls: AtomicUsize,
 }
 
-/// Why nothing was bound: said in the extension's log, and to a test.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Dormant(pub String);
+pub use crate::sock::Dormant;
 
 /// What is at the socket's path (a stat, not followed); a test can fail it.
 fn look(sock: &Path, cfg: &Cfg) -> io::Result<std::fs::Metadata> {
@@ -469,70 +457,11 @@ fn look(sock: &Path, cfg: &Cfg) -> io::Result<std::fs::Metadata> {
     std::fs::symlink_metadata(sock)
 }
 
-fn same(m: &std::fs::Metadata) -> (u64, u64) {
-    (m.dev(), m.ino())
-}
-
 /// Bind the lane under the dash's rules, and serve it on its own thread.
 pub(super) fn bind(s: &Arc<Shared>, run: &Path, cfg: Cfg) -> Result<Lane, Dormant> {
     let sock = path(run, cfg.profile.as_deref());
-    let shown = sock.display().to_string();
     let dormant = |why: String| Dormant(why);
-    // The run folder: a real folder of this user's, private.
-    let m = std::fs::symlink_metadata(run).map_err(|e| dormant(format!("{e} on {}", run.display())))?;
-    if !m.is_dir() || m.uid() != cfg.me || m.mode() & 0o077 != 0 {
-        return Err(dormant(format!(
-            "{} isn't a private folder of this user's (uid {}, mode {:o}); the pages lane isn't served",
-            run.display(),
-            m.uid(),
-            m.mode() & 0o777
-        )));
-    }
-    // The lock, from before the path is looked at until the lane stops.
-    let lock = sys::open_lock(&lock_path(&sock)).map_err(|e| dormant(format!("{e} on {shown}.lock")))?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => return Err(dormant(format!("another instance holds {shown}.lock"))),
-        Err(std::fs::TryLockError::Error(e)) => return Err(dormant(format!("{e} on {shown}.lock"))),
-    }
-    // What is at the path: nothing, a stale socket, or something left alone.
-    // A look that fails is never taken for nothing there: nothing is bound.
-    let stale = match look(&sock, &cfg) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(dormant(format!("{e} on {shown}"))),
-        Ok(m) if m.file_type().is_socket() => match sys::connect(&sock, Duration::from_secs(1)) {
-            Ok(_) => return Err(dormant(format!("another live process answers on {shown}; left alone"))),
-            Err(e) if e.raw_os_error() == Some(libc::ECONNREFUSED) => Some(same(&m)),
-            Err(e) => return Err(dormant(format!("{e} on {shown}; left alone"))),
-        },
-        Ok(_) => return Err(dormant(format!("{shown} isn't a socket; left alone"))),
-    };
-    // Bound at a private name, set to 0600, then moved into place.
-    let mut r = [0u8; 8];
-    sys::random(&mut r);
-    let tmp = run.join(format!(".{SERVICE}-{}-{}.tmp", sys::pid(), r.iter().map(|b| format!("{b:02x}")).collect::<String>()));
-    sys::mkdir(&tmp).map_err(|e| dormant(format!("{e} on {}", tmp.display())))?;
-    let at = tmp.join("s");
-    let placed = (|| -> io::Result<UnixListener> {
-        let l = UnixListener::bind(&at)?;
-        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o600))?;
-        match stale {
-            None => sys::rename_noreplace(&at, &sock)?,
-            Some(id) => {
-                // Replaced only if the path still names that same socket.
-                let now = std::fs::symlink_metadata(&sock)?;
-                if same(&now) != id {
-                    return Err(io::Error::other("the path changed while it was looked at; left alone"));
-                }
-                std::fs::rename(&at, &sock)?;
-            }
-        }
-        Ok(l)
-    })();
-    let _ = std::fs::remove_file(&at);
-    let _ = std::fs::remove_dir(&tmp);
-    let listener = placed.map_err(|e| dormant(format!("{e} on {shown}")))?;
-    let ours = std::fs::symlink_metadata(&sock).map(|m| same(&m)).map_err(|e| dormant(format!("{e} on {shown}")))?;
+    let (listener, placed) = crate::sock::bind(run, &sock, cfg.me, SERVICE, |p| look(p, &cfg))?.split();
     let hub = s.hub.clone();
     hub.stop.store(false, Ordering::SeqCst);
     let (stop_id, stop_far) = hub.waker().map_err(|e| dormant(format!("{e}: no waker")))?;
@@ -546,7 +475,7 @@ pub(super) fn bind(s: &Arc<Shared>, run: &Path, cfg: Cfg) -> Result<Lane, Dorman
             .spawn(move || accept_loop(&s, listener, stop_far, stop_id, &cfg, &counts))
             .map_err(|e| dormant(format!("{e}: no thread")))?
     };
-    Ok(Lane { path: sock, ours, hub, accept: Some(accept), _lock: lock, counts })
+    Ok(Lane { placed, hub, accept: Some(accept), counts })
 }
 
 impl Lane {
@@ -558,9 +487,7 @@ impl Lane {
         if let Some(t) = self.accept.take() {
             let _ = t.join();
         }
-        if std::fs::symlink_metadata(&self.path).is_ok_and(|m| same(&m) == self.ours) {
-            let _ = std::fs::remove_file(&self.path);
-        }
+        self.placed.remove();
     }
 
     /// Stop serving, from one of its own connections (a write found the

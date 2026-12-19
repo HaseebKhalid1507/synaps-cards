@@ -19,9 +19,12 @@
 
 mod block;
 mod chats;
+mod control;
 #[cfg(unix)]
 mod page;
 mod rpc;
+#[cfg(unix)]
+mod sock;
 mod tool;
 
 use std::io;
@@ -32,7 +35,10 @@ fn main() -> ExitCode {
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     let mut cards = tool::Cards::default();
-    match rpc::serve(&mut input, &mut output, &mut cards, Instant::now) {
+    let served = rpc::serve(&mut input, &mut output, &mut cards, Instant::now);
+    // A reload ends this process: the relay's socket goes with it.
+    control::stop();
+    match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("cards: {e}");

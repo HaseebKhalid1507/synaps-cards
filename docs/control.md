@@ -15,9 +15,17 @@
 > the code↔exit table and each code's reasons (§1.4, §3.5); the limits (§1.3,
 > §3.5, §3.6, §5.3); an attempt's `op` (§3.6); and the request id's grammar,
 > its boot tag and its horizon (§3.6). The fixtures are `fixtures/control/`,
-> their goldens written by `scripts/oracle_control.py`. The relay
-> (`cx/control/`), `proof.rs`'s `boot_id`, the `control` setting, the
-> `synaps-desk` CLI and its skill are the next slices of C1.
+> their goldens written by `scripts/oracle_control.py`.
+>
+> **C1b, the relay, the CLI and the skill.** The relay is
+> `crates/cards-ext/src/control/` (`route.rs` decides, `lane.rs` carries out),
+> served behind the `control` setting; `proof.rs` keeps the daemon's `boot_id`;
+> the CLI is `crates/cards-ext/src/bin/synaps-desk/`, installed by
+> `scripts/setup.sh` as a wrapper at `~/.local/bin/synaps-desk`
+> (`scripts/install-cli.sh`: never over a file it didn't write, never sudo or
+> a shell rc); the skill is `skills/synaps-desk/SKILL.md`. Suspend, resume and
+> a wall-clock change are manual gate M1 (`docs/control-acceptance.md`), owed
+> before D2 is approved.
 >
 > **Readings C1a took** where the design names a thing and not its form:
 > - A frame's `id` is a number from 0 to 2^53. `params` is an object and may be
@@ -54,6 +62,61 @@
 >   state, window and grant, the binding the routing log takes back. A
 >   `desk.summary` has at most 8 windows, each with at most 9 chats showing,
 >   and a grant exactly while it has Any, no grant on two windows.
+>
+> **Readings C1b took** (the relay's and the CLI's; `lane.rs` and `route.rs`
+> say each where it is kept):
+> - **One deadline for the handshake,** 2 s from accept: a CLI's `hello`, and
+>   a desk's `hello`, `desk.hello` and first `desk.summary`. Bytes trickling in
+>   don't extend it, a first frame that isn't a well-formed `hello` closes at
+>   once, and a desk not through by then is closed. A desk is **ready** once
+>   its first summary lands; until then it is connecting, not "no windows".
+>   While any desk is connecting, a call that names no desk (the default, or
+>   `--showing`) and would pick one is `ambiguous`; a desk named while still
+>   connecting is `no_desk` (try again).
+> - **The routing log** is one door for every insertion, fresh or recovered:
+>   the cap of 4,096, then the route rate (20, then 4 a second). It is a
+>   sorted vector of 64-byte entries: 256 KiB at its cap with its allocation,
+>   measured with the allocator's own block sizes, inside §5.3's 320 KiB (the
+>   last doubling briefly holds both halves, 384 KiB, while it copies).
+>   Entries leave at mint + H on the relay's timer, with no call to prompt it,
+>   and an empty log keeps no wake. Whatever moves the log's next expiry (a
+>   route pinned, recovered, or kept without being forwarded) wakes the
+>   timer as it lets go of the relay's state; nothing else need happen.
+> - **A lookup (`desk.seen`) binds once.** When its answers are in, the id is
+>   checked again and the log read again: a route pinned meanwhile is the
+>   route (or its `conflict`, or `desk_gone`). Each question is owned by the
+>   desk it was put to: only that connection's answer counts, once. A lookup
+>   that used the call's whole deadline forwards nothing: `timeout`, resend
+>   the same id. Its time is spent on the relay's clock, the one ids are
+>   checked on, in whole milliseconds: what's left is forwarded, never
+>   rounded up. The duplicate ping is kept only by the old connection's own
+>   well-formed answer; otherwise the old one is closed, and the newcomer,
+>   refused `duplicate`, redials on its backoff (§2.1, Shady's ruling 7).
+> - **Every wait the relay keeps is bounded and owned:** at most 4 calls in
+>   flight per CLI and 256 relay-wide, withdrawn ones included, each dropped
+>   at its deadline + 2 s if the desk never answers (an attached CLI is told
+>   `timeout`, the desk `desk.cancel`); one timer thread for all of them.
+> - **Output is counted at enqueue** against its connection's bound and the
+>   relay's 16 MiB, the bytes a writer holds included, for every line. A line
+>   that doesn't fit isn't queued: a `desk.call` is refused `overloaded` with
+>   no `routed`; a `desk.seen` counts that desk not here; any other line
+>   closes its connection (which couldn't be told). A CLI that isn't reading
+>   isn't read: its reader stops while it holds over half its 1 MiB
+>   (§5.3's "stop reading"), and a peer that doesn't read for 30 s is closed.
+> - **The id first:** a call's `request_id` is checked before its other
+>   params: not an id, a random part under 64 bits, or from the future is
+>   `bad_request`; expired or another boot's is `unknown_outcome: expired`.
+>   A call whose `desk.call`, at its largest, wouldn't fit a frame is
+>   `too_large` before it is routed.
+> - **The CLI** has absolute deadlines (connect and hello 2 s each, a call its
+>   deadline + 2 s, writes included), reads at most a frame per line, checks
+>   every line as a frame and the hello's answer as a `Welcome`; anything else
+>   is `protocol` (exit 9). A refused hello exits with its code's exit
+>   (`overloaded` is 7). `request-id` prints the id alone on its line (not
+>   JSON), so `RID=$(synaps-desk request-id)` works. `help <cmd>` says it
+>   isn't served before D2's registry (`unsupported: phase`). Positionals go
+>   in `args["_"]` for the desk's registry to name; a flag's value is a
+>   string and `--args` is typed, so the two are different calls.
 
 ---
 

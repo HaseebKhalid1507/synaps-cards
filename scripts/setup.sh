@@ -16,5 +16,6 @@ fi
 # Pin the target dir: a user-level build.target-dir or CARGO_TARGET_DIR would otherwise put the
 # binary somewhere the manifest's relative command can't find it.
 cargo build --release --locked --target-dir target -p cards-ext
-test -x target/release/cards-ext
-echo "cards: built target/release/cards-ext"
+test -x target/release/cards-ext && test -x target/release/synaps-desk
+echo "cards: built target/release/cards-ext and target/release/synaps-desk"
+bash scripts/install-cli.sh "$PWD/target/release/synaps-desk"

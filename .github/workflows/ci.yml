@@ -57,6 +57,11 @@ jobs:
           echo "cards-spec, preserve_order: $passed tests passed"
           grep -qE '^test tests::keys_are_read_in_sorted_order_in_both_builds \.\.\. ok' tests-preserve-order.log
           test "$passed" -gt 0
+      # §5.3's 320 KiB for the routing log, measured with the allocator's
+      # own block sizes (malloc_usable_size): the numbers, in the log.
+      - name: The routing log, measured (Linux)
+        if: runner.os == 'Linux'
+        run: cargo test -p cards-ext --locked --bin cards-ext control::route::tests::the_log_at_its_cap_fits_320_kib -- --exact --nocapture 2>&1 | grep -E 'routing log at its cap|test result'
       - name: Goldens (scripts/oracle.py, the second implementation)
         if: runner.os == 'Linux'
         run: python3 scripts/oracle.py --check
@@ -69,3 +74,60 @@ jobs:
           bash scripts/setup.sh
           command=$(python3 -c "import json; print(json.load(open('.synaps-plugin/plugin.json'))['extension']['command'])")
           test "$command" = target/release/cards-ext && test -x "$command"
+          bash scripts/test-install-cli.sh "$PWD/target/release/synaps-desk"
+
+  # docs/control.md §3.6, §6: the request id's clock on macOS, on the
+  # deployed API (kern.boottime and CLOCK_MONOTONIC, which counts sleep),
+  # and the CLI's id minted from it; and the relay's lane on macOS, a
+  # restart on its path included. A hosted runner can't sleep or set its
+  # wall clock: those are manual gate M1 (docs/control-acceptance.md),
+  # owed before D2 is approved.
+  clock-canary-macos:
+    name: macos-latest (the clock canary)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (rust-toolchain.toml)
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: The clock canary, and the CLI's ids
+        shell: bash
+        run: |
+          set -o pipefail
+          # macOS's TMPDIR is too long for a socket path (104 bytes).
+          TMPDIR=/tmp cargo test -p cards-ext --locked --bin cards-ext control:: 2>&1 | tee canary.log
+          cargo test -p cards-ext --locked --bin synaps-desk 2>&1 | tee -a canary.log
+          grep -qE '^test control::tests::the_clock_canary \.\.\. ok' canary.log
+          grep -qE '^test control::lane::tests::a_relay_restart_rebinds_and_recovers_by_asking \.\.\. ok' canary.log
+          grep -qE '^test tests::unix::a_minted_id_is_this_hosts_and_fresh \.\.\. ok' canary.log
+
+  # docs/control.md §6, family 1 against a real daemon (Shady's G1 on #26),
+  # beside the fake-parent suite: SynapsCLI's 0.13.0 release (013d1c47, the
+  # build fixtures/pages/daemon/ pins), checked against its published
+  # SHA-256, in a throwaway HOME. Gate off and on, the proof and the daemon
+  # lifetime, an actual extension reload, and the same id recovered to a
+  # desk that keeps its table (scripts/smoke_control.py).
+  control-smoke:
+    name: ubuntu-latest (app control on a real daemon)
+    runs-on: ubuntu-latest
+    env:
+      SYNAPS_URL: https://github.com/HaseebKhalid1507/SynapsCLI/releases/download/v0.13.0/synaps-x86_64-unknown-linux-gnu.tar.gz
+      SYNAPS_SHA256: e2c65acf25f9b2d9586ddb20d3474eadaf084f6f35b2709b521ceedccc39b73c
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (rust-toolchain.toml)
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Build (scripts/setup.sh)
+        run: bash scripts/setup.sh
+      - name: The pinned daemon (SynapsCLI 0.13.0, its SHA-256 checked)
+        run: |
+          curl -sSfL "$SYNAPS_URL" -o synaps.tar.gz
+          echo "$SYNAPS_SHA256  synaps.tar.gz" | sha256sum -c -
+          mkdir -p synaps-release && tar -xzf synaps.tar.gz -C synaps-release
+          find "$PWD/synaps-release" -name synaps -type f -perm -u+x | head -1 > synaps.path
+          test -s synaps.path && "$(cat synaps.path)" --version
+      - name: Smoke (scripts/smoke_control.py)
+        run: python3 scripts/smoke_control.py --synaps "$(cat synaps.path)"

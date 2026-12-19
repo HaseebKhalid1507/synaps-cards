@@ -230,7 +230,13 @@ impl Pages {
         let dir = roots.profile_dir(profile);
         let store = Store::open(&dir, profile, env.clock.clone(), hook)?;
         let disc = Disc {
-            proven: Some(Proven { pid, profile: profile.map(str::to_string), generation: 1, record: "test".into() }),
+            proven: Some(Proven {
+                pid,
+                profile: profile.map(str::to_string),
+                generation: 1,
+                boot_id: String::new(),
+                record: "test".into(),
+            }),
             ..Disc::default()
         };
         let own = Own { feed: Some(lane::Feed::new(&store)), store: Some(store), ..Own::default() };
@@ -243,7 +249,10 @@ impl Pages {
     #[cfg(test)]
     pub fn unopened(roots: Roots, env: Env, hook: Arc<dyn Fn() -> store::Hook + Send + Sync>) -> Pages {
         let pid = (env.ppid)();
-        let disc = Disc { proven: Some(Proven { pid, profile: None, generation: 1, record: "test".into() }), ..Disc::default() };
+        let disc = Disc {
+            proven: Some(Proven { pid, profile: None, generation: 1, boot_id: String::new(), record: "test".into() }),
+            ..Disc::default()
+        };
         let shared = Arc::new(Shared::new(roots, env, disc, Own::default()));
         *shared.probe.hook.lock().expect("probe") = Some(hook);
         Pages { shared, closed: None, started: true, rate: Rate::default() }
@@ -347,20 +356,32 @@ impl Pages {
     }
 }
 
-/// Discovery's schedule (§1.3), stopping once proven.
-fn discover(s: &Arc<Shared>) {
-    let start = Instant::now();
+/// Discovery's attempts (§1.3), in ms from its start: [`DISCOVERY`], then
+/// every [`DISCOVERY_EVERY_MS`] to [`DISCOVERY_FOR_MS`]. App control's
+/// relay proves its parent on the same schedule.
+pub fn discovery_times() -> Vec<u64> {
     let mut times: Vec<u64> = DISCOVERY.to_vec();
     let mut t = DISCOVERY_EVERY_MS;
     while t <= DISCOVERY_FOR_MS {
         times.push(t);
         t += DISCOVERY_EVERY_MS;
     }
-    for at in times {
-        let due = start + Duration::from_millis(at);
-        if let Some(wait) = due.checked_duration_since(Instant::now()) {
-            std::thread::sleep(wait);
-        }
+    times
+}
+
+/// Sleep until `at` ms after `start`, if that is still ahead.
+pub fn sleep_until(start: Instant, at: u64) {
+    let due = start + Duration::from_millis(at);
+    if let Some(wait) = due.checked_duration_since(Instant::now()) {
+        std::thread::sleep(wait);
+    }
+}
+
+/// Discovery's schedule (§1.3), stopping once proven.
+fn discover(s: &Arc<Shared>) {
+    let start = Instant::now();
+    for at in discovery_times() {
+        sleep_until(start, at);
         {
             let mut d = s.disc.lock().expect("disc");
             if d.proven.is_some() {

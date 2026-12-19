@@ -104,6 +104,10 @@ pub struct Cards {
     /// `page`, once `initialize` turned it on and `HOME` names the roots.
     #[cfg(unix)]
     pages: Option<Pages>,
+    /// App control's relay (`extension.cards.control`): on, and whether it
+    /// has started. It declares no tool, and is Unix only (§1.6).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    control: (bool, bool),
 }
 
 impl Cards {
@@ -113,6 +117,7 @@ impl Cards {
     /// change takes `synaps daemon reload-extension cards`.
     pub fn initialize(&mut self, params: &Value) -> Value {
         let on = block::gate(params.get("config"));
+        self.control.0 = crate::control::gate(params.get("config"));
         if on != self.blocks.is_some() {
             self.blocks = on.then(Blocks::default);
         }
@@ -136,6 +141,12 @@ impl Cards {
         #[cfg(unix)]
         if let Some(p) = self.pages.as_mut() {
             p.start();
+        }
+        // The relay starts once, and runs while the process does.
+        #[cfg(unix)]
+        if self.control == (true, false) {
+            self.control.1 = true;
+            crate::control::start(std::env::var_os("HOME"));
         }
     }
 

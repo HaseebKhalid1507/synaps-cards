@@ -8,10 +8,10 @@
 //!
 //! One attempt takes at most [`ATTEMPT`] from connect to close. It sends one
 //! `hello`, the handshake every client opens with, reads one frame, decoding
-//! it as it arrives and keeping only `type`, `pid`, `profile` and
-//! `generation` (the session list is skipped, never held), and closes: an
-//! open connection would keep an idle daemon up. Nothing here opens a
-//! store: that is the caller's, once an attempt holds.
+//! it as it arrives and keeping only `type`, `pid`, `profile`,
+//! `generation` and `boot_id` (the session list is skipped, never held),
+//! and closes: an open connection would keep an idle daemon up. Nothing
+//! here opens a store: that is the caller's, once an attempt holds.
 
 use std::fmt;
 use std::io::{self, BufReader, Write};
@@ -39,12 +39,16 @@ pub const CANDIDATES_MAX: usize = 8;
 const RECORD_MAX: usize = 64 * 1024;
 
 /// What an attempt that held found: the parent, its profile and generation,
-/// and the record it answered for.
+/// the boot id its welcome gave, and the record it answered for. With the
+/// pid and the generation, the boot id is the daemon's lifetime, which the
+/// control lane's `hello` gives and a desk's `desk.hello` must match
+/// (`docs/control.md` §2.1). Empty from a daemon that gives none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Proven {
     pub pid: u32,
     pub profile: Option<String>,
     pub generation: u64,
+    pub boot_id: String,
     pub record: String,
 }
 
@@ -281,7 +285,7 @@ fn try_one(run: &Path, name: &str, r: &Record, parent: u32, ppid: &dyn Fn() -> u
     if ppid() != parent {
         return Err(Found::Moved { record: name.to_string() });
     }
-    Ok(Proven { pid: parent, profile, generation, record: name.to_string() })
+    Ok(Proven { pid: parent, profile, generation, boot_id: w.boot_id.unwrap_or_default(), record: name.to_string() })
 }
 
 /// Why a frame wasn't read.
@@ -297,7 +301,7 @@ enum Read {
 }
 
 /// One frame read from `r` by `deadline`, at most `max` bytes, keeping only
-/// the four fields; the rest skipped as it arrives.
+/// the five fields; the rest skipped as it arrives.
 fn read_welcome<R: Stream>(r: R, deadline: Instant, max: usize) -> Result<Lite, Read> {
     let mut reader = BufReader::with_capacity(64 * 1024, Bounded { r, deadline, max, read: 0 });
     let mut de = serde_json::Deserializer::from_reader(&mut reader);
@@ -348,7 +352,7 @@ impl<R: Stream> io::Read for Bounded<R> {
     }
 }
 
-/// The four fields of a `welcome` read; every other value skipped as it
+/// The five fields of a `welcome` read; every other value skipped as it
 /// arrives (serde_json ignores a value without keeping it).
 #[derive(Debug, Default)]
 struct Lite {
@@ -356,6 +360,7 @@ struct Lite {
     pid: Option<u64>,
     profile: Option<Option<String>>,
     generation: Option<u64>,
+    boot_id: Option<String>,
 }
 
 enum Key {
@@ -363,6 +368,7 @@ enum Key {
     Pid,
     Profile,
     Generation,
+    BootId,
     Other,
 }
 
@@ -380,6 +386,7 @@ impl<'de> de::Deserialize<'de> for Key {
                     "pid" => Key::Pid,
                     "profile" => Key::Profile,
                     "generation" => Key::Generation,
+                    "boot_id" => Key::BootId,
                     _ => Key::Other,
                 })
             }
@@ -404,6 +411,7 @@ impl Lite {
                         Key::Pid => l.pid = Some(m.next_value()?),
                         Key::Profile => l.profile = Some(m.next_value()?),
                         Key::Generation => l.generation = Some(m.next_value()?),
+                        Key::BootId => l.boot_id = Some(m.next_value()?),
                         Key::Other => {
                             m.next_value::<IgnoredAny>()?;
                         }
