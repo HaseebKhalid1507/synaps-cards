@@ -59,9 +59,14 @@ pub struct Limits {
     pub not_reading: Duration,
     pub seen: Duration,
     pub ping: Duration,
+    // Stub: the red commit.
+    #[allow(dead_code)]
+    pub grace: Duration,
     pub cli_conns: usize,
     pub desk_conns: usize,
     pub in_flight: usize,
+    #[allow(dead_code)]
+    pub waiters: usize,
     pub pending_cli: usize,
     pub pending_desk: usize,
     pub pending_relay: usize,
@@ -73,9 +78,11 @@ pub const LIMITS: Limits = Limits {
     not_reading: Duration::from_millis(spec::NOT_READING_MS),
     seen: Duration::from_millis(spec::SEEN_MS),
     ping: Duration::from_millis(spec::DUPLICATE_PING_MS),
+    grace: Duration::from_millis(spec::GRACE_MS),
     cli_conns: spec::CLI_CONNS_MAX,
     desk_conns: spec::DESK_CONNS_MAX,
     in_flight: spec::IN_FLIGHT_MAX,
+    waiters: spec::CLI_CONNS_MAX * spec::IN_FLIGHT_MAX,
     pending_cli: spec::PENDING_CLI_MAX,
     pending_desk: spec::PENDING_DESK_MAX,
     pending_relay: spec::PENDING_RELAY_MAX,
@@ -161,6 +168,13 @@ struct Shared {
     stop: AtomicBool,
 }
 
+#[cfg(test)]
+impl Shared {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().expect("state")
+    }
+}
+
 /// A lane being served.
 pub struct Lane {
     #[cfg_attr(not(test), allow(dead_code))]
@@ -219,6 +233,24 @@ impl Lane {
     #[cfg(test)]
     pub fn boot(&self) -> RelayBoot {
         self.shared.boot
+    }
+
+    /// Stub: the red commit.
+    #[cfg(test)]
+    pub fn poke(&self) {
+        todo!()
+    }
+
+    /// Stub: the red commit.
+    #[cfg(test)]
+    pub fn retained(&self) -> [usize; 7] {
+        todo!()
+    }
+
+    /// Stub: the red commit.
+    #[cfg(test)]
+    pub fn wakes(&self) -> usize {
+        todo!()
     }
 }
 
@@ -301,13 +333,27 @@ fn write_loop(s: &Shared, mut w: UnixStream, rx: Receiver<String>, pending: &Ato
     let _ = w.shutdown(std::net::Shutdown::Both);
 }
 
+/// Stub: the red commit.
+#[cfg(test)]
+fn fake_peer(role: Role) -> (Peer, Receiver<String>, UnixStream) {
+    let (tx, rx) = mpsc::channel::<String>();
+    let (a, b) = UnixStream::pair().expect("a pair");
+    (Peer { role: Some(role), out: tx, pending: Arc::new(AtomicUsize::new(0)), stream: a, pid: None }, rx, b)
+}
+
+/// Stub: the red commit.
+#[cfg(test)]
+fn queued(p: &Peer) -> usize {
+    p.pending.load(Ordering::SeqCst)
+}
+
 /// Queue a line for `conn`; past its bound, the connection is closed.
-fn send(s: &Shared, st: &State, conn: Conn, line: String) {
-    let Some(p) = st.peers.get(&conn) else { return };
+fn send(s: &Shared, st: &State, conn: Conn, line: String) -> bool {
+    let Some(p) = st.peers.get(&conn) else { return false };
     let bound = if p.role == Some(Role::Desk) { s.cfg.limits.pending_desk } else { s.cfg.limits.pending_cli };
     if p.pending.load(Ordering::SeqCst) + line.len() > bound {
         let _ = p.stream.shutdown(std::net::Shutdown::Both);
-        return;
+        return false;
     }
     let n = line.len();
     p.pending.fetch_add(n, Ordering::SeqCst);
@@ -315,7 +361,9 @@ fn send(s: &Shared, st: &State, conn: Conn, line: String) {
     if p.out.send(line).is_err() {
         p.pending.fetch_sub(n, Ordering::SeqCst);
         s.pending.fetch_sub(n, Ordering::SeqCst);
+        return false;
     }
+    true
 }
 
 fn fail(s: &Shared, st: &State, conn: Conn, id: Option<u64>, f: &Failure) {

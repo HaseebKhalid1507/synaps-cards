@@ -215,6 +215,18 @@ impl Router {
         self.log.len()
     }
 
+    /// Stub: the red commit.
+    #[cfg(test)]
+    pub fn log_capacity(&self) -> usize {
+        todo!()
+    }
+
+    /// Stub: the red commit.
+    #[cfg(test)]
+    pub fn next_expiry(&self) -> Option<u64> {
+        todo!()
+    }
+
     /// Where `id` is pinned, if it is.
     #[cfg(test)]
     pub fn route(&self, id: &RequestId) -> Option<&Route> {

@@ -1727,6 +1727,15 @@ fn cli(sock: &Path, args: &[&str]) -> (i32, Value) {
     (out.status.code().unwrap_or(-1), serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text:?}")))
 }
 
+/// `synaps-desk request-id`, as a shell's `$(…)` takes it: stdout, its
+/// newline trimmed, and nothing else done to it.
+fn mint(sock: &Path) -> String {
+    let out = Command::new(CLI).env_clear().arg("--socket").arg(sock).arg("request-id").output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8(out.stdout).unwrap();
+    text.strip_suffix('\n').unwrap_or(&text).to_string()
+}
+
 /// A desk played here, on the real relay.
 struct FakeDesk {
     w: std::os::unix::net::UnixStream,
@@ -1804,8 +1813,7 @@ fn control_family_1_relay_side() {
     let (code, v) = cli(&sock, &["state"]);
     assert_eq!((code, v["error"]["code"].clone()), (3, json!("no_desk")), "{v}");
     // An id minted while no window had Any.
-    let (_, early) = cli(&sock, &["request-id"]);
-    let early = early.as_str().unwrap().to_string();
+    let early = mint(&sock);
     std::thread::sleep(Duration::from_millis(5));
     // The relay's welcome says the daemon a desk must match.
     let life = {
@@ -1826,8 +1834,7 @@ fn control_family_1_relay_side() {
     assert_eq!((code, v["error"]["why"].clone()), (4, json!("id_predates_grant")), "{v}");
     // Minted after the stamp: the first attempt is cancelled at its
     // deadline, the resend runs, both on the pinned desk, window and grant.
-    let (_, rid) = cli(&sock, &["request-id"]);
-    let rid = rid.as_str().unwrap().to_string();
+    let rid = mint(&sock);
     let h = desk.answer(json!({ "error": { "code": "cancelled", "message": "not admitted by its deadline", "why": "deadline" } }));
     let (code, v) = cli(&sock, &["--request-id", &rid, "pane", "split", "--side", "right"]);
     assert_eq!((code, v["error"]["why"].clone(), v["target"]["desk"].clone()), (11, json!("deadline"), json!(instance)), "{v}");
@@ -1840,12 +1847,28 @@ fn control_family_1_relay_side() {
         assert_eq!(first["params"][k], second["params"][k], "{k}");
     }
     assert_eq!(second["params"]["request_id"], json!(rid));
+    // The skill's own lines (B11), in a shell, as published: mint, then
+    // resend; nothing JSON-aware between them.
+    let h = desk.answer(json!({}));
+    let bin = PathBuf::from(CLI).parent().unwrap().to_path_buf();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg("RID=$(synaps-desk request-id)\nsynaps-desk --request-id \"$RID\" pane split --side right")
+        .env_clear()
+        .env("PATH", &path)
+        .env("SYNAPS_DESK_CONTROL_SOCKET", &sock)
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {:?}", String::from_utf8_lossy(&out.stdout)));
+    assert_eq!((out.status.code(), v["ok"].clone()), (Some(0), json!(true)), "{v}");
+    let (desk, shelled) = h.join().unwrap();
+    assert_eq!(shelled["params"]["request_id"], v["request_id"], "the minted id, as minted");
     // The same id naming another target: conflict, and no desk.call.
     let (code, v) = cli(&sock, &["--request-id", &rid, "--window", "w2", "pane", "split", "--side", "right"]);
     assert_eq!((code, v["error"]["code"].clone()), (2, json!("conflict")), "{v}");
     // A desk gone with a call in flight; then back.
-    let (_, gone) = cli(&sock, &["request-id"]);
-    let gone = gone.as_str().unwrap().to_string();
+    let gone = mint(&sock);
     let killer = std::thread::spawn(move || {
         let mut desk = desk;
         assert_eq!(desk.read()["method"], "desk.call");
@@ -1864,8 +1887,7 @@ fn control_family_1_relay_side() {
     assert_eq!(code, 0, "back: the resend reaches it");
     let (mut desk, _) = h.join().unwrap();
     // A CLI gone mid-call: the desk is told, by id.
-    let (_, cut) = cli(&sock, &["request-id"]);
-    let cut = cut.as_str().unwrap().to_string();
+    let cut = mint(&sock);
     let mut child =
         Command::new(CLI).arg("--socket").arg(&sock).args(["--request-id", &cut, "pane", "split"]).stdout(Stdio::null()).spawn().unwrap();
     let call = desk.read();

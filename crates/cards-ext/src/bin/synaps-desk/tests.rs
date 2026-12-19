@@ -40,6 +40,10 @@ fn the_reads_are_one_word() {
     let (g, a) = parsed("log --request-id r1-x --last 20");
     assert_eq!(g.request_id, None, "the read's own id is fresh");
     assert_eq!(a, Ask::Call { cmd: "log".into(), args: args(json!({"request_id": "r1-x", "last": "20"})) });
+    // The filter is given once: a second, by --args, is refused, not
+    // overwritten.
+    let both = ["log", "--request-id", "r1-x", "--args", r#"{"request_id":"r1-y"}"#].map(String::from);
+    assert!(cli::parse(&both).is_err());
 }
 
 #[test]
@@ -220,6 +224,18 @@ fn help_is_usage_and_exits_0() {
     assert_eq!(super::run(&argv("pane"), &mut out), 2);
     let v: Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(v["error"]["code"], "bad_params");
+    // A command's own help is the desk's, and not served yet: said so,
+    // with its code's exit, never the usage as if it were looked up.
+    for human in ["", "--human "] {
+        let mut out = Vec::new();
+        let code = super::run(&argv(&format!("{human}help pane.split")), &mut out);
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(code, Code::Unsupported.exit(), "{text}");
+        assert!(!text.contains("usage:"), "{text}");
+        assert!(text.contains("pane.split"), "{text}");
+    }
+    let mut out = Vec::new();
+    assert_eq!(super::run(&argv("help"), &mut out), 0, "help alone is the usage");
 }
 
 #[cfg(unix)]
@@ -235,16 +251,28 @@ mod unix {
         (code, serde_json::from_slice(&out).unwrap())
     }
 
+    /// Shady's B11: the id alone on its line, not JSON, so the shell's
+    /// `RID=$(synaps-desk request-id)` takes it as it is; `--human` too.
     #[test]
     fn a_minted_id_is_this_hosts_and_fresh() {
-        let (code, v) = run("request-id");
+        let raw = |s: &str| {
+            let mut out = Vec::new();
+            let code = crate::run(&argv(s), &mut out);
+            (code, String::from_utf8(out).unwrap())
+        };
+        let (code, text) = raw("request-id");
         assert_eq!(code, 0);
-        let id = RequestId::parse(v.as_str().unwrap()).unwrap();
+        let line = text.strip_suffix('\n').expect("one line");
+        assert!(!line.contains('"') && !line.contains('\n'), "{text:?}");
+        let id = RequestId::parse(line).unwrap();
         let now = crate::clock::now().unwrap();
         assert_eq!(id.boot(), now.boot);
         assert!(id.check(now).is_ok(), "fresh, and never from the future");
-        let (_, w) = run("request-id");
-        assert_ne!(v, w);
+        let (_, other) = raw("request-id");
+        assert_ne!(text, other);
+        let (code, human) = raw("--human request-id");
+        assert_eq!(code, 0);
+        assert!(RequestId::parse(human.trim_end()).is_ok(), "{human:?}");
     }
 
     #[test]
@@ -284,7 +312,11 @@ mod unix {
                 seen.push(call);
                 if answer {
                     w.write_all(
-                        format!("{}\n", json!({"method": "routed", "params": {"request_id": rid, "desk": "desktop-3fa91c"}})).as_bytes(),
+                        format!(
+                            "{}\n",
+                            json!({"method": "routed", "params": {"request_id": rid, "desk": "desktop-3fa91c0d5e6f708192a3b4c5d6e7f801"}})
+                        )
+                        .as_bytes(),
                     )
                     .unwrap();
                     w.write_all(
@@ -301,7 +333,7 @@ mod unix {
         let (code, v) = run(&format!("--socket {} --wait 0s --timeout 300ms pane split --side right", sock.display()));
         assert_eq!(code, 4, "{v}");
         assert_eq!(v["error"]["why"], "focused_pane");
-        assert_eq!(v["target"], json!({"desk": "desktop-3fa91c"}));
+        assert_eq!(v["target"], json!({"desk": "desktop-3fa91c0d5e6f708192a3b4c5d6e7f801"}));
         let (code, v) = run(&format!("--socket {} --wait 0s --timeout 1ms state", sock.display()));
         assert_eq!((code, v["error"]["code"].clone()), (10, json!("timeout")), "the deadline and 2 s: no reply");
         assert!(v["error"]["message"].as_str().unwrap().starts_with("no reply by the deadline"), "{v}");
@@ -317,9 +349,10 @@ mod unix {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The relay's other answers, one connection each: `info`'s result as
-    /// it is, past another id's error; a relay that closes at hello; a hello refused for its protocol (exit 9) or for load (exit
-    /// 3, nothing to talk to); a line the relay refuses whole, with no id.
+    /// The relay's other answers, one connection each: a reply to an id the
+    /// CLI never asked (`protocol`); a relay that closes at hello; a call's
+    /// answer; a hello refused for its protocol (exit 9) or for load (exit
+    /// 7, its code's); a line the relay refuses whole, with no id.
     #[test]
     fn a_played_relays_other_answers() {
         let dir = std::env::temp_dir().join(format!("synaps-desk-cli-other-{}", std::process::id()));
@@ -334,7 +367,7 @@ mod unix {
             (
                 None,
                 Some(
-                    json!([{"method": "routed", "params": {"request_id": "r", "desk": "desktop-3fa91c"}}, {"id": 1, "result": {"request_id": "r", "result": {"pane": "p3"}, "rev": 4}}]),
+                    json!([{"method": "routed", "params": {"request_id": "r1-9c41d2e0-5843210-7f3a0c11d2e94b5a8c6f1e2d3b4a5960", "desk": "desktop-3fa91c0d5e6f708192a3b4c5d6e7f801"}}, {"id": 1, "result": {"request_id": "r1-9c41d2e0-5843210-7f3a0c11d2e94b5a8c6f1e2d3b4a5960", "result": {"pane": "p3"}, "rev": 4}}]),
                 ),
             ),
             (Some(json!({"id": 0, "error": {"code": "protocol", "message": "this relay speaks protocol 1"}})), None),
@@ -366,7 +399,8 @@ mod unix {
             }
         });
         let s = sock.display();
-        assert_eq!(run(&format!("--socket {s} info")), (0, json!({"ok": true, "result": {"desks": []}})), "another id's error is skipped");
+        let (code, v) = run(&format!("--socket {s} info"));
+        assert_eq!((code, v["error"]["code"].clone()), (9, json!("protocol")), "a reply to an id never asked: {v}");
         let (code, v) = run(&format!("--socket {s} state"));
         assert_eq!((code, v["error"]["message"].clone()), (3, json!("the relay's hello: closed")), "{v}");
         let (code, v) = run(&format!("--socket {s} state"));
@@ -378,10 +412,116 @@ mod unix {
         let (code, v) = run(&format!("--socket {s} state"));
         assert_eq!((code, v["error"]["code"].clone()), (9, json!("protocol")), "{v}");
         let (code, v) = run(&format!("--socket {s} state"));
-        assert_eq!((code, v["error"]["code"].clone()), (3, json!("overloaded")), "a refused hello is nothing to talk to: {v}");
+        assert_eq!((code, v["error"]["code"].clone()), (7, json!("overloaded")), "the code's own exit (B10): {v}");
         let (code, v) = run(&format!("--socket {s} state"));
         assert_eq!((code, v["error"]["code"].clone()), (2, json!("too_large")), "{v}");
         relay.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A relay played by `script`: each connection is handed to it.
+    fn played(
+        name: &str,
+        script: Vec<Box<dyn FnOnce(std::os::unix::net::UnixStream) + Send>>,
+    ) -> (std::path::PathBuf, std::thread::JoinHandle<()>) {
+        let dir = std::env::temp_dir().join(format!("synaps-desk-cli-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("r.sock");
+        let l = UnixListener::bind(&sock).unwrap();
+        let h = std::thread::spawn(move || {
+            for one in script {
+                let (s, _) = l.accept().unwrap();
+                one(s);
+            }
+        });
+        (sock, h)
+    }
+
+    const WELCOME: &str = r#"{"id":0,"result":{"relay_boot":"00000000000000000000000000000000","features":[],"daemon":{"pid":1,"generation":1,"boot_id":"b","profile":null}}}"#;
+
+    /// Read the hello, answer `welcome`, read the call, then `then`.
+    fn after_call(
+        welcome: &'static str,
+        then: impl FnOnce(&mut std::os::unix::net::UnixStream) + Send + 'static,
+    ) -> Box<dyn FnOnce(std::os::unix::net::UnixStream) + Send> {
+        Box::new(move |s| {
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut w = s;
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            writeln!(w, "{welcome}").unwrap();
+            line.clear();
+            let _ = r.read_line(&mut line);
+            then(&mut w);
+            // Hold the connection until the CLI is done with it.
+            let mut rest = String::new();
+            let _ = r.read_line(&mut rest);
+        })
+    }
+
+    /// Shady's B7: the CLI's reads are bounded and deadlined like the
+    /// relay's. A line past 64 KiB is `protocol` (read no further); a line
+    /// begun and never ended is `timeout` at the deadline and 2 s, not
+    /// later; a welcome that isn't one, or a line that isn't a frame, is
+    /// `protocol`; an exact 64 KiB line is a frame.
+    #[test]
+    fn the_clis_reads_are_bounded_and_deadlined() {
+        let script: Vec<Box<dyn FnOnce(std::os::unix::net::UnixStream) + Send>> = vec![
+            after_call(WELCOME, |w| {
+                let _ = w.write_all("x".repeat(70 * 1024).as_bytes());
+            }),
+            after_call(WELCOME, |w| {
+                let _ = w.write_all(br#"{"id":1,"result":{"pa"#);
+                std::thread::sleep(std::time::Duration::from_millis(3_000));
+            }),
+            after_call(r#"{"id":0,"result":{"hello":"there"}}"#, |_| {}),
+            after_call(WELCOME, |w| {
+                let _ = writeln!(w, "not json");
+            }),
+            after_call(WELCOME, |w| {
+                // Exactly 64 KiB with its newline: a frame, read whole.
+                let head = r#"{"id":1,"result":{"pad":""#;
+                let tail = r#""}}"#;
+                let pad = "p".repeat(spec_frame_max() - 1 - head.len() - tail.len());
+                let _ = writeln!(w, "{head}{pad}{tail}");
+            }),
+        ];
+        let (sock, h) = played("bounded", script);
+        let s = sock.display();
+        let (code, v) = run(&format!("--socket {s} state"));
+        assert_eq!((code, v["error"]["code"].clone()), (9, json!("protocol")), "{v}");
+        let start = std::time::Instant::now();
+        let (code, v) = run(&format!("--socket {s} --wait 0s --timeout 500ms state"));
+        assert_eq!((code, v["error"]["code"].clone()), (10, json!("timeout")), "{v}");
+        let took = start.elapsed();
+        assert!(
+            took >= std::time::Duration::from_millis(2_400) && took < std::time::Duration::from_millis(3_400),
+            "{took:?}: 500 ms + 2 s"
+        );
+        let (code, v) = run(&format!("--socket {s} state"));
+        assert_eq!((code, v["error"]["code"].clone()), (9, json!("protocol")), "a welcome that isn't one: {v}");
+        let (code, v) = run(&format!("--socket {s} state"));
+        assert_eq!((code, v["error"]["code"].clone()), (9, json!("protocol")), "{v}");
+        let (code, v) = run(&format!("--socket {s} state"));
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["result"]["pad"].as_str().map(str::len), Some(spec_frame_max() - 1 - r#"{"id":1,"result":{"pad":""#.len() - 3));
+        h.join().unwrap();
+    }
+
+    fn spec_frame_max() -> usize {
+        cards_spec::control::FRAME_MAX
+    }
+
+    /// Shady's B7: a call past a frame is refused before any socket.
+    #[test]
+    fn a_call_past_a_frame_is_too_large_before_connecting() {
+        let dir = std::env::temp_dir().join(format!("synaps-desk-cli-big-{}", std::process::id()));
+        let big = format!(r#"{{"text":"{}"}}"#, "x".repeat(spec_frame_max()));
+        let a = ["--socket".to_string(), format!("{}/none.sock", dir.display()), "pane".into(), "split".into(), "--args".into(), big];
+        let mut out = Vec::new();
+        let code = crate::run(&a, &mut out);
+        let v: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!((code, v["error"]["code"].clone()), (2, json!("too_large")), "not unavailable: never connected");
     }
 }

@@ -672,3 +672,410 @@ fn a_ping_between_two_calls_takes_no_calls_id() {
     assert_eq!(c1.read(), json!({"id": 1, "result": {"n": 1}}));
     assert_eq!(c2.read(), json!({"id": 2, "result": {"n": 2}}));
 }
+
+/// A desk past `hello` and `desk.hello`, its summary not sent.
+fn named_desk(t: &T, n: u8) -> End {
+    let mut d = End::hello(t, "desk");
+    d.line(&hello_of(n));
+    assert_eq!(d.read(), json!({"id": 1, "result": {}}));
+    d
+}
+
+fn settle_for(ms: u64) {
+    std::thread::sleep(Duration::from_millis(ms));
+}
+
+/// Shady's B2: a `desk.seen` is owned by the desk it was put to. Another
+/// connection's answer, with that id, neither consumes it nor settles the
+/// fan-out; the owner's still counts, once.
+#[test]
+fn a_seen_answer_counts_only_from_its_own_desk() {
+    let t = lane_with(Limits { seen: Duration::from_secs(20), ..LIMITS }, T0);
+    let mut a = desk(&t, 1, 1);
+    let mut b = desk(&t, 2, 2);
+    let mut c = End::hello(&t, "cli");
+    let old = RequestId::mint(at(T0 - 5_000), [3; 16]);
+    c.line(&call(1, &old, "pane.split"));
+    let (qa, qb) = (a.read(), b.read());
+    // b answers a's question, as its holder, then again: dropped, twice.
+    let holder = json!({"state": {"is": "committed", "window": "w1", "grant": grant(2)}});
+    b.line(&json!({"id": qa["id"], "result": holder}));
+    b.line(&json!({"id": qa["id"], "result": holder}));
+    // a answers a malformed thing to b's question: not a's to answer.
+    a.line(&json!({"id": qb["id"], "result": {"state": "yes"}}));
+    settle_for(100);
+    assert_eq!(t.lane.as_ref().unwrap().retained()[3], 2, "both questions still open");
+    // The owners answer: a holds it, b doesn't.
+    a.line(&json!({"id": qa["id"], "result": {"state": {"is": "committed", "window": "w1", "grant": grant(1)}}}));
+    b.line(&json!({"id": qb["id"], "result": {}}));
+    assert_eq!(c.read()["method"], json!("routed"));
+    let dc = a.read();
+    assert_eq!((dc["method"].clone(), dc["params"]["grant"].clone()), (json!("desk.call"), json!(grant(1))), "a's binding, not b's claim");
+}
+
+/// Shady's B2 and §2.1: only the old connection's own well-formed answer
+/// keeps it. Another desk's answer, or a malformed one, doesn't.
+#[test]
+fn a_ping_is_kept_only_by_its_own_desks_answer() {
+    let t = lane_with(Limits { ping: Duration::from_millis(300), ..LIMITS }, T0);
+    let mut old = desk(&t, 1, 1);
+    let mut other = desk(&t, 2, 2);
+    let mut new = End::hello(&t, "desk");
+    new.line(&hello_of(1));
+    assert_eq!(new.read()["error"]["code"], json!("duplicate"));
+    let ping = old.read();
+    assert_eq!(ping["method"], json!("desk.seen"));
+    other.line(&json!({"id": ping["id"], "result": {}}));
+    old.line(&json!({"id": ping["id"], "result": {"state": 7}}));
+    assert!(old.closed(), "neither answer was the old desk's own good one");
+    // The newcomer redials and takes its place.
+    settle_for(100);
+    let mut again = desk(&t, 1, 1);
+    tick(&t, 10);
+    let mut c = End::hello(&t, "cli");
+    c.line(&json!({"id": 1, "method": "call", "params": {"request_id": rid(&t, 1), "target": {"desk": desk_id(1)}, "cmd": "state", "args": {}, "wait_ms": 0, "deadline_ms": 1000}}));
+    assert_eq!(c.read()["method"], json!("routed"));
+    assert_eq!(again.read()["method"], json!("desk.call"));
+}
+
+/// Shady's B3: a waiter whose desk never answers goes at its deadline plus
+/// the grace, CLI or no CLI: an attached CLI is told `timeout` and the desk
+/// `desk.cancel`; a withdrawn one is just dropped. Resources come back to
+/// where they were, and another CLI's live waiter is untouched.
+#[test]
+fn a_stalled_desk_holds_no_waiter_past_its_deadline() {
+    let t = lane_with(Limits { grace: Duration::from_millis(100), ..LIMITS }, T0);
+    let lane = t.lane.as_ref().unwrap();
+    let mut d = desk(&t, 1, 1);
+    tick(&t, 10);
+    let short = |id: u64, n: u8| json!({"id": id, "method": "call", "params": {"request_id": rid(&t, n), "cmd": "state", "args": {}, "wait_ms": 0, "deadline_ms": 200}});
+    let mut keeper = End::hello(&t, "cli");
+    keeper.line(&call(1, &rid(&t, 50), "state"));
+    assert_eq!(keeper.read()["method"], json!("routed"));
+    let kept = d.read();
+    let base = lane.retained();
+    assert_eq!(base[1..5], [1, 0, 0, 1], "one waiter, its timer");
+    // Attached: told timeout at 200 + 100 ms.
+    let mut c = End::hello(&t, "cli");
+    c.line(&short(1, 1));
+    assert_eq!(c.read()["method"], json!("routed"));
+    let dc = d.read();
+    let e = c.read();
+    assert_eq!((e["id"].clone(), e["error"]["code"].clone()), (json!(1), json!("timeout")));
+    assert_eq!(d.read(), json!({"method": "desk.cancel", "params": {"request_id": dc["params"]["request_id"], "call": dc["id"]}}));
+    // Withdrawn: dropped at the same time, no word.
+    c.line(&short(2, 2));
+    assert_eq!(c.read()["method"], json!("routed"));
+    let dc2 = d.read();
+    drop(c);
+    assert_eq!(d.read()["method"], json!("desk.cancel"));
+    settle_for(400);
+    assert_eq!(lane.retained()[1..5], base[1..5], "back to the keeper's alone");
+    // A late answer completes nothing, and the keeper's still does.
+    d.line(&json!({"id": dc2["id"], "result": {"late": true}}));
+    d.line(&json!({"id": kept["id"], "result": {"kept": true}}));
+    assert_eq!(keeper.read(), json!({"id": 1, "result": {"kept": true}}));
+}
+
+/// Shady's B3: withdrawn waiters count against the relay-wide cap until
+/// they go; a new connection can't sidestep it.
+#[test]
+fn withdrawn_waiters_count_relay_wide_until_they_go() {
+    let t = lane_with(Limits { waiters: 2, grace: Duration::from_millis(100), ..LIMITS }, T0);
+    let mut d = desk(&t, 1, 1);
+    tick(&t, 10);
+    let slow = |id: u64, n: u8| json!({"id": id, "method": "call", "params": {"request_id": rid(&t, n), "cmd": "state", "args": {}, "wait_ms": 0, "deadline_ms": 400}});
+    for n in 1..=2 {
+        let mut c = End::hello(&t, "cli");
+        c.line(&slow(1, n));
+        assert_eq!(c.read()["method"], json!("routed"));
+        assert_eq!(d.read()["method"], json!("desk.call"));
+        drop(c);
+        assert_eq!(d.read()["method"], json!("desk.cancel"));
+    }
+    let mut c = End::hello(&t, "cli");
+    c.line(&slow(1, 3));
+    assert_eq!(c.read()["error"]["code"], json!("overloaded"), "two withdrawn, still held");
+    settle_for(700);
+    c.line(&slow(2, 4));
+    assert_eq!(c.read()["method"], json!("routed"), "gone at 400 + 100 ms");
+}
+
+/// Shady's B3: lookups answered at once leave no timer behind, and the
+/// timer thread sleeps with nothing to do.
+#[test]
+fn settled_lookups_leave_no_timers() {
+    let t = lane_with(Limits { seen: Duration::from_secs(20), ..LIMITS }, T0);
+    let lane = t.lane.as_ref().unwrap();
+    let mut d = desk(&t, 1, 1);
+    let mut c = End::hello(&t, "cli");
+    for n in 0..20u8 {
+        c.line(&call(u64::from(n), &RequestId::mint(at(T0 - 5_000), [n; 16]), "pane.split"));
+        let ask = d.read();
+        d.line(&json!({"id": ask["id"], "result": {}}));
+        assert_eq!(c.read()["error"]["detail"], json!("relay_restarted"));
+    }
+    assert_eq!(lane.retained()[1..5], [0, 0, 0, 0], "no waiter, fan-out, question or timer");
+    let w = lane.wakes();
+    settle_for(300);
+    assert_eq!(lane.wakes(), w, "nothing to wait for: no wake");
+}
+
+/// Shady's B5: routes leave the log at mint + H with no call to prompt
+/// it, and an empty log keeps no wake.
+#[test]
+fn routes_expire_with_no_traffic() {
+    let t = lane();
+    let lane = t.lane.as_ref().unwrap();
+    let mut d = desk(&t, 1, 1);
+    tick(&t, 10);
+    let mut c = End::hello(&t, "cli");
+    c.line(&call(1, &rid(&t, 1), "pane.split"));
+    assert_eq!(c.read()["method"], json!("routed"));
+    let dc = d.read();
+    d.line(&json!({"id": dc["id"], "result": {}}));
+    assert_eq!(c.read()["id"], json!(1));
+    assert_eq!(lane.retained()[0], 1);
+    tick(&t, HORIZON_MS);
+    lane.poke();
+    settle_for(100);
+    assert_eq!(lane.retained()[0], 0, "expired, unprompted");
+    let w = lane.wakes();
+    settle_for(300);
+    assert_eq!(lane.wakes(), w);
+}
+
+/// Shady's B4: every line is counted at enqueue against its connection's
+/// bound and the relay's, at the exact edge, across destinations.
+#[test]
+fn output_is_bounded_at_enqueue_relay_wide() {
+    let t = lane_with(Limits { pending_relay: 1_000, pending_cli: 700, pending_desk: 800, ..LIMITS }, T0);
+    let s = &t.lane.as_ref().unwrap().shared;
+    // Two peers whose writers never drain: their receivers held here.
+    let (cli, _rc, bc) = fake_peer(Role::Cli);
+    let (desk, _rd, _bd) = fake_peer(Role::Desk);
+    let mut st = s.lock();
+    st.peers.insert(900, cli);
+    st.peers.insert(901, desk);
+    let line = |n: usize| "x".repeat(n);
+    let base = s.pending.load(Ordering::SeqCst);
+    assert!(send(s, &st, 900, line(500)));
+    assert!(!send(s, &st, 900, line(201)), "the CLI's 700");
+    assert!(send(s, &st, 900, line(200)), "exactly at it");
+    assert!(send(s, &st, 901, line(300 - base)), "the relay's 1,000, exactly");
+    assert!(!send(s, &st, 901, line(1)), "past the relay's, though the desk's has room");
+    assert_eq!(s.pending.load(Ordering::SeqCst), 1_000);
+    assert_eq!(queued(&st.peers[&900]), 700);
+    // A refusal to a CLI that can't take it isn't queued: the CLI is
+    // closed instead, and nothing grows.
+    fail(s, &st, 900, Some(1), &Failure::new(Fault::plain(Code::Overloaded), "x"));
+    assert_eq!(s.pending.load(Ordering::SeqCst), 1_000);
+    let mut buf = [0u8; 1];
+    bc.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    assert_eq!(std::io::Read::read(&mut &bc, &mut buf).unwrap(), 0, "closed");
+    st.peers.remove(&900);
+    st.peers.remove(&901);
+    s.pending.fetch_sub(1_000 - base, Ordering::SeqCst);
+}
+
+/// Shady's B4: a desk that can't take a call refuses it: `overloaded`, no
+/// `routed`, no waiter; the desk stays.
+#[test]
+fn a_call_its_desk_cant_take_is_overloaded_not_routed() {
+    let t = lane_with(Limits { pending_desk: 600, ..LIMITS }, T0);
+    let mut d = desk(&t, 1, 1);
+    tick(&t, 10);
+    let mut c = End::hello(&t, "cli");
+    let big = json!({"id": 1, "method": "call", "params": {"request_id": rid(&t, 1), "cmd": "pane.split", "args": {"x": "y".repeat(700)}, "wait_ms": 0, "deadline_ms": 1000}});
+    c.line(&big);
+    let e = c.read();
+    assert_eq!((e["id"].clone(), e["error"]["code"].clone()), (json!(1), json!("overloaded")), "{e}");
+    assert_eq!(t.lane.as_ref().unwrap().retained()[1], 0);
+    c.line(&call(2, &rid(&t, 2), "state"));
+    assert_eq!(c.read()["method"], json!("routed"));
+    assert_eq!(d.read()["params"]["request_id"], json!(rid(&t, 2)), "the big one never reached it");
+}
+
+/// Shady's B6: the handshake is one deadline from accept. Bytes trickling
+/// in don't extend it; a bad first frame closes at once; a desk that never
+/// sends `desk.hello`, or never its first summary, is closed; a ready desk
+/// stays.
+#[test]
+fn the_handshake_is_one_deadline() {
+    let t = lane_with(Limits { hello: Duration::from_millis(300), ..LIMITS }, T0);
+    let ready = desk(&t, 1, 1);
+    // Trickling.
+    let mut c = End::to(&t);
+    let start = std::time::Instant::now();
+    let mut cut = false;
+    for b in br#"{"id":1,"method":"hello","params":{"role":"cli""# {
+        if c.w.write_all(&[*b]).is_err() {
+            cut = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+        if start.elapsed() > Duration::from_millis(1_500) {
+            break;
+        }
+    }
+    assert!(cut || c.closed(), "closed while bytes still came");
+    assert!(start.elapsed() < Duration::from_millis(1_500));
+    // A bad first frame: told, and closed.
+    let mut c = End::to(&t);
+    c.raw(b"nope\n");
+    assert_eq!(c.read()["error"]["code"], json!("bad_request"));
+    assert!(c.closed());
+    // A desk by role alone, then one named but never described.
+    let mut role_only = End::hello(&t, "desk");
+    let mut named = named_desk(&t, 3);
+    let start = std::time::Instant::now();
+    assert!(role_only.closed());
+    assert!(named.closed());
+    assert!(start.elapsed() < Duration::from_millis(1_000));
+    // The ready desk is still there, idle past the deadline.
+    settle_for(200);
+    tick(&t, 10);
+    let mut c = End::hello(&t, "cli");
+    c.line(&call(1, &rid(&t, 1), "state"));
+    assert_eq!(c.read()["method"], json!("routed"));
+    drop(ready);
+}
+
+/// Shady's B8: a lookup that used the call's whole deadline forwards
+/// nothing (`timeout`: resend the same id); one that didn't forwards what
+/// is left, never more.
+#[test]
+fn a_lookup_never_extends_the_deadline() {
+    let t = lane_with(Limits { seen: Duration::from_secs(20), ..LIMITS }, T0);
+    let mut d = desk(&t, 1, 1);
+    let mut c = End::hello(&t, "cli");
+    let old = |n: u8| RequestId::mint(at(T0 - 5_000), [n; 16]);
+    let holder = json!({"state": {"is": "committed", "window": "w1", "grant": grant(1)}});
+    let with = |id: u64, r: &RequestId, ms: u64| json!({"id": id, "method": "call", "params": {"request_id": r, "cmd": "pane.split", "args": {}, "wait_ms": 0, "deadline_ms": ms}});
+    c.line(&with(1, &old(1), 150));
+    let ask = d.read();
+    settle_for(250);
+    d.line(&json!({"id": ask["id"], "result": holder}));
+    let e = c.read();
+    assert_eq!((e["id"].clone(), e["error"]["code"].clone()), (json!(1), json!("timeout")), "{e}");
+    // In time: forwarded with less than it had.
+    c.line(&with(2, &old(2), 5_000));
+    let ask = d.read();
+    settle_for(100);
+    d.line(&json!({"id": ask["id"], "result": holder}));
+    assert_eq!(c.read()["method"], json!("routed"));
+    let dc = d.read();
+    assert_eq!(dc["method"], json!("desk.call"), "the first never reached the desk");
+    let left = dc["params"]["deadline_ms"].as_u64().unwrap();
+    assert!((1..=4_900).contains(&left), "{left}");
+}
+
+/// Shady's B10: an id is checked first, as an id: whatever isn't one is
+/// `bad_request`, never `bad_params`; and nothing reaches a desk.
+#[test]
+fn raw_request_ids_are_classified_first() {
+    let t = lane();
+    let mut d = desk(&t, 1, 1);
+    tick(&t, 10);
+    let mut c = End::hello(&t, "cli");
+    let now = t.ms.load(Ordering::SeqCst);
+    let cases = [
+        (json!("nope"), "bad_request"),
+        (json!(format!("r1-{BOOT}-{now}-0123456789abcde")), "bad_request"),
+        (json!(format!("r1-{BOOT}-{}-0123456789abcdef", now + 1)), "bad_request"),
+        (json!(format!("r1-{BOOT}-{}-0123456789abcdef", now - HORIZON_MS)), "unknown_outcome"),
+        (json!(format!("r1-0badb007-{now}-0123456789abcdef")), "unknown_outcome"),
+        (json!(7), "bad_request"),
+        (Value::Null, "bad_request"),
+    ];
+    for (n, (id, want)) in cases.iter().enumerate() {
+        let mut p = json!({"cmd": "pane.split", "args": {}, "wait_ms": 0, "deadline_ms": 1000, "bogus": true});
+        if !id.is_null() {
+            p["request_id"] = id.clone();
+        }
+        c.line(&json!({"id": n, "method": "call", "params": p}));
+        let e = c.read();
+        assert_eq!(e["error"]["code"], json!(want), "{id}: {e}");
+    }
+    // A good id and bad params: bad_params.
+    c.line(&json!({"id": 9, "method": "call", "params": {"request_id": rid(&t, 1), "cmd": "pane.split", "wait_ms": 0, "deadline_ms": 0}}));
+    assert_eq!(c.read()["error"]["code"], json!("bad_params"));
+    c.line(&call(10, &rid(&t, 2), "state"));
+    assert_eq!(c.read()["method"], json!("routed"));
+    assert_eq!(d.read()["params"]["request_id"], json!(rid(&t, 2)), "the first the desk hears of");
+}
+
+/// Shady's B7 (relay side): a call whose own frame fits but whose
+/// `desk.call` wouldn't is `too_large` before it is routed.
+#[test]
+fn a_call_too_large_to_forward_is_refused_before_routing() {
+    let t = lane();
+    let mut d = desk(&t, 1, 1);
+    tick(&t, 10);
+    let mut c = End::hello(&t, "cli");
+    let r = rid(&t, 1);
+    let mut p = json!({"id": 1, "method": "call", "params": {"request_id": r, "cmd": "pane.split", "args": {"x": ""}, "wait_ms": 0, "deadline_ms": 1000}});
+    let room = spec::FRAME_MAX - 1 - p.to_string().len();
+    p["params"]["args"]["x"] = json!("y".repeat(room - 20));
+    assert!(p.to_string().len() < spec::FRAME_MAX);
+    c.line(&p);
+    assert_eq!(c.read()["error"]["code"], json!("too_large"));
+    assert_eq!(t.lane.as_ref().unwrap().retained()[0], 0, "nothing pinned");
+    c.line(&call(2, &rid(&t, 2), "state"));
+    assert_eq!(c.read()["method"], json!("routed"));
+    assert_eq!(d.read()["params"]["request_id"], json!(rid(&t, 2)));
+}
+
+/// Shady's A1 at the relay: a target naming `showing` and a desk or window
+/// is `bad_params`, before routing, stamping or pinning.
+#[test]
+fn a_contradictory_target_is_refused_before_routing() {
+    let t = lane();
+    let mut d = desk(&t, 1, 1);
+    tick(&t, 10);
+    let mut c = End::hello(&t, "cli");
+    for (n, target) in [json!({"desk": desk_id(1), "showing": "zero-1"}), json!({"window": "w1", "showing": "zero-1"})].iter().enumerate() {
+        c.line(&json!({"id": n, "method": "call", "params": {"request_id": rid(&t, n as u8), "target": target, "cmd": "pane.split", "args": {}, "wait_ms": 0, "deadline_ms": 1000}}));
+        assert_eq!(c.read()["error"]["code"], json!("bad_params"), "{target}");
+    }
+    assert_eq!(t.lane.as_ref().unwrap().retained()[0], 0);
+    c.line(&call(9, &rid(&t, 9), "state"));
+    assert_eq!(c.read()["method"], json!("routed"));
+    assert_eq!(d.read()["params"]["request_id"], json!(rid(&t, 9)));
+}
+
+/// Shady's G2, hosted (Linux and macOS): the relay restarts on its path,
+/// under a new relay boot; an id minted before is asked of the desk that
+/// redials, and goes back there under its binding.
+#[test]
+fn a_relay_restart_rebinds_and_recovers_by_asking() {
+    let mut t = lane();
+    let mut d = desk(&t, 1, 1);
+    tick(&t, 10);
+    let r = rid(&t, 1);
+    let mut c = End::hello(&t, "cli");
+    c.line(&call(1, &r, "pane.split"));
+    assert_eq!(c.read()["method"], json!("routed"));
+    let dc = d.read();
+    d.line(&json!({"id": dc["id"], "result": {}}));
+    assert_eq!(c.read()["id"], json!(1));
+    let old_boot = t.lane.as_ref().unwrap().boot();
+    t.lane.take().unwrap().stop();
+    assert!(d.closed(), "stopped: its desk closed");
+    assert!(c.closed());
+    tick(&t, 10);
+    let run = t.path.parent().unwrap().to_path_buf();
+    let m2 = t.ms.clone();
+    let cfg =
+        Cfg { limits: LIMITS, me: sys::uid(), daemon: daemon(), clock: Arc::new(move || at(m2.load(Ordering::SeqCst))), peers_as: None };
+    t.lane = Some(bind(&run, None, cfg).unwrap());
+    assert_ne!(t.lane.as_ref().unwrap().boot(), old_boot, "a new relay");
+    let mut d = desk(&t, 1, 1);
+    let mut c = End::hello(&t, "cli");
+    c.line(&call(2, &r, "pane.split"));
+    let ask = d.read();
+    assert_eq!((ask["method"].clone(), ask["params"]["request_id"].clone()), (json!("desk.seen"), json!(r)));
+    d.line(&json!({"id": ask["id"], "result": {"state": {"is": "committed", "window": "w1", "grant": grant(1)}}}));
+    assert_eq!(c.read()["method"], json!("routed"));
+    assert_eq!(d.read()["params"]["request_id"], json!(r));
+}

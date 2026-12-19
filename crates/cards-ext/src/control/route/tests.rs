@@ -407,3 +407,265 @@ fn stamps_live_while_a_desk_shows_their_grant() {
     let info = r.info();
     assert_eq!(info.desks[0].windows, vec![frame::WindowInfo { id: w(1), any: true }]);
 }
+
+fn held(win: u64, g: u8) -> Option<Held> {
+    Some(Held { is: EntryState::Committed, window: w(win), grant: grant(g) })
+}
+
+/// Shady's B1: two lookups of one id, started together, finish apart.
+/// The first to finish pins; every later finish takes that pin (or its
+/// conflict, or `desk_gone`), whatever its own answers say.
+#[test]
+fn concurrent_recoveries_of_one_id_bind_once() {
+    let rid = id(BIND - 5_000, 1);
+    let two = || {
+        let mut r = one_desk();
+        connect(&mut r, 2, desk(2), "laptop", vec![window(2, Some(2), &[])], BIND + 100);
+        r
+    };
+    for first_wins in [1u64, 2] {
+        let mut r = two();
+        assert_eq!(r.call(&split(&rid), at(BIND + 300)), Go::Seen(vec![1, 2]));
+        assert_eq!(r.call(&split(&rid), at(BIND + 310)), Go::Seen(vec![1, 2]), "a second lookup, before the first ends");
+        let (a, b) = if first_wins == 1 { (held(1, 1), held(2, 2)) } else { (held(2, 2), held(1, 1)) };
+        let (ca, cb) = if first_wins == 1 { (1, 2) } else { (2, 1) };
+        let won = r.seen(&split(&rid), &[(ca, a), (cb, None)], at(BIND + 1_300));
+        let pinned = r.route(&rid).cloned().unwrap();
+        assert_eq!(pinned.desk, desk(ca as u8));
+        // The second finishes with the other desk claiming it: the pin is
+        // the route.
+        assert_eq!(r.seen(&split(&rid), &[(ca, None), (cb, b)], at(BIND + 1_310)), won, "{first_wins}");
+        assert_eq!(r.route(&rid), Some(&pinned), "never re-bound");
+        // Scoped to the other desk: conflict, not a second destination.
+        let other = if cb == 1 { "bella" } else { "laptop" };
+        let scoped = call(&rid, "pane.split", json!({ "desk": other }));
+        assert_eq!(code(&r.seen(&scoped, &[(cb, held(cb, cb as u8))], at(BIND + 1_320))), "conflict");
+        // The holder leaves: desk_gone, never the other desk.
+        r.desk_closed(ca);
+        assert_eq!(code(&r.seen(&split(&rid), &[(cb, held(cb, cb as u8))], at(BIND + 1_330))), "unknown_outcome: desk_gone");
+        assert_eq!(r.route(&rid), Some(&pinned));
+    }
+    // A lookup that finishes after the id expired: expired, nothing pinned.
+    let mut r = two();
+    assert_eq!(code(&r.seen(&split(&rid), &[(1, held(1, 1))], at(BIND - 5_000 + HORIZON_MS))), "unknown_outcome: expired");
+    assert_eq!(r.routes(), 0);
+}
+
+/// Shady's B5: a recovered route enters the log by the fresh route's door,
+/// the cap and the rate; a refused one binds nothing; an id already pinned
+/// is not charged again.
+#[test]
+fn recovered_routes_obey_the_cap_and_the_rate() {
+    let rid = id(BIND - 5_000, 1);
+    let mut r = one_desk();
+    for n in 0..ROUTES_MAX as u64 {
+        r.pin(&RequestId::mint(at(BIND + 200), (n as u128).to_be_bytes()), Route { desk: desk(1), window: w(1), grant: grant(1) });
+    }
+    assert_eq!(code(&r.seen(&split(&rid), &[(1, held(1, 1))], at(BIND + 1_300))), "overloaded");
+    assert!(r.route(&rid).is_none(), "refused: unbound");
+    assert_eq!(r.routes(), ROUTES_MAX);
+
+    let mut r = one_desk();
+    let t = BIND + 1_000;
+    for n in 0..20 {
+        assert_eq!(r.call(&split(&id(BIND + 200, n)), at(t)), to(1, 1, 1, 1), "{n}");
+    }
+    assert_eq!(code(&r.seen(&split(&rid), &[(1, held(1, 1))], at(t))), "rate_limited", "the bucket is shared");
+    assert!(r.route(&rid).is_none());
+    assert_eq!(r.seen(&split(&rid), &[(1, held(1, 1))], at(t + 250)), to(1, 1, 1, 1), "a token back");
+    // Pinned now: a second finish costs nothing (the bucket is empty).
+    assert_eq!(r.seen(&split(&rid), &[(1, held(1, 1))], at(t + 250)), to(1, 1, 1, 1));
+    assert_eq!(code(&r.call(&split(&id(BIND + 200, 99)), at(t + 250))), "rate_limited");
+}
+
+/// Shady's B5: the log's next expiry is what the lane's timer waits for,
+/// none while it is empty; entries leave at mint + H in mint order.
+#[test]
+fn the_log_says_when_it_next_expires() {
+    let mut r = one_desk();
+    assert_eq!(r.next_expiry(), None, "empty: no wake");
+    let late = id(BIND + 900, 1);
+    let early = id(BIND + 200, 2);
+    assert_eq!(r.call(&split(&late), at(BIND + 1_000)), to(1, 1, 1, 1));
+    assert_eq!(r.next_expiry(), Some(BIND + 900 + HORIZON_MS));
+    assert_eq!(r.call(&split(&early), at(BIND + 1_000)), to(1, 1, 1, 1));
+    assert_eq!(r.next_expiry(), Some(BIND + 200 + HORIZON_MS), "the earliest mint, whatever the order pinned");
+    r.expire(at(BIND + 200 + HORIZON_MS));
+    assert!(r.route(&early).is_none());
+    assert!(r.route(&late).is_some());
+    r.expire(at(BIND + 900 + HORIZON_MS));
+    assert_eq!((r.routes(), r.next_expiry()), (0, None));
+}
+
+/// Two ids alike but for their random part's length are two entries.
+#[test]
+fn a_logged_id_is_its_whole_text() {
+    let mut r = one_desk();
+    let parse = |s: &str| RequestId::parse(s).unwrap();
+    let short = parse(&format!("r1-{BOOT}-{}-{}", BIND + 200, "0".repeat(16)));
+    let long = parse(&format!("r1-{BOOT}-{}-{}", BIND + 200, "0".repeat(17)));
+    let other = parse(&format!("r1-{BOOT}-{}-{}0", BIND + 200, "f".repeat(16)));
+    assert_eq!(r.call(&call(&short, "pane.split", json!({})), at(BIND + 300)), to(1, 1, 1, 1));
+    assert!(r.route(&long).is_none());
+    assert!(r.route(&other).is_none());
+    assert_eq!(r.call(&call(&long, "pane.split", json!({"window": "w1"})), at(BIND + 300)), to(1, 1, 1, 1));
+    assert_eq!(r.routes(), 2);
+}
+
+/// Shady's B5: the log at its cap of 4,096, measured with its allocation
+/// (the allocator's own size for each block): at most §5.3's 320 KiB; and
+/// once its entries expire, it gives the room back.
+#[test]
+fn the_log_at_its_cap_fits_320_kib() {
+    let (mut r, live, peak) = counting::measure(|| {
+        let mut r = one_desk();
+        for n in 0..ROUTES_MAX as u64 {
+            r.pin(&RequestId::mint(at(BIND + 200), (n as u128).to_be_bytes()), Route { desk: desk(1), window: w(1), grant: grant(1) });
+        }
+        r
+    });
+    assert_eq!(r.routes(), ROUTES_MAX);
+    assert_eq!(r.log_capacity(), ROUTES_MAX, "grown by doubling to the cap, not past it");
+    assert!(live <= 320 * 1024, "{live} bytes live at the cap");
+    assert!(peak <= 320 * 1024 + 160 * 1024, "{peak}: the last doubling holds both");
+    let (_, after, _) = counting::measure(|| r.expire(at(BIND + 200 + HORIZON_MS)));
+    assert_eq!(r.routes(), 0);
+    assert!(r.log_capacity() <= 8, "{}", r.log_capacity());
+    assert!(after <= -(250 * 1024), "{after}: given back");
+}
+
+/// Shady's B9: a desk is ready once its first summary lands. Until then no
+/// implicit selection (the default or `showing`) picks around it; naming a
+/// ready desk does.
+#[test]
+fn no_implicit_desk_while_one_is_still_connecting() {
+    let fresh = |n| id(BIND + 200, n);
+    let hello = |d| DeskHello { instance: d, host: "laptop".into(), version: "0.9".into(), daemon: life() };
+    let mut r = Router::new(life(), at(BIND));
+    connect(&mut r, 1, desk(1), "bella", vec![window(1, Some(1), &["zero-1"])], BIND + 100);
+    for stage in ["pre-hello", "post-hello, pre-summary"] {
+        r.desk_open(2);
+        if stage != "pre-hello" {
+            r.desk_hello(2, hello(desk(2))).unwrap();
+        }
+        assert_eq!(code(&r.call(&split(&fresh(1)), at(BIND + 300))), "ambiguous", "{stage}: the default");
+        let showing = call(&fresh(2), "pane.split", json!({"showing": "zero-1"}));
+        let Go::Refuse(f) = r.call(&showing, at(BIND + 300)) else { panic!("{stage}: showing guessed") };
+        assert_eq!(f.fault.to_string(), "ambiguous", "{stage}");
+        assert!(f.extra["candidates"].as_array().unwrap().iter().any(|c| c == "(a desk still connecting)"));
+        assert_eq!(r.call(&call(&fresh(3), "pane.split", json!({"desk": "bella"})), at(BIND + 300)), to(1, 1, 1, 1), "{stage}: named");
+        if stage != "pre-hello" {
+            assert_eq!(
+                code(&r.call(&call(&fresh(4), "pane.split", json!({"desk": "laptop"})), at(BIND + 300))),
+                "no_desk",
+                "named but not described"
+            );
+            // A read of it waits too.
+            assert_eq!(code(&r.call(&call(&fresh(4), "state", json!({"desk": "laptop"})), at(BIND + 300))), "no_desk");
+        }
+        assert_eq!(
+            code(&r.call(&call(&fresh(5), "state", json!({"showing": "nobody"})), at(BIND + 300))),
+            "no_desk",
+            "{stage}: none shows it"
+        );
+        r.desk_closed(2);
+    }
+    // First summary: an empty one is a described desk with no Any; the
+    // default takes desk 1 whatever order the summaries came in.
+    r.desk_open(2);
+    r.desk_hello(2, hello(desk(2))).unwrap();
+    r.desk_summary(2, Summary { windows: vec![window(1, None, &[])] }, at(BIND + 400)).unwrap();
+    assert_eq!(r.call(&split(&fresh(6)), at(BIND + 500)), to(1, 1, 1, 1));
+    assert_eq!(r.call(&call(&fresh(7), "pane.split", json!({"showing": "zero-1"})), at(BIND + 500)), to(1, 1, 1, 1));
+    // Both with Any: ambiguous, the relay never picks.
+    r.desk_summary(2, Summary { windows: vec![window(1, Some(2), &["zero-1"])] }, at(BIND + 600)).unwrap();
+    assert_eq!(code(&r.call(&split(&fresh(8)), at(BIND + 700))), "ambiguous");
+    assert_eq!(code(&r.call(&call(&fresh(9), "pane.split", json!({"showing": "zero-1"})), at(BIND + 700))), "ambiguous");
+    // It leaves: back to the one.
+    r.desk_closed(2);
+    assert_eq!(r.call(&split(&fresh(10)), at(BIND + 700)), to(1, 1, 1, 1));
+    // No desk at all: no_desk, connecting or not.
+    let mut r = Router::new(life(), at(BIND));
+    assert_eq!(code(&r.call(&split(&fresh(11)), at(BIND + 300))), "no_desk");
+    r.desk_open(3);
+    assert_eq!(code(&r.call(&split(&fresh(12)), at(BIND + 300))), "no_desk");
+}
+
+/// The test binary's allocator: the system's, counting on each thread the
+/// bytes live since [`counting::measure`] began (each block at the size the
+/// allocator gave it, where it says), and their peak.
+mod counting {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    struct Counting;
+
+    thread_local! {
+        static LIVE: Cell<isize> = const { Cell::new(0) };
+        static PEAK: Cell<isize> = const { Cell::new(0) };
+    }
+
+    fn moved(by: isize) {
+        let _ = LIVE.try_with(|l| {
+            l.set(l.get() + by);
+            let _ = PEAK.try_with(|p| p.set(p.get().max(l.get())));
+        });
+    }
+
+    /// The block's size as the allocator keeps it.
+    fn size(p: *mut u8, l: Layout) -> isize {
+        #[cfg(target_os = "linux")]
+        // SAFETY: `p` is a live block from the system allocator.
+        let n = unsafe { libc::malloc_usable_size(p.cast()) };
+        #[cfg(not(target_os = "linux"))]
+        let n = {
+            let _ = p;
+            l.size()
+        };
+        n.max(l.size()) as isize
+    }
+
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            let p = unsafe { System.alloc(l) };
+            if !p.is_null() {
+                moved(size(p, l));
+            }
+            p
+        }
+
+        unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+            let p = unsafe { System.alloc_zeroed(l) };
+            if !p.is_null() {
+                moved(size(p, l));
+            }
+            p
+        }
+
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            moved(-size(p, l));
+            unsafe { System.dealloc(p, l) };
+        }
+
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+            let before = size(p, l);
+            let q = unsafe { System.realloc(p, l, n) };
+            if !q.is_null() {
+                moved(size(q, Layout::from_size_align(n, l.align()).expect("layout")) - before);
+            }
+            q
+        }
+    }
+
+    #[global_allocator]
+    static COUNTING: Counting = Counting;
+
+    /// Run `f` on this thread: what it returns, the bytes it left
+    /// allocated, and their peak.
+    pub fn measure<T>(f: impl FnOnce() -> T) -> (T, isize, isize) {
+        LIVE.with(|l| l.set(0));
+        PEAK.with(|p| p.set(0));
+        let out = f();
+        (out, LIVE.with(Cell::get), PEAK.with(Cell::get))
+    }
+}
