@@ -331,6 +331,12 @@ mod unix {
         let script: Vec<(Option<Value>, Option<Value>)> = vec![
             (None, Some(json!([{"id": 7, "error": {"code": "busy", "message": "not this call's"}}, {"id": 1, "result": {"desks": []}}]))),
             (Some(Value::Null), None),
+            (
+                None,
+                Some(
+                    json!([{"method": "routed", "params": {"request_id": "r", "desk": "desktop-3fa91c"}}, {"id": 1, "result": {"request_id": "r", "result": {"pane": "p3"}, "rev": 4}}]),
+                ),
+            ),
             (Some(json!({"id": 0, "error": {"code": "protocol", "message": "this relay speaks protocol 1"}})), None),
             (Some(json!({"id": 0, "error": {"code": "overloaded", "message": "at most 64 cli connections"}})), None),
             (None, Some(json!({"id": null, "error": {"code": "too_large", "message": "a frame is at most 65536 bytes"}}))),
@@ -363,6 +369,12 @@ mod unix {
         assert_eq!(run(&format!("--socket {s} info")), (0, json!({"ok": true, "result": {"desks": []}})), "another id's error is skipped");
         let (code, v) = run(&format!("--socket {s} state"));
         assert_eq!((code, v["error"]["message"].clone()), (3, json!("the relay's hello: closed")), "{v}");
+        let (code, v) = run(&format!("--socket {s} state"));
+        assert_eq!(
+            (code, v["result"].clone(), v["rev"].clone()),
+            (0, json!({"pane": "p3"}), json!(4)),
+            "a call's answer, its fields beside ok: {v}"
+        );
         let (code, v) = run(&format!("--socket {s} state"));
         assert_eq!((code, v["error"]["code"].clone()), (9, json!("protocol")), "{v}");
         let (code, v) = run(&format!("--socket {s} state"));
