@@ -241,7 +241,7 @@ mod unix {
             seen
         });
         let (code, v) = run(&format!("--socket {} --wait 0s --timeout 300ms pane split --side right", sock.display()));
-        assert_eq!(code, 4);
+        assert_eq!(code, 4, "{v}");
         assert_eq!(v["error"]["why"], "focused_pane");
         assert_eq!(v["target"], json!({"desk": "desktop-3fa91c"}));
         let (code, v) = run(&format!("--socket {} --wait 0s --timeout 1ms state", sock.display()));

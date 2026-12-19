@@ -222,7 +222,9 @@ mod unix {
             let mut buf = String::new();
             loop {
                 let left = end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or(Lost::Timeout)?;
-                self.r.get_ref().set_read_timeout(Some(left)).map_err(|e| Lost::Closed(e.to_string()))?;
+                // macOS refuses a timeout on a socket its peer has closed
+                // (EINVAL); what is buffered is still read.
+                let _ = self.r.get_ref().set_read_timeout(Some(left));
                 buf.clear();
                 match self.r.read_line(&mut buf) {
                     Ok(0) => return Err(Lost::Closed("closed".into())),
