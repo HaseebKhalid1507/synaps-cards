@@ -16,6 +16,12 @@
 //! - An id minted before this relay bound, and not in its log, is asked of
 //!   every connected desk (`desk.seen`): the one that holds it takes it back
 //!   into the log; several are `several_desks`, none `relay_restarted`.
+//!   When the answers are in, the log is read again: a route pinned
+//!   meanwhile (another lookup of the same id won) is the route, and only an
+//!   id still absent takes the holder's.
+//! - **Every insertion** into the log, fresh or recovered, passes the same
+//!   door ([`Router::admit`]): the cap of [`ROUTES_MAX`], then the route
+//!   rate. A refused insertion forwards nothing and binds nothing.
 //!
 //! **Reads** (`state`, `commands`, `log`) are routed by §2.5 and never
 //! logged, stamped against or charged to the route rate (§3.6).
@@ -28,16 +34,26 @@
 //!   millisecond is not before it;
 //! - the route rate is a bucket of 20, refilled at 4 a second, relay-wide
 //!   (§3.6's 3,620 within H is 20 + 4 × 900);
-//! - a desk still in its handshake (after `hello`, before its `desk.hello`
-//!   is answered) has no id: a call with no desk named is `ambiguous` while
-//!   one is, and a named desk never matches it.
+//! - a desk is **ready** once its first `desk.summary` lands. Before that
+//!   (after `hello`, before or after its `desk.hello`) it is connecting:
+//!   not "no windows", but not described yet. While any desk is connecting,
+//!   a call that names no desk (the default, or `showing`) and would
+//!   otherwise pick one is `ambiguous`; one that would find none is
+//!   `no_desk`. A desk named by its selector is taken only once ready. The
+//!   lane closes a desk still connecting at its handshake's 2 s;
+//! - the log is a sorted vector of compact entries, 64 bytes each (the id's
+//!   mint ms, its random part packed, and the route): at its cap of 4,096,
+//!   256 KiB with its allocation, measured (`route/tests.rs`). Entries leave
+//!   at mint + H by [`Router::expire`], which the lane's timer calls at
+//!   [`Router::next_expiry`] whether or not calls come, and not at all while
+//!   the log is empty.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use cards_spec::control::code::{Code, Fault, Why};
 use cards_spec::control::frame::{Call, DaemonLife, DeskHello, DeskInfo, Desks, Failure, Held, Summary, WindowInfo, WindowSummary};
 use cards_spec::control::rid::{Clock, RequestId};
-use cards_spec::control::{DeskId, GrantId, ROUTE_PER_S, ROUTES_MAX, SEEN_DESKS_MAX, WindowId};
+use cards_spec::control::{DeskId, GrantId, HORIZON_MS, ROUTE_PER_S, ROUTES_MAX, SEEN_DESKS_MAX, WindowId};
 use serde_json::{Value, json};
 
 /// A connection, as the lane numbers them.
@@ -71,6 +87,41 @@ pub enum Go {
 struct Desk {
     hello: Option<DeskHello>,
     windows: Vec<WindowSummary>,
+    /// Its first summary landed: what it shows is known.
+    described: bool,
+}
+
+impl Desk {
+    fn ready(&self) -> bool {
+        self.hello.is_some() && self.described
+    }
+}
+
+/// A logged id, compact: its mint ms, then its random part's hex length and
+/// its digits packed two to a byte. The boot is the relay's own: an id of
+/// another boot is expired before the log is read. Ordered by ms first, so
+/// the next to expire is the first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Key {
+    ms: u64,
+    len: u8,
+    rand: [u8; 16],
+}
+
+impl Key {
+    fn of(id: &RequestId) -> Key {
+        let hex = id.as_str().rsplit('-').next().unwrap_or("");
+        let mut rand = [0u8; 16];
+        for (i, b) in hex.bytes().take(32).enumerate() {
+            let v = (b as char).to_digit(16).unwrap_or(0) as u8;
+            rand[i / 2] |= if i % 2 == 0 { v << 4 } else { v };
+        }
+        Key { ms: id.ms(), len: hex.len() as u8, rand }
+    }
+
+    fn expires_ms(&self) -> u64 {
+        self.ms.saturating_add(HORIZON_MS)
+    }
 }
 
 /// A token bucket on the boot clock's ms.
@@ -108,8 +159,8 @@ pub struct Router {
     bound: Clock,
     desks: BTreeMap<Conn, Desk>,
     stamps: BTreeMap<GrantId, u64>,
-    log: BTreeMap<RequestId, Route>,
-    expiry: BTreeSet<(u64, RequestId)>,
+    /// Sorted by key; see the readings.
+    log: Vec<(Key, Route)>,
     rate: Bucket,
 }
 
@@ -124,15 +175,7 @@ fn failure(code: Code, why: Option<Why>, message: impl Into<String>) -> Failure 
 impl Router {
     /// A relay bound at `bound`, for the daemon its parent proved to be.
     pub fn new(daemon: DaemonLife, bound: Clock) -> Self {
-        Router {
-            daemon,
-            bound,
-            desks: BTreeMap::new(),
-            stamps: BTreeMap::new(),
-            log: BTreeMap::new(),
-            expiry: BTreeSet::new(),
-            rate: Bucket::new(bound.ms),
-        }
+        Router { daemon, bound, desks: BTreeMap::new(), stamps: BTreeMap::new(), log: Vec::new(), rate: Bucket::new(bound.ms) }
     }
 
     /// A connection said `hello` as a desk: it is in its handshake.
@@ -170,6 +213,7 @@ impl Router {
             return Err(failure(Code::Protocol, None, "desk.summary before desk.hello"));
         };
         desk.windows = summary.windows;
+        desk.described = true;
         for g in desk.windows.iter().filter_map(|w| w.grant) {
             self.stamps.entry(g).or_insert(now.ms);
         }
@@ -198,7 +242,7 @@ impl Router {
     /// `info`'s answer: the connected desks, no chat names.
     pub fn info(&self) -> Desks {
         let desks = self
-            .ready()
+            .named()
             .map(|(_, h, d)| DeskInfo {
                 id: h.instance,
                 host: h.host.clone(),
@@ -209,47 +253,64 @@ impl Router {
         Desks { desks }
     }
 
+    /// Whether `conn` is a desk past its first summary.
+    pub fn is_ready(&self, conn: Conn) -> bool {
+        self.desks.get(&conn).is_some_and(Desk::ready)
+    }
+
     /// The routes held now.
     #[cfg(test)]
     pub fn routes(&self) -> usize {
         self.log.len()
     }
 
-    /// Stub: the red commit.
+    /// The log's allocation, in entries.
     #[cfg(test)]
     pub fn log_capacity(&self) -> usize {
-        todo!()
-    }
-
-    /// Stub: the red commit.
-    #[cfg(test)]
-    pub fn next_expiry(&self) -> Option<u64> {
-        todo!()
+        self.log.capacity()
     }
 
     /// Where `id` is pinned, if it is.
     #[cfg(test)]
     pub fn route(&self, id: &RequestId) -> Option<&Route> {
-        self.log.get(id)
+        self.find(id).ok().map(|i| &self.log[i].1)
+    }
+
+    fn find(&self, id: &RequestId) -> Result<usize, usize> {
+        let k = Key::of(id);
+        self.log.binary_search_by(|(e, _)| e.cmp(&k))
+    }
+
+    fn lookup(&self, id: &RequestId) -> Option<Route> {
+        self.find(id).ok().map(|i| self.log[i].1.clone())
     }
 
     fn ready(&self) -> impl Iterator<Item = (Conn, &DeskHello, &Desk)> {
+        self.desks.iter().filter(|(_, d)| d.described).filter_map(|(c, d)| d.hello.as_ref().map(|h| (*c, h, d)))
+    }
+
+    fn named(&self) -> impl Iterator<Item = (Conn, &DeskHello, &Desk)> {
         self.desks.iter().filter_map(|(c, d)| d.hello.as_ref().map(|h| (*c, h, d)))
     }
 
     fn conn_of(&self, desk: &DeskId) -> Option<Conn> {
-        self.ready().find(|(_, h, _)| h.instance == *desk).map(|(c, _, _)| c)
+        self.named().find(|(_, h, _)| h.instance == *desk).map(|(c, _, _)| c)
     }
 
-    /// Drop the routes whose ids have expired at `now`.
+    /// Drop the routes whose ids have expired at `now`, and give back the
+    /// room an emptied log no longer needs.
     pub fn expire(&mut self, now: Clock) {
-        while let Some((at, _)) = self.expiry.first() {
-            if *at > now.ms {
-                break;
-            }
-            let (_, id) = self.expiry.pop_first().expect("first");
-            self.log.remove(&id);
+        let n = self.log.partition_point(|(k, _)| k.expires_ms() <= now.ms);
+        self.log.drain(..n);
+        if self.log.capacity() > 8 && self.log.len() <= self.log.capacity() / 4 {
+            self.log.shrink_to((self.log.len() * 2).max(8));
         }
+    }
+
+    /// When the next route expires (boot ms), if any is held: the lane's
+    /// timer wakes for it then, and not at all while the log is empty.
+    pub fn next_expiry(&self) -> Option<u64> {
+        self.log.first().map(|(k, _)| k.expires_ms())
     }
 
     /// One `call` at `now` (§3.6's order): the id's check; a read routed
@@ -268,12 +329,12 @@ impl Router {
                 Err(f) => Go::Refuse(f),
             };
         }
-        if let Some(route) = self.log.get(&call.request_id) {
-            return self.pinned(&target, route.clone());
+        if let Some(route) = self.lookup(&call.request_id) {
+            return self.pinned(&target, route);
         }
         if call.request_id.ms() < self.bound.ms {
             let asked: Vec<Conn> = self
-                .ready()
+                .named()
                 .filter(|(_, h, _)| target.desk.as_ref().is_none_or(|s| s.matches(&h.instance, &h.host)))
                 .map(|(c, _, _)| c)
                 .take(SEEN_DESKS_MAX)
@@ -292,21 +353,46 @@ impl Router {
                 "this id was minted before this window's grant; mint a new one (synaps-desk request-id)",
             );
         }
+        if let Err(f) = self.admit(&call.request_id, route.clone(), now) {
+            return Go::Refuse(f);
+        }
+        Go::Desk { conn, route }
+    }
+
+    /// The one door into the log, for a fresh route and a recovered one
+    /// alike: the cap, then the route rate, then the entry. The caller has
+    /// read the log and found the id absent.
+    fn admit(&mut self, id: &RequestId, route: Route, now: Clock) -> Result<(), Failure> {
+        let Err(at) = self.find(id) else {
+            return Err(failure(Code::Internal, None, "this id is in the log already"));
+        };
         if self.log.len() >= ROUTES_MAX {
-            return refuse(Code::Overloaded, None, format!("the relay holds {ROUTES_MAX} routes; try again later"));
+            return Err(failure(Code::Overloaded, None, format!("the relay holds {ROUTES_MAX} routes; try again later")));
         }
         if let Err(ms) = self.rate.take(now.ms) {
             let mut f = failure(Code::RateLimited, None, format!("at most {ROUTE_PER_S} new calls a second; retry after {ms} ms"));
             f.extra.insert("retry_ms".into(), json!(ms));
-            return Go::Refuse(f);
+            return Err(f);
         }
-        self.pin(&call.request_id, route.clone());
-        Go::Desk { conn, route }
+        self.grow();
+        self.log.insert(at, (Key::of(id), route));
+        Ok(())
     }
 
-    fn pin(&mut self, id: &RequestId, route: Route) {
-        self.expiry.insert((id.expires_ms(), id.clone()));
-        self.log.insert(id.clone(), route);
+    /// Room for one more entry: doubling, never past the cap's worth.
+    fn grow(&mut self) {
+        if self.log.len() == self.log.capacity() {
+            let want = (self.log.capacity() * 2).clamp(8, ROUTES_MAX);
+            self.log.reserve_exact(want.saturating_sub(self.log.len()));
+        }
+    }
+
+    /// Pin `id` past the door, as a test fills the log.
+    #[cfg(test)]
+    pub fn pin(&mut self, id: &RequestId, route: Route) {
+        let Err(at) = self.find(id) else { return };
+        self.grow();
+        self.log.insert(at, (Key::of(id), route));
     }
 
     fn pinned(&self, target: &cards_spec::control::Target, route: Route) -> Go {
@@ -329,10 +415,20 @@ impl Router {
     }
 
     /// The answers to [`Go::Seen`] (§3.6), each desk's entry or none; a
-    /// desk that didn't answer in time is "not here". One holds it: its
-    /// binding is pinned again and the call goes there. Several:
-    /// `several_desks`. None: `relay_restarted`.
+    /// desk that didn't answer in time is "not here". The id is checked
+    /// again, and the log read again: a route pinned since the lookup began
+    /// is the route, whatever these answers say. Otherwise, one holds it:
+    /// its binding enters the log through [`Router::admit`] and the call
+    /// goes there. Several: `several_desks`. None: `relay_restarted`.
     pub fn seen(&mut self, call: &Call, answers: &[(Conn, Option<Held>)], now: Clock) -> Go {
+        if let Err(f) = call.request_id.check(now) {
+            return Go::Refuse(Failure::new(f, check_message(f)));
+        }
+        self.expire(now);
+        let target = call.target.clone().unwrap_or_default();
+        if let Some(route) = self.lookup(&call.request_id) {
+            return self.pinned(&target, route);
+        }
         let holders: Vec<(Conn, &Held)> = answers.iter().filter_map(|(c, h)| h.as_ref().map(|h| (*c, h))).collect();
         match holders.as_slice() {
             [] => refuse(
@@ -345,13 +441,10 @@ impl Router {
                     return refuse(Code::UnknownOutcome, Some(Why::DeskGone), "the desk that held this id left");
                 };
                 let route = Route { desk, window: held.window, grant: held.grant };
-                if let Err(f) = call.request_id.check(now) {
-                    return Go::Refuse(Failure::new(f, check_message(f)));
+                if let Err(f) = self.admit(&call.request_id, route.clone(), now) {
+                    return Go::Refuse(f);
                 }
-                if !self.log.contains_key(&call.request_id) {
-                    self.pin(&call.request_id, route.clone());
-                }
-                self.pinned(&call.target.clone().unwrap_or_default(), route)
+                self.pinned(&target, route)
             }
             _ => refuse(Code::UnknownOutcome, Some(Why::SeveralDesks), "more than one desk holds this id; name one with --desk"),
         }
@@ -359,12 +452,17 @@ impl Router {
 
     /// §2.5: the desk, then the window, and its grant.
     fn resolve(&self, t: &cards_spec::control::Target) -> Result<(Conn, Route), Failure> {
+        let connecting = self.desks.values().any(|d| !d.ready());
         let mut found: Vec<(Conn, DeskId, &WindowSummary)> = Vec::new();
         if let Some(chat) = &t.showing {
             for (c, h, d) in self.ready() {
                 for w in d.windows.iter().filter(|w| w.any && w.showing.contains(chat)) {
                     found.push((c, h.instance, w));
                 }
+            }
+            if connecting && !found.is_empty() {
+                let names = found.iter().map(|(_, d, w)| format!("{d}/{}", w.id)).chain(["(a desk still connecting)".into()]);
+                return Err(ambiguous(names, "--desk"));
             }
             return match found.as_slice() {
                 [] => Err(failure(Code::NoDesk, None, format!("no window that lets agents drive shows {chat}"))),
@@ -373,9 +471,17 @@ impl Router {
             };
         }
         let desks: Vec<(Conn, &DeskHello, &Desk)> = match &t.desk {
-            Some(sel) => self.ready().filter(|(_, h, _)| sel.matches(&h.instance, &h.host)).collect(),
+            Some(sel) => {
+                let named: Vec<_> = self.named().filter(|(_, h, _)| sel.matches(&h.instance, &h.host)).collect();
+                if let [(_, h, d)] = named.as_slice()
+                    && !d.ready()
+                {
+                    return Err(failure(Code::NoDesk, None, format!("{} is still connecting; try again", h.instance)));
+                }
+                named
+            }
             None => {
-                let handshaking = self.desks.values().any(|d| d.hello.is_none());
+                let handshaking = connecting;
                 let any: Vec<_> = self.ready().filter(|(_, _, d)| d.windows.iter().any(|w| w.any)).collect();
                 if handshaking && !any.is_empty() {
                     return Err(ambiguous(

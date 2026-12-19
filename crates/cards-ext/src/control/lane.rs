@@ -8,34 +8,57 @@
 //! peer's uid is read on accept, and another user's is closed before a byte
 //! is read.
 //!
-//! **Threads:** one accepting; per connection one reading and one writing.
-//! Replies are written as they come, in any order (§1.4). A connection's
-//! output past its bound (1 MiB for a CLI, 4 MiB for a desk) or a peer that
-//! doesn't read for 30 s closes it; past 16 MiB relay-wide, a new call is
-//! `overloaded`.
+//! **Threads:** one accepting; one timer; per connection one reading and one
+//! writing. Replies are written as they come, in any order (§1.4). Every
+//! wait the relay keeps (a handshake's deadline, a `desk.seen` fan-out, a
+//! duplicate's ping, a `desk.call`'s waiter) is an entry in one timer table,
+//! removed when its work settles, and the timer thread sleeps until the
+//! first of them or the log's next expiry; with neither, it sleeps until
+//! woken.
+//!
+//! **Output** (§5.3) is counted at enqueue, the bytes a writer holds
+//! included: a line is queued only if it fits its connection's bound (1 MiB
+//! to a CLI, 4 MiB to a desk) and the relay's 16 MiB. A line that doesn't
+//! fit is not queued: a `desk.call` is then refused `overloaded` (and no
+//! `routed` is sent), a `desk.seen` counts that desk as not here, and any
+//! other line closes its connection, which can't be told. A CLI's reader
+//! stops reading while its connection holds more than half its bound
+//! (backpressure); a peer that doesn't read for 30 s is closed.
 //!
 //! **Readings:**
-//! - the first frame is `hello` within 2 s; any other first frame is
-//!   `unknown_method`, then close, as is anything a role may not send;
+//! - the handshake has one deadline, 2 s from accept: a CLI's `hello`, and
+//!   for a desk `hello`, `desk.hello` and its first `desk.summary`. A peer
+//!   not through by then is closed, and so is one whose first frame is not a
+//!   well-formed `hello`. A role may send only its own methods (else
+//!   `unknown_method`, then close);
 //! - a CLI connection idle 60 s closes; a desk's never idles out;
 //! - a desk connection that closes answers each of its calls in flight
 //!   `unknown_outcome: desk_gone` (it may have committed; a resend of the
 //!   same id reaches it again if it comes back);
 //! - a CLI connection that closes withdraws each of its calls in flight
-//!   (`desk.cancel`), and the desk's answer, when it comes, is dropped;
-//! - the duplicate ping (§2.1) is a `desk.seen` of a fresh id: any answer
-//!   within 1 s keeps the old connection;
+//!   (`desk.cancel`); the desk's answer, when it comes, is dropped, and a
+//!   waiter the desk never answers is dropped at its deadline plus 2 s. A
+//!   fan-out whose CLI closed is dropped at once, with its questions;
+//! - at most 4 calls in flight per CLI connection and 256 relay-wide
+//!   (64 × 4), withdrawn waiters and fan-outs included: past either,
+//!   `overloaded`;
+//! - each `desk.seen` is owned by the desk it was sent to: only that
+//!   connection's answer counts, once. The duplicate ping (§2.1) is a
+//!   `desk.seen` of a fresh id to the old connection: only that
+//!   connection's well-formed answer within 1 s keeps it; otherwise it is
+//!   closed, and the newcomer, refused `duplicate`, redials on its backoff;
 //! - a `desk.seen` fan-out answers after every desk asked has answered, or
 //!   after 1 s, whichever is first; the time it took comes off the call's
-//!   deadline.
+//!   deadline, and a lookup that used it all forwards nothing: `timeout`,
+//!   resend the same id.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use cards_spec::control::code::{Code, Fault, Why};
@@ -44,7 +67,7 @@ use cards_spec::control::frame::{
     Summary, Welcome,
 };
 use cards_spec::control::rid::{Clock, RequestId};
-use cards_spec::control::{self as spec, RelayBoot};
+use cards_spec::control::{self as spec, GrantId, RelayBoot, WindowId};
 use serde_json::{Value, json};
 
 use super::route::{Conn, Go, Route, Router};
@@ -59,13 +82,10 @@ pub struct Limits {
     pub not_reading: Duration,
     pub seen: Duration,
     pub ping: Duration,
-    // Stub: the red commit.
-    #[allow(dead_code)]
     pub grace: Duration,
     pub cli_conns: usize,
     pub desk_conns: usize,
     pub in_flight: usize,
-    #[allow(dead_code)]
     pub waiters: usize,
     pub pending_cli: usize,
     pub pending_desk: usize,
@@ -117,20 +137,44 @@ impl Cfg {
     }
 }
 
-/// One peer: its role once it said `hello`, its output, and its pid.
+/// A connection's output: the bytes queued and held by its writer, and a
+/// signal its reader waits on while that is over half the bound.
+struct Out {
+    pending: AtomicUsize,
+    lock: Mutex<()>,
+    drained: Condvar,
+}
+
+/// One peer: its role once it said `hello`, whether its handshake is done,
+/// its output, and its pid.
 struct Peer {
     role: Option<Role>,
+    ready: bool,
+    handshake: Option<Key>,
     out: Sender<String>,
-    pending: Arc<AtomicUsize>,
+    q: Arc<Out>,
     stream: UnixStream,
     pid: Option<u32>,
 }
 
-/// A `desk.call` in flight: whose, and for which request.
+/// A timer entry's key: when, then a sequence number of its own.
+type Key = (Instant, u64);
+
+/// What a timer entry is for.
+#[derive(Clone, Copy, Debug)]
+enum Timer {
+    Handshake(Conn),
+    Fanout(u64),
+    Ping(u64),
+    Call(u64),
+}
+
+/// A `desk.call` in flight: whose, for which request, and its timer.
 struct Waiter {
     desk: Conn,
     cli: Option<(Conn, u64)>,
     request_id: RequestId,
+    timer: Key,
 }
 
 /// A `desk.seen` fan-out in flight.
@@ -141,6 +185,7 @@ struct Fanout {
     asked: Vec<Conn>,
     answers: Vec<(Conn, Option<Held>)>,
     started: Instant,
+    timer: Option<Key>,
 }
 
 struct State {
@@ -150,27 +195,30 @@ struct State {
     next_id: u64,
     calls: HashMap<u64, Waiter>,
     fanouts: HashMap<u64, Fanout>,
-    /// A `desk.seen` frame's id → its fan-out, or the ping it is.
+    /// A `desk.seen` frame's id → whose answer it waits for, and for what.
     asks: HashMap<u64, Ask>,
+    timers: BTreeMap<Key, Timer>,
 }
 
 #[derive(Clone, Copy)]
 enum Ask {
-    Seen(u64),
-    Ping { old: Conn },
+    Seen { fid: u64, desk: Conn },
+    Ping { old: Conn, timer: Key },
 }
 
 struct Shared {
     cfg: Cfg,
     boot: RelayBoot,
     state: Mutex<State>,
+    wake: Condvar,
     pending: AtomicUsize,
     stop: AtomicBool,
+    #[cfg(test)]
+    wakes: AtomicUsize,
 }
 
-#[cfg(test)]
 impl Shared {
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+    fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().expect("state")
     }
 }
@@ -182,6 +230,7 @@ pub struct Lane {
     placed: Placed,
     shared: Arc<Shared>,
     accept: Option<std::thread::JoinHandle<()>>,
+    timer: Option<std::thread::JoinHandle<()>>,
     waker: UnixStream,
 }
 
@@ -205,17 +254,31 @@ pub fn bind(run: &Path, profile: Option<&str>, cfg: Cfg) -> Result<Lane, Dormant
             calls: HashMap::new(),
             fanouts: HashMap::new(),
             asks: HashMap::new(),
+            timers: BTreeMap::new(),
         }),
+        wake: Condvar::new(),
         pending: AtomicUsize::new(0),
         stop: AtomicBool::new(false),
+        #[cfg(test)]
+        wakes: AtomicUsize::new(0),
     });
     let (waker, far) = UnixStream::pair().map_err(|e| Dormant(format!("{e}: no waker")))?;
     let s = shared.clone();
-    let accept = std::thread::Builder::new()
-        .name("control-lane".into())
-        .spawn(move || accept_loop(&s, listener, far))
+    let timer = std::thread::Builder::new()
+        .name("control-timer".into())
+        .spawn(move || timer_loop(&s))
         .map_err(|e| Dormant(format!("{e}: no thread")))?;
-    Ok(Lane { path: sock_path, placed, shared, accept: Some(accept), waker })
+    let s = shared.clone();
+    let accept = match std::thread::Builder::new().name("control-lane".into()).spawn(move || accept_loop(&s, listener, far)) {
+        Ok(t) => t,
+        Err(e) => {
+            shared.stop.store(true, Ordering::SeqCst);
+            shared.wake.notify_all();
+            let _ = timer.join();
+            return Err(Dormant(format!("{e}: no thread")));
+        }
+    };
+    Ok(Lane { path: sock_path, placed, shared, accept: Some(accept), timer: Some(timer), waker })
 }
 
 impl Lane {
@@ -224,6 +287,13 @@ impl Lane {
         self.shared.stop.store(true, Ordering::SeqCst);
         let _ = (&self.waker).write_all(&[1]);
         if let Some(t) = self.accept.take() {
+            let _ = t.join();
+        }
+        {
+            let _st = self.shared.lock();
+            self.shared.wake.notify_all();
+        }
+        if let Some(t) = self.timer.take() {
             let _ = t.join();
         }
         self.placed.remove();
@@ -235,22 +305,119 @@ impl Lane {
         self.shared.boot
     }
 
-    /// Stub: the red commit.
+    /// Wake the timer, as a test's clock moved.
     #[cfg(test)]
     pub fn poke(&self) {
-        todo!()
+        let _st = self.shared.lock();
+        self.shared.wake.notify_all();
     }
 
-    /// Stub: the red commit.
+    /// What the relay retains now, for a test: routes, waiters, fan-outs,
+    /// asks, timer entries, peers, and the bytes queued relay-wide.
     #[cfg(test)]
     pub fn retained(&self) -> [usize; 7] {
-        todo!()
+        let st = self.shared.lock();
+        [
+            st.router.routes(),
+            st.calls.len(),
+            st.fanouts.len(),
+            st.asks.len(),
+            st.timers.len(),
+            st.peers.len(),
+            self.shared.pending.load(Ordering::SeqCst),
+        ]
     }
 
-    /// Stub: the red commit.
+    /// How often the timer thread has woken, for a test.
     #[cfg(test)]
     pub fn wakes(&self) -> usize {
-        todo!()
+        self.shared.wakes.load(Ordering::SeqCst)
+    }
+}
+
+/// Add a timer entry; the timer thread is woken to see it.
+fn arm(s: &Shared, st: &mut State, after: Duration, t: Timer) -> Key {
+    let key = (Instant::now() + after, st.next_id);
+    st.next_id += 1;
+    st.timers.insert(key, t);
+    s.wake.notify_all();
+    key
+}
+
+fn disarm(st: &mut State, key: Option<Key>) {
+    if let Some(k) = key {
+        st.timers.remove(&k);
+    }
+}
+
+/// The one timer thread: it fires what is due, expires the log, and sleeps
+/// until the next of either, or until woken when there is neither.
+fn timer_loop(s: &Arc<Shared>) {
+    let mut st = s.lock();
+    loop {
+        if s.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        #[cfg(test)]
+        s.wakes.fetch_add(1, Ordering::SeqCst);
+        let now = Instant::now();
+        while let Some((&key, &t)) = st.timers.first_key_value() {
+            if key.0 > now {
+                break;
+            }
+            st.timers.remove(&key);
+            fire(s, &mut st, t);
+        }
+        let clock = (s.cfg.clock)();
+        st.router.expire(clock);
+        let route = st.router.next_expiry().map(|ms| Duration::from_millis(ms.saturating_sub(clock.ms)));
+        let timer = st.timers.first_key_value().map(|(k, _)| k.0.saturating_duration_since(Instant::now()));
+        st = match route.into_iter().chain(timer).min() {
+            None => s.wake.wait(st).expect("state"),
+            Some(d) => s.wake.wait_timeout(st, d).expect("state").0,
+        };
+    }
+}
+
+fn fire(s: &Arc<Shared>, st: &mut State, t: Timer) {
+    match t {
+        Timer::Handshake(conn) => {
+            if let Some(p) = st.peers.get_mut(&conn) {
+                p.handshake = None;
+                if !p.ready {
+                    let _ = p.stream.shutdown(std::net::Shutdown::Both);
+                }
+            }
+        }
+        Timer::Fanout(fid) => {
+            if let Some(f) = st.fanouts.get_mut(&fid) {
+                f.timer = None;
+            }
+            settle(s, st, fid);
+        }
+        Timer::Ping(id) => {
+            if let Some(Ask::Ping { old, .. }) = st.asks.remove(&id)
+                && let Some(p) = st.peers.get(&old)
+            {
+                let _ = p.stream.shutdown(std::net::Shutdown::Both);
+            }
+        }
+        Timer::Call(id) => {
+            let Some(w) = st.calls.remove(&id) else { return };
+            if let Some((cli, cli_id)) = w.cli {
+                let _ = send(
+                    s,
+                    st,
+                    w.desk,
+                    frame::notification(Method::DeskCancel, &DeskCancel { request_id: w.request_id.clone(), call: id }),
+                );
+                let f = Failure::new(
+                    Fault::plain(Code::Timeout),
+                    "the desk didn't answer within this call's deadline; read state and log there, then resend the same id",
+                );
+                fail(s, st, cli, Some(cli_id), &f);
+            }
+        }
     }
 }
 
@@ -281,7 +448,7 @@ fn accept_loop(s: &Arc<Shared>, listener: UnixListener, far: UnixStream) {
             Ok(p) if p.uid == s.cfg.peer_uid() => p,
             _ => continue,
         };
-        let conns = s.state.lock().expect("state").peers.len();
+        let conns = s.lock().peers.len();
         if conns >= s.cfg.limits.cli_conns + s.cfg.limits.desk_conns {
             let f = Failure::new(Fault::plain(Code::Overloaded), "too many connections; closed");
             let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
@@ -290,40 +457,55 @@ fn accept_loop(s: &Arc<Shared>, listener: UnixListener, far: UnixStream) {
         }
         open(s, stream, peer.pid);
     }
-    let peers: Vec<UnixStream> = s.state.lock().expect("state").peers.values().filter_map(|p| p.stream.try_clone().ok()).collect();
+    let peers: Vec<UnixStream> = s.lock().peers.values().filter_map(|p| p.stream.try_clone().ok()).collect();
     for p in peers {
         let _ = p.shutdown(std::net::Shutdown::Both);
     }
 }
 
-/// A connection: its peer entry, its writer and its reader.
+/// A connection: its peer entry, its handshake's deadline, its writer and
+/// its reader. A thread that can't be had closes it.
 fn open(s: &Arc<Shared>, stream: UnixStream, pid: Option<u32>) {
     let (tx, rx) = mpsc::channel::<String>();
-    let pending = Arc::new(AtomicUsize::new(0));
+    let q = Arc::new(Out { pending: AtomicUsize::new(0), lock: Mutex::new(()), drained: Condvar::new() });
     let (Ok(w), Ok(keep)) = (stream.try_clone(), stream.try_clone()) else { return };
     let conn = {
-        let mut st = s.state.lock().expect("state");
+        let mut st = s.lock();
         let conn = st.next_conn;
         st.next_conn += 1;
-        st.peers.insert(conn, Peer { role: None, out: tx, pending: pending.clone(), stream: keep, pid });
+        let hs = arm(s, &mut st, s.cfg.limits.hello, Timer::Handshake(conn));
+        st.peers.insert(conn, Peer { role: None, ready: false, handshake: Some(hs), out: tx, q: q.clone(), stream: keep, pid });
         conn
     };
     let s2 = s.clone();
-    let _ = std::thread::Builder::new().name("control-write".into()).spawn(move || write_loop(&s2, w, rx, &pending));
+    let q2 = q.clone();
+    let writer = std::thread::Builder::new().name("control-write".into()).spawn(move || write_loop(&s2, w, rx, &q2));
+    if writer.is_err() {
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        closed(s, conn);
+        return;
+    }
     let s3 = s.clone();
-    let _ = std::thread::Builder::new().name("control-read".into()).spawn(move || {
-        read_loop(&s3, conn, stream);
+    let reader = std::thread::Builder::new().name("control-read".into()).spawn(move || {
+        read_loop(&s3, conn, stream, &q);
         closed(&s3, conn);
     });
+    if reader.is_err() {
+        closed(s, conn);
+    }
 }
 
-fn write_loop(s: &Shared, mut w: UnixStream, rx: Receiver<String>, pending: &AtomicUsize) {
+fn write_loop(s: &Shared, mut w: UnixStream, rx: Receiver<String>, q: &Out) {
     let _ = w.set_write_timeout(Some(s.cfg.limits.not_reading));
     let mut ok = true;
     for line in rx {
         ok = ok && w.write_all(line.as_bytes()).is_ok();
-        pending.fetch_sub(line.len(), Ordering::SeqCst);
+        q.pending.fetch_sub(line.len(), Ordering::SeqCst);
         s.pending.fetch_sub(line.len(), Ordering::SeqCst);
+        {
+            let _g = q.lock.lock().expect("out");
+            q.drained.notify_all();
+        }
         if !ok {
             let _ = w.shutdown(std::net::Shutdown::Both);
         }
@@ -333,37 +515,50 @@ fn write_loop(s: &Shared, mut w: UnixStream, rx: Receiver<String>, pending: &Ato
     let _ = w.shutdown(std::net::Shutdown::Both);
 }
 
-/// Stub: the red commit.
+/// A peer no thread serves, its writer's end and its far end, for a test.
 #[cfg(test)]
 fn fake_peer(role: Role) -> (Peer, Receiver<String>, UnixStream) {
     let (tx, rx) = mpsc::channel::<String>();
     let (a, b) = UnixStream::pair().expect("a pair");
-    (Peer { role: Some(role), out: tx, pending: Arc::new(AtomicUsize::new(0)), stream: a, pid: None }, rx, b)
+    let q = Arc::new(Out { pending: AtomicUsize::new(0), lock: Mutex::new(()), drained: Condvar::new() });
+    (Peer { role: Some(role), ready: true, handshake: None, out: tx, q, stream: a, pid: None }, rx, b)
 }
 
-/// Stub: the red commit.
+/// The bytes queued for a peer, for a test.
 #[cfg(test)]
 fn queued(p: &Peer) -> usize {
-    p.pending.load(Ordering::SeqCst)
+    p.q.pending.load(Ordering::SeqCst)
 }
 
-/// Queue a line for `conn`; past its bound, the connection is closed.
+/// Queue a line for `conn` if it fits its connection's bound and the
+/// relay's: whether it was queued. Every line the relay sends comes here.
 fn send(s: &Shared, st: &State, conn: Conn, line: String) -> bool {
     let Some(p) = st.peers.get(&conn) else { return false };
     let bound = if p.role == Some(Role::Desk) { s.cfg.limits.pending_desk } else { s.cfg.limits.pending_cli };
-    if p.pending.load(Ordering::SeqCst) + line.len() > bound {
-        let _ = p.stream.shutdown(std::net::Shutdown::Both);
+    let n = line.len();
+    // Only writers take bytes off, and only under the state lock are they
+    // put on: what is read here can only fall before the add.
+    if p.q.pending.load(Ordering::SeqCst) + n > bound || s.pending.load(Ordering::SeqCst) + n > s.cfg.limits.pending_relay {
         return false;
     }
-    let n = line.len();
-    p.pending.fetch_add(n, Ordering::SeqCst);
+    p.q.pending.fetch_add(n, Ordering::SeqCst);
     s.pending.fetch_add(n, Ordering::SeqCst);
     if p.out.send(line).is_err() {
-        p.pending.fetch_sub(n, Ordering::SeqCst);
+        p.q.pending.fetch_sub(n, Ordering::SeqCst);
         s.pending.fetch_sub(n, Ordering::SeqCst);
         return false;
     }
     true
+}
+
+/// Queue a line `conn` must have, or close it: a peer that can't be told
+/// can't be left believing otherwise.
+fn tell(s: &Shared, st: &State, conn: Conn, line: String) {
+    if !send(s, st, conn, line)
+        && let Some(p) = st.peers.get(&conn)
+    {
+        let _ = p.stream.shutdown(std::net::Shutdown::Both);
+    }
 }
 
 fn fail(s: &Shared, st: &State, conn: Conn, id: Option<u64>, f: &Failure) {
@@ -371,7 +566,7 @@ fn fail(s: &Shared, st: &State, conn: Conn, id: Option<u64>, f: &Failure) {
         Some(id) => frame::reply(id, Err::<&Value, _>(f)),
         None => frame::refusal(&Refused { id: None, fault: f.fault, message: f.message.clone() }),
     };
-    send(s, st, conn, line);
+    tell(s, st, conn, line);
 }
 
 /// Lines of at most [`spec::FRAME_MAX`] with the newline; a longer one is
@@ -401,9 +596,8 @@ fn next_line(r: &mut BufReader<UnixStream>, buf: &mut Vec<u8>) -> Result<(), boo
     }
 }
 
-fn read_loop(s: &Arc<Shared>, conn: Conn, stream: UnixStream) {
+fn read_loop(s: &Arc<Shared>, conn: Conn, stream: UnixStream, q: &Out) {
     let limits = s.cfg.limits;
-    let _ = stream.set_read_timeout(Some(limits.hello));
     let mut r = BufReader::with_capacity(64 * 1024, stream);
     let mut buf = Vec::new();
     let mut role: Option<Role> = None;
@@ -411,10 +605,20 @@ fn read_loop(s: &Arc<Shared>, conn: Conn, stream: UnixStream) {
         if s.stop.load(Ordering::SeqCst) {
             return;
         }
+        if role == Some(Role::Cli) {
+            // Backpressure: a CLI that isn't reading its answers isn't read.
+            let g = q.lock.lock().expect("out");
+            let _g = q
+                .drained
+                .wait_timeout_while(g, limits.not_reading, |_| {
+                    q.pending.load(Ordering::SeqCst) > limits.pending_cli / 2 && !s.stop.load(Ordering::SeqCst)
+                })
+                .expect("out");
+        }
         match next_line(&mut r, &mut buf) {
             Ok(()) => {}
             Err(true) => {
-                let st = s.state.lock().expect("state");
+                let st = s.lock();
                 fail(
                     s,
                     &st,
@@ -429,9 +633,9 @@ fn read_loop(s: &Arc<Shared>, conn: Conn, stream: UnixStream) {
         let f = match Frame::parse(&buf) {
             Ok(f) => f,
             Err(refused) => {
-                let st = s.state.lock().expect("state");
-                send(s, &st, conn, frame::refusal(&refused));
-                if refused.fault.code() == Code::UnknownMethod {
+                let st = s.lock();
+                tell(s, &st, conn, frame::refusal(&refused));
+                if role.is_none() || refused.fault.code() == Code::UnknownMethod {
                     return;
                 }
                 continue;
@@ -459,8 +663,17 @@ fn read_loop(s: &Arc<Shared>, conn: Conn, stream: UnixStream) {
 }
 
 fn unknown(s: &Shared, conn: Conn, id: Option<u64>, m: Method) {
-    let st = s.state.lock().expect("state");
+    let st = s.lock();
     fail(s, &st, conn, id, &Failure::new(Fault::plain(Code::UnknownMethod), format!("{m} isn't for this connection")));
+}
+
+/// The handshake is through: its deadline goes.
+fn through(st: &mut State, conn: Conn) {
+    if let Some(p) = st.peers.get_mut(&conn) {
+        p.ready = true;
+        let k = p.handshake.take();
+        disarm(st, k);
+    }
 }
 
 /// The first frame: `hello`, or close. Its answer names the relay and the
@@ -471,11 +684,11 @@ fn hello(s: &Shared, conn: Conn, f: Frame) -> Option<Role> {
         Frame::Notification { .. } => None,
     };
     let Frame::Request { id, method: Method::Hello, params } = f else {
-        let st = s.state.lock().expect("state");
+        let st = s.lock();
         fail(s, &st, conn, first, &Failure::new(Fault::plain(Code::UnknownMethod), "the first frame is hello"));
         return None;
     };
-    let mut st = s.state.lock().expect("state");
+    let mut st = s.lock();
     let h: Hello = match frame::params(&params) {
         Ok(h) => h,
         Err(e) => {
@@ -498,12 +711,41 @@ fn hello(s: &Shared, conn: Conn, f: Frame) -> Option<Role> {
     if let Some(p) = st.peers.get_mut(&conn) {
         p.role = Some(h.role);
     }
-    if h.role == Role::Desk {
-        st.router.desk_open(conn);
+    match h.role {
+        Role::Desk => st.router.desk_open(conn),
+        Role::Cli => through(&mut st, conn),
     }
     let w = Welcome { relay_boot: s.boot, features: vec![], daemon: s.cfg.daemon.clone() };
-    send(s, &st, conn, frame::reply(id, Ok(&w)));
+    tell(s, &st, conn, frame::reply(id, Ok(&w)));
     Some(h.role)
+}
+
+/// The request id first (§3.6), before anything else in the params: one
+/// that isn't an id, or is from the future, is `bad_request`; one expired
+/// or from another boot is `unknown_outcome: expired`.
+fn id_of(params: &serde_json::Map<String, Value>, now: Clock) -> Result<(), Failure> {
+    let bad = |m: &str| Failure::new(Fault::plain(Code::BadRequest), m);
+    let id = match params.get("request_id") {
+        Some(Value::String(t)) => RequestId::parse(t).map_err(|_| bad("not a request id; mint one with synaps-desk request-id"))?,
+        Some(_) => return Err(bad("a request id is a string; mint one with synaps-desk request-id")),
+        None => return Err(bad("a call needs its request_id; mint one with synaps-desk request-id")),
+    };
+    id.check(now).map_err(|f| {
+        let m = if f.code() == Code::BadRequest {
+            "not a request id from this host's clock; mint one with synaps-desk request-id"
+        } else {
+            "this id is past its 15 minutes, or from another boot; read state and log, and mint a new one"
+        };
+        Failure::new(f, m)
+    })
+}
+
+/// Whether the call's `desk.call`, at its largest (any window, grant, id
+/// and pid), fits a frame: checked before it is routed.
+fn fits(call: &Call) -> bool {
+    let window = WindowId::new(u64::MAX).expect("nonzero");
+    let dc = DeskCall::of(call, window, GrantId::mint([0xff; 8]), call.deadline_ms, Some(u32::MAX));
+    frame::request(u64::MAX, Method::DeskCall, &dc).len() <= spec::FRAME_MAX
 }
 
 fn cli_frame(s: &Arc<Shared>, conn: Conn, f: Frame) -> bool {
@@ -514,7 +756,7 @@ fn cli_frame(s: &Arc<Shared>, conn: Conn, f: Frame) -> bool {
             return false;
         }
         Frame::Reply { id, .. } => {
-            let st = s.state.lock().expect("state");
+            let st = s.lock();
             fail(s, &st, conn, Some(id), &Failure::new(Fault::plain(Code::UnknownMethod), "a CLI sends no replies"));
             return false;
         }
@@ -523,17 +765,21 @@ fn cli_frame(s: &Arc<Shared>, conn: Conn, f: Frame) -> bool {
         unknown(s, conn, Some(id), method);
         return false;
     }
-    let mut st = s.state.lock().expect("state");
+    let mut st = s.lock();
     match method {
         Method::Info => match frame::params::<frame::Info>(&params) {
             Ok(_) => {
                 let d = st.router.info();
-                send(s, &st, conn, frame::reply(id, Ok(&d)));
+                tell(s, &st, conn, frame::reply(id, Ok(&d)));
             }
             Err(e) => fail(s, &st, conn, Some(id), &Failure::new(Fault::plain(Code::BadParams), e.to_string())),
         },
         Method::Watch => fail(s, &st, conn, Some(id), &frame::not_yet(Method::Watch)),
         _ => {
+            if let Err(f) = id_of(&params, (s.cfg.clock)()) {
+                fail(s, &st, conn, Some(id), &f);
+                return true;
+            }
             let call: Call = match frame::params(&params) {
                 Ok(c) => c,
                 Err(e) => {
@@ -541,9 +787,19 @@ fn cli_frame(s: &Arc<Shared>, conn: Conn, f: Frame) -> bool {
                     return true;
                 }
             };
-            let busy = st.calls.values().filter(|w| w.cli.is_some_and(|(c, _)| c == conn)).count()
+            if !fits(&call) {
+                let f = Failure::new(
+                    Fault::plain(Code::TooLarge),
+                    format!("this call, forwarded to a desk, would pass {} bytes", spec::FRAME_MAX),
+                );
+                fail(s, &st, conn, Some(id), &f);
+                return true;
+            }
+            let mine = st.calls.values().filter(|w| w.cli.is_some_and(|(c, _)| c == conn)).count()
                 + st.fanouts.values().filter(|f| f.cli == conn).count();
-            if busy >= s.cfg.limits.in_flight || s.pending.load(Ordering::SeqCst) >= s.cfg.limits.pending_relay {
+            let all = st.calls.len() + st.fanouts.len();
+            let limits = &s.cfg.limits;
+            if mine >= limits.in_flight || all >= limits.waiters || s.pending.load(Ordering::SeqCst) >= limits.pending_relay {
                 fail(s, &st, conn, Some(id), &Failure::new(Fault::plain(Code::Overloaded), "too many calls in flight; try again"));
                 return true;
             }
@@ -563,59 +819,77 @@ fn dispatch(s: &Arc<Shared>, st: &mut State, cli: Conn, cli_id: u64, call: Call,
         Go::Seen(asked) => {
             let fid = st.next_id;
             st.next_id += 1;
-            let fan = Fanout { cli, cli_id, call: call.clone(), asked: asked.clone(), answers: Vec::new(), started: Instant::now() };
+            let mut fan =
+                Fanout { cli, cli_id, call: call.clone(), asked: asked.clone(), answers: Vec::new(), started: Instant::now(), timer: None };
             for d in &asked {
                 let id = st.next_id;
                 st.next_id += 1;
-                st.asks.insert(id, Ask::Seen(fid));
-                send(s, st, *d, frame::request(id, Method::DeskSeen, &DeskSeen { request_id: call.request_id.clone() }));
+                if send(s, st, *d, frame::request(id, Method::DeskSeen, &DeskSeen { request_id: call.request_id.clone() })) {
+                    st.asks.insert(id, Ask::Seen { fid, desk: *d });
+                } else {
+                    // It can't be asked: not here.
+                    fan.answers.push((*d, None));
+                }
             }
+            let done = fan.answers.len() >= fan.asked.len();
             st.fanouts.insert(fid, fan);
-            if asked.is_empty() {
+            if done {
                 settle(s, st, fid);
                 return;
             }
-            let s2 = s.clone();
-            let wait = s.cfg.limits.seen;
-            let _ = std::thread::Builder::new().name("control-seen".into()).spawn(move || {
-                std::thread::sleep(wait);
-                let mut st = s2.state.lock().expect("state");
-                settle(&s2, &mut st, fid);
-            });
+            let timer = arm(s, st, s.cfg.limits.seen, Timer::Fanout(fid));
+            if let Some(f) = st.fanouts.get_mut(&fid) {
+                f.timer = Some(timer);
+            }
         }
     }
 }
 
+/// Hand a routed call to its desk: the `desk.call` queued first, then
+/// `routed`, then its waiter; a desk that can't take it refuses it.
 #[allow(clippy::too_many_arguments)]
 fn forward(s: &Shared, st: &mut State, cli: Conn, cli_id: u64, call: &Call, desk: Conn, route: Route, deadline_ms: u64) {
-    send(s, st, cli, frame::notification(Method::Routed, &Routed { request_id: call.request_id.clone(), desk: route.desk }));
     let id = st.next_id;
     st.next_id += 1;
-    st.calls.insert(id, Waiter { desk, cli: Some((cli, cli_id)), request_id: call.request_id.clone() });
     let pid = st.peers.get(&cli).and_then(|p| p.pid);
-    let dc = DeskCall::of(call, route.window, route.grant, deadline_ms.max(1), pid);
-    send(s, st, desk, frame::request(id, Method::DeskCall, &dc));
+    let dc = DeskCall::of(call, route.window, route.grant, deadline_ms, pid);
+    if !send(s, st, desk, frame::request(id, Method::DeskCall, &dc)) {
+        let f = Failure::new(Fault::plain(Code::Overloaded), "the desk can't take another call now; resend the same id");
+        fail(s, st, cli, Some(cli_id), &f);
+        return;
+    }
+    tell(s, st, cli, frame::notification(Method::Routed, &Routed { request_id: call.request_id.clone(), desk: route.desk }));
+    let timer = arm(s, st, Duration::from_millis(deadline_ms) + s.cfg.limits.grace, Timer::Call(id));
+    st.calls.insert(id, Waiter { desk, cli: Some((cli, cli_id)), request_id: call.request_id.clone(), timer });
 }
 
-/// A fan-out's answers are in, or its time is up: the router decides.
+/// A fan-out's answers are in, or its time is up: the router decides. A
+/// lookup that took the call's whole deadline forwards nothing.
 fn settle(s: &Shared, st: &mut State, fid: u64) {
-    st.asks.retain(|_, a| !matches!(a, Ask::Seen(f) if *f == fid));
+    st.asks.retain(|_, a| !matches!(a, Ask::Seen { fid: f, .. } if *f == fid));
     let Some(fan) = st.fanouts.remove(&fid) else { return };
+    disarm(st, fan.timer);
     let now = (s.cfg.clock)();
     let go = st.router.seen(&fan.call, &fan.answers, now);
-    let spent = fan.started.elapsed().as_millis() as u64;
+    let spent = u64::try_from(fan.started.elapsed().as_millis()).unwrap_or(u64::MAX);
     match go {
-        Go::Desk { conn, route } => {
-            let left = fan.call.deadline_ms.saturating_sub(spent);
-            forward(s, st, fan.cli, fan.cli_id, &fan.call, conn, route, left);
-        }
+        Go::Desk { conn, route } => match fan.call.deadline_ms.checked_sub(spent).filter(|left| *left > 0) {
+            Some(left) => forward(s, st, fan.cli, fan.cli_id, &fan.call, conn, route, left),
+            None => {
+                let f = Failure::new(
+                    Fault::plain(Code::Timeout),
+                    "finding the desk that holds this id took the call's whole deadline; resend the same id",
+                );
+                fail(s, st, fan.cli, Some(fan.cli_id), &f);
+            }
+        },
         Go::Refuse(f) => fail(s, st, fan.cli, Some(fan.cli_id), &f),
         Go::Seen(_) => fail(s, st, fan.cli, Some(fan.cli_id), &Failure::new(Fault::plain(Code::Internal), "asked twice")),
     }
 }
 
 fn desk_frame(s: &Arc<Shared>, conn: Conn, f: Frame) -> bool {
-    let mut st = s.state.lock().expect("state");
+    let mut st = s.lock();
     match f {
         Frame::Request { id, method: Method::DeskHello, params } => {
             let h: DeskHello = match frame::params(&params) {
@@ -627,7 +901,7 @@ fn desk_frame(s: &Arc<Shared>, conn: Conn, f: Frame) -> bool {
             };
             match st.router.desk_hello(conn, h) {
                 Ok(()) => {
-                    send(s, &st, conn, frame::reply(id, Ok(&json!({}))));
+                    tell(s, &st, conn, frame::reply(id, Ok(&json!({}))));
                     true
                 }
                 Err((f, old)) => {
@@ -644,6 +918,9 @@ fn desk_frame(s: &Arc<Shared>, conn: Conn, f: Frame) -> bool {
                 let now = (s.cfg.clock)();
                 st.router.desk_summary(conn, sum, now).map_err(|f| f.message)
             });
+            if ok.is_ok() && st.router.is_ready(conn) {
+                through(&mut st, conn);
+            }
             ok.is_ok()
         }
         Frame::Request { id, method, .. } => {
@@ -657,27 +934,32 @@ fn desk_frame(s: &Arc<Shared>, conn: Conn, f: Frame) -> bool {
             false
         }
         Frame::Reply { id, outcome } => {
-            if let Some(w) = st.calls.remove(&id) {
-                if w.desk != conn {
-                    st.calls.insert(id, w);
-                    return true;
-                }
+            // A call's answer, from the desk it was sent to.
+            if st.calls.get(&id).is_some_and(|w| w.desk == conn) {
+                let w = st.calls.remove(&id).expect("there");
+                disarm(&mut st, Some(w.timer));
                 if let Some((cli, cli_id)) = w.cli {
                     let line = match &outcome {
                         Ok(r) => frame::reply(cli_id, Ok(r)),
                         Err(f) => frame::reply(cli_id, Err::<&Value, _>(f)),
                     };
-                    send(s, &st, cli, line);
+                    tell(s, &st, cli, line);
                 }
                 return true;
             }
-            match st.asks.remove(&id) {
-                Some(Ask::Seen(fid)) => {
-                    let held = outcome.ok().and_then(|v| frame::params::<Seen>(v.as_object()?).ok()).and_then(|seen| seen.state);
+            // A question's answer, from the desk it was put to; anyone
+            // else's is dropped, and the question stays.
+            let held = |o: &Result<Value, Failure>| -> Option<Seen> { frame::params::<Seen>(o.as_ref().ok()?.as_object()?).ok() };
+            match st.asks.get(&id).copied() {
+                Some(Ask::Seen { fid, desk }) if desk == conn => {
+                    st.asks.remove(&id);
+                    let state = held(&outcome).and_then(|seen| seen.state);
                     let done = match st.fanouts.get_mut(&fid) {
                         Some(fan) => {
-                            fan.answers.push((conn, held));
-                            fan.answers.len() == fan.asked.len()
+                            if !fan.answers.iter().any(|(c, _)| *c == conn) {
+                                fan.answers.push((conn, state));
+                            }
+                            fan.answers.len() >= fan.asked.len()
                         }
                         None => false,
                     };
@@ -685,7 +967,11 @@ fn desk_frame(s: &Arc<Shared>, conn: Conn, f: Frame) -> bool {
                         settle(s, &mut st, fid);
                     }
                 }
-                Some(Ask::Ping { .. }) | None => {}
+                Some(Ask::Ping { old, timer }) if old == conn && held(&outcome).is_some() => {
+                    st.asks.remove(&id);
+                    disarm(&mut st, Some(timer));
+                }
+                _ => {}
             }
             true
         }
@@ -694,40 +980,34 @@ fn desk_frame(s: &Arc<Shared>, conn: Conn, f: Frame) -> bool {
 
 /// §2.1's ping of a desk whose instance a new hello reused.
 fn ping(s: &Arc<Shared>, st: &mut State, old: Conn) {
-    if st.asks.values().any(|a| matches!(a, Ask::Ping { old: o } if *o == old)) {
+    if st.asks.values().any(|a| matches!(a, Ask::Ping { old: o, .. } if *o == old)) {
         return;
     }
     let id = st.next_id;
     st.next_id += 1;
-    st.asks.insert(id, Ask::Ping { old });
     let mut r = [0u8; 16];
     sys::random(&mut r);
     let probe = RequestId::mint((s.cfg.clock)(), r);
-    send(s, st, old, frame::request(id, Method::DeskSeen, &DeskSeen { request_id: probe }));
-    let s2 = s.clone();
-    let wait = s.cfg.limits.ping;
-    let _ = std::thread::Builder::new().name("control-ping".into()).spawn(move || {
-        std::thread::sleep(wait);
-        let mut st = s2.state.lock().expect("state");
-        if st.asks.remove(&id).is_some()
-            && let Some(p) = st.peers.get(&old)
-        {
-            let _ = p.stream.shutdown(std::net::Shutdown::Both);
-        }
-    });
+    // Not queued (its queue is full): unanswered, like silence.
+    let _ = send(s, st, old, frame::request(id, Method::DeskSeen, &DeskSeen { request_id: probe }));
+    let timer = arm(s, st, s.cfg.limits.ping, Timer::Ping(id));
+    st.asks.insert(id, Ask::Ping { old, timer });
 }
 
-/// A connection ended: its calls withdrawn or answered, its desk gone.
+/// A connection ended: its calls withdrawn or answered, its questions and
+/// timers gone, its desk gone.
 fn closed(s: &Shared, conn: Conn) {
-    let mut st = s.state.lock().expect("state");
+    let mut st = s.lock();
     // Its sender dropped with it: the writer ends once its queue is out.
     let Some(p) = st.peers.remove(&conn) else { return };
     let _ = p.stream.shutdown(std::net::Shutdown::Read);
+    disarm(&mut st, p.handshake);
     if p.role == Some(Role::Desk) {
         st.router.desk_closed(conn);
         let gone: Vec<u64> = st.calls.iter().filter(|(_, w)| w.desk == conn).map(|(id, _)| *id).collect();
         for id in gone {
             let w = st.calls.remove(&id).expect("listed");
+            disarm(&mut st, Some(w.timer));
             if let Some((cli, cli_id)) = w.cli {
                 let f = Failure::new(
                     Fault::with(Code::UnknownOutcome, Why::DeskGone),
@@ -736,7 +1016,21 @@ fn closed(s: &Shared, conn: Conn) {
                 fail(s, &st, cli, Some(cli_id), &f);
             }
         }
-        // A desk that leaves before it answers a fan-out is "not here".
+        // Its pings, and the questions put to it: a desk that leaves
+        // before it answers a fan-out is "not here".
+        let pings: Vec<(u64, Key)> = st
+            .asks
+            .iter()
+            .filter_map(|(id, a)| match a {
+                Ask::Ping { old, timer } if *old == conn => Some((*id, *timer)),
+                _ => None,
+            })
+            .collect();
+        for (id, timer) in pings {
+            st.asks.remove(&id);
+            disarm(&mut st, Some(timer));
+        }
+        st.asks.retain(|_, a| !matches!(a, Ask::Seen { desk, .. } if *desk == conn));
         let fans: Vec<u64> = st
             .fanouts
             .iter()
@@ -746,7 +1040,7 @@ fn closed(s: &Shared, conn: Conn) {
         for fid in fans {
             let done = st.fanouts.get_mut(&fid).map(|f| {
                 f.answers.push((conn, None));
-                f.answers.len() == f.asked.len()
+                f.answers.len() >= f.asked.len()
             });
             if done == Some(true) {
                 settle(s, &mut st, fid);
@@ -760,9 +1054,15 @@ fn closed(s: &Shared, conn: Conn) {
                 w.cli = None;
                 (w.desk, w.request_id.clone())
             };
-            send(s, &st, desk, frame::notification(Method::DeskCancel, &DeskCancel { request_id: rid, call: id }));
+            // Best effort: the waiter goes at its deadline either way.
+            let _ = send(s, &st, desk, frame::notification(Method::DeskCancel, &DeskCancel { request_id: rid, call: id }));
         }
-        st.fanouts.retain(|_, f| f.cli != conn);
+        let fans: Vec<u64> = st.fanouts.iter().filter(|(_, f)| f.cli == conn).map(|(id, _)| *id).collect();
+        for fid in fans {
+            let fan = st.fanouts.remove(&fid).expect("listed");
+            disarm(&mut st, fan.timer);
+            st.asks.retain(|_, a| !matches!(a, Ask::Seen { fid: f, .. } if *f == fid));
+        }
     }
 }
 

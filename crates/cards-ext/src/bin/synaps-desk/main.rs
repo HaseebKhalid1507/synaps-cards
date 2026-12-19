@@ -9,7 +9,15 @@
 //! for `--profile` or `$SYNAPS_PROFILE`). Its server must be this user.
 //!
 //! **Ids:** without `--request-id`, one is minted per invocation. To retry
-//! across bash calls, mint first (`synaps-desk request-id`) and resend it.
+//! across bash calls, mint first (`synaps-desk request-id`, which prints the
+//! id alone on its line, not JSON, so `RID=$(synaps-desk request-id)`
+//! works) and resend it.
+//!
+//! **Bounds:** the whole talk with the relay has absolute deadlines (the
+//! connect and the hello 2 s each; a call its deadline and 2 s), writes
+//! included; a line from the relay is read into at most 64 KiB, checked as
+//! a frame, and a hello's answer as a `Welcome`. Anything else the relay
+//! sends is `protocol` (exit 9).
 
 // On Windows the CLI only says it is Unix only in this version (§1.6).
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -44,10 +52,26 @@ fn run(argv: &[String], out: &mut impl Write) -> u8 {
         Err(e) => return print(out, false, &cli::own(None, Fault::plain(Code::BadParams), format!("{e} (synaps-desk --help)"))),
     };
     match ask {
-        Ask::Help(_) => {
+        Ask::Help(None) => {
             let _ = out.write_all(cli::USAGE.as_bytes());
             0
         }
+        Ask::Help(Some(cmd)) => {
+            let m = format!(
+                "help for {cmd} comes from the desk's list of commands, which this version doesn't serve yet; synaps-desk --help is the usage, and synaps-desk commands asks the desk"
+            );
+            print(out, g.human, &cli::own(None, Fault::with(Code::Unsupported, cards_spec::control::code::Why::Phase), m))
+        }
+        #[cfg(unix)]
+        Ask::RequestId => match unix::mint() {
+            // The id alone, raw: `RID=$(synaps-desk request-id)` is the
+            // workflow, `--human` or not.
+            Ok(id) => {
+                let _ = writeln!(out, "{}", id.as_str());
+                0
+            }
+            Err(e) => print(out, g.human, &cli::own(None, Fault::plain(Code::Internal), e)),
+        },
         #[cfg(unix)]
         ask => {
             let o = unix::ask(&g, ask);
@@ -74,14 +98,14 @@ fn print(out: &mut impl Write, human: bool, o: &Out) -> u8 {
 
 #[cfg(unix)]
 mod unix {
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
 
     use cards_spec::control::code::{Code, Fault};
-    use cards_spec::control::frame::{self, Hello, Method, Role};
+    use cards_spec::control::frame::{self, Failure, Frame, Hello, Method, Role, Routed, Welcome};
     use cards_spec::control::rid::RequestId;
-    use cards_spec::control::{self as spec, HELLO_MS};
+    use cards_spec::control::{self as spec, FRAME_MAX, HELLO_MS};
     use serde_json::{Map, Value, json};
 
     use super::cli::{self, Ask, Globals, Out};
@@ -97,12 +121,6 @@ mod unix {
 
     pub fn ask(g: &Globals, ask: Ask) -> Out {
         let unavailable = |rid: Option<&str>, m: String| cli::own(rid, Fault::plain(Code::Unavailable), m);
-        if ask == Ask::RequestId {
-            return match mint() {
-                Ok(id) => Out { json: json!(id.as_str()), exit: 0 },
-                Err(e) => cli::own(None, Fault::plain(Code::Internal), e),
-            };
-        }
         let rid = match (&ask, &g.request_id) {
             (Ask::Call { .. }, Some(given)) => match RequestId::parse(given) {
                 Ok(r) => Some(r),
@@ -125,8 +143,14 @@ mod unix {
                 }
                 Err(e) => return cli::own(rid_s.as_deref(), Fault::plain(Code::BadParams), e),
             },
-            Ask::RequestId | Ask::Help(_) => unreachable!("answered above"),
+            Ask::RequestId | Ask::Help(_) => unreachable!("answered before"),
         };
+        let Value::Object(params) = params else { unreachable!("params are an object") };
+        let line = frame::request(1, method, &params);
+        if line.len() > FRAME_MAX {
+            let m = format!("this call is {} bytes as a frame; at most {FRAME_MAX}", line.len());
+            return cli::own(rid_s.as_deref(), Fault::plain(Code::TooLarge), m);
+        }
         let path = match cli::socket(g, &|k| std::env::var_os(k)) {
             Ok(p) => p,
             Err(e) => return unavailable(rid_s.as_deref(), format!("no relay: {e}")),
@@ -140,26 +164,27 @@ mod unix {
             Ok(p) if p.uid == sys::uid() => {}
             _ => return unavailable(rid_s.as_deref(), format!("{} isn't served by this user", path.display())),
         }
-        let mut lane = Lane::new(stream);
+        let mut lane = Lane { s: stream, buf: Vec::new() };
         let hello = frame::request(0, Method::Hello, &Hello { role: Role::Cli, protocol: spec::PROTOCOL });
         match lane.ask(&hello, 0, Duration::from_millis(HELLO_MS)) {
-            Ok((Ok(_), _)) => {}
-            Ok((Err(e), _)) => {
-                let mut o = cli::failed(rid_s.as_deref(), None, e);
-                // A handshake that fails is nothing to talk to, unless the
-                // versions differ.
-                if o.exit != Code::Protocol.exit() {
-                    o.exit = Code::Unavailable.exit();
+            Ok((Ok(v), _)) => {
+                let welcome = v
+                    .as_object()
+                    .ok_or_else(|| "not an object".to_string())
+                    .and_then(|o| frame::params::<Welcome>(o).map_err(|e| e.to_string()));
+                if let Err(e) = welcome {
+                    return cli::own(rid_s.as_deref(), Fault::plain(Code::Protocol), format!("the relay's hello isn't a welcome ({e})"));
                 }
-                return o;
             }
+            // The relay's refusal, its code's exit: `overloaded` is 7.
+            Ok((Err(f), _)) => return cli::failed(rid_s.as_deref(), None, f.to_json()),
+            Err(Lost::Protocol(e)) => return cli::own(rid_s.as_deref(), Fault::plain(Code::Protocol), format!("the relay's hello: {e}")),
             Err(e) => return unavailable(rid_s.as_deref(), format!("the relay's hello: {e}")),
         }
-        let line = format!("{{\"id\":1,\"method\":\"{method}\",\"params\":{params}}}\n");
         match lane.ask(&line, 1, wait) {
             Ok((Ok(v), _)) if method == Method::Call => cli::ok(rid_s.as_deref().unwrap_or(""), v),
             Ok((Ok(v), _)) => Out { json: json!({ "ok": true, "result": v }), exit: 0 },
-            Ok((Err(e), desk)) => cli::failed(rid_s.as_deref(), desk.as_deref(), e),
+            Ok((Err(f), desk)) => cli::failed(rid_s.as_deref(), desk.as_deref(), f.to_json()),
             Err(Lost::Timeout) => {
                 let m = "no reply by the deadline; read state and log --request-id, then resend the same id";
                 cli::own(rid_s.as_deref(), Fault::plain(Code::Timeout), m)
@@ -168,69 +193,136 @@ mod unix {
                 let m = format!("the relay closed the connection ({e}); read state and log --request-id, then resend the same id");
                 cli::own(rid_s.as_deref(), Fault::plain(Code::Timeout), m)
             }
+            Err(Lost::Protocol(e)) => {
+                let m = format!("the relay's answer isn't the protocol's ({e}); read state and log --request-id before resending");
+                cli::own(rid_s.as_deref(), Fault::plain(Code::Protocol), m)
+            }
         }
     }
 
     enum Lost {
         Timeout,
         Closed(String),
+        Protocol(String),
     }
 
     impl std::fmt::Display for Lost {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             match self {
                 Lost::Timeout => f.write_str("no answer in time"),
-                Lost::Closed(e) => f.write_str(e),
+                Lost::Closed(e) | Lost::Protocol(e) => f.write_str(e),
+            }
+        }
+    }
+
+    /// What one line from the relay is.
+    enum Got {
+        Routed(String),
+        Reply(u64, Result<Value, Failure>),
+        /// A line the relay refused whole, with no id (§1.4).
+        Refused(Failure),
+    }
+
+    /// One line, read as the shared contract reads a frame.
+    fn got(line: &[u8]) -> Result<Got, String> {
+        match Frame::parse(line) {
+            Ok(Frame::Notification { method: Method::Routed, params }) => {
+                frame::params::<Routed>(&params).map(|r| Got::Routed(r.desk.to_string())).map_err(|e| format!("routed: {e}"))
+            }
+            Ok(Frame::Reply { id, outcome }) => Ok(Got::Reply(id, outcome)),
+            Ok(Frame::Request { method, .. } | Frame::Notification { method, .. }) => Err(format!("{method} isn't sent to a CLI")),
+            Err(refused) => {
+                // `{"id": null, "error": …}` and nothing else: a refusal.
+                let v: Value = serde_json::from_slice(line).map_err(|_| refused.message.clone())?;
+                let Value::Object(o) = v else { return Err(refused.message) };
+                let null_id = o.get("id").is_none_or(Value::is_null);
+                let only = o.keys().all(|k| k == "id" || k == "error");
+                match (null_id && only, o.get("error")) {
+                    (true, Some(e)) => Failure::read(e).map(Got::Refused).map_err(|m| format!("error: {m}")),
+                    _ => Err(refused.message),
+                }
             }
         }
     }
 
     struct Lane {
-        w: UnixStream,
-        r: BufReader<UnixStream>,
+        s: UnixStream,
+        /// Bytes read and not yet a line: at most a frame's worth.
+        buf: Vec<u8>,
+    }
+
+    fn left(end: Instant) -> Result<Duration, Lost> {
+        end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or(Lost::Timeout)
+    }
+
+    fn timed_out(e: &std::io::Error) -> bool {
+        matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
     }
 
     impl Lane {
-        fn new(s: UnixStream) -> Lane {
-            Lane { w: s.try_clone().expect("a stream"), r: BufReader::new(s) }
-        }
-
-        /// Send `line` and read until the reply to `id`, by `within`: its
-        /// result or error, and the desk a `routed` named.
-        fn ask(&mut self, line: &str, id: u64, within: Duration) -> Result<(Result<Value, Value>, Option<String>), Lost> {
-            self.w.write_all(line.as_bytes()).map_err(|e| Lost::Closed(e.to_string()))?;
-            let end = Instant::now() + within;
-            let mut desk = None;
-            let mut buf = String::new();
-            loop {
-                let left = end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or(Lost::Timeout)?;
-                // macOS refuses a timeout on a socket its peer has closed
-                // (EINVAL); what is buffered is still read.
-                let _ = self.r.get_ref().set_read_timeout(Some(left));
-                buf.clear();
-                match self.r.read_line(&mut buf) {
+        /// Write all of `line` by `end`.
+        fn write(&mut self, line: &[u8], end: Instant) -> Result<(), Lost> {
+            let mut at = 0;
+            while at < line.len() {
+                let _ = self.s.set_write_timeout(Some(left(end)?));
+                match self.s.write(&line[at..]) {
                     Ok(0) => return Err(Lost::Closed("closed".into())),
-                    Ok(_) => {}
-                    Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
-                        return Err(Lost::Timeout);
-                    }
+                    Ok(n) => at += n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) if timed_out(&e) => return Err(Lost::Timeout),
                     Err(e) => return Err(Lost::Closed(e.to_string())),
                 }
-                let Ok(Value::Object(mut m)) = serde_json::from_str::<Value>(&buf) else { continue };
-                if m.get("method").and_then(Value::as_str) == Some("routed") {
-                    desk = m.get("params").and_then(|p| p.get("desk")).and_then(Value::as_str).map(String::from);
-                    continue;
+            }
+            Ok(())
+        }
+
+        /// The next line by `end`, without its newline; one past
+        /// [`FRAME_MAX`] with it is `protocol`, unread past that.
+        fn line(&mut self, end: Instant) -> Result<Vec<u8>, Lost> {
+            loop {
+                if let Some(i) = self.buf.iter().position(|b| *b == b'\n') {
+                    if i + 1 > FRAME_MAX {
+                        return Err(Lost::Protocol(format!("a line past {FRAME_MAX} bytes")));
+                    }
+                    let mut l: Vec<u8> = self.buf.drain(..=i).collect();
+                    l.pop();
+                    return Ok(l);
                 }
-                let mine = m.get("id").and_then(Value::as_u64) == Some(id);
-                // An error with no id is the relay refusing the line itself.
-                let refusal = m.get("id").is_none_or(Value::is_null) && m.contains_key("error");
-                if !mine && !refusal {
-                    continue;
+                if self.buf.len() >= FRAME_MAX {
+                    return Err(Lost::Protocol(format!("a line past {FRAME_MAX} bytes")));
                 }
-                if let Some(e) = m.remove("error") {
-                    return Ok((Err(e), desk));
+                // macOS refuses a timeout on a socket its peer has closed
+                // (EINVAL); what is buffered is still read.
+                let _ = self.s.set_read_timeout(Some(left(end)?));
+                let mut chunk = [0u8; 8192];
+                let room = (FRAME_MAX + 1 - self.buf.len()).min(chunk.len());
+                match self.s.read(&mut chunk[..room]) {
+                    Ok(0) => return Err(Lost::Closed("closed".into())),
+                    Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) if timed_out(&e) => return Err(Lost::Timeout),
+                    Err(e) => return Err(Lost::Closed(e.to_string())),
                 }
-                return Ok((Ok(m.remove("result").unwrap_or(Value::Object(Map::new()))), desk));
+            }
+        }
+
+        /// Send `line` and read until the reply to `id`, all by `within`:
+        /// its result or error, and the desk a `routed` named. A reply to
+        /// another id, or a line that isn't a frame, is `protocol`.
+        fn ask(&mut self, line: &str, id: u64, within: Duration) -> Result<(Result<Value, Failure>, Option<String>), Lost> {
+            let end = Instant::now() + within;
+            self.write(line.as_bytes(), end)?;
+            let mut desk = None;
+            loop {
+                let l = self.line(end)?;
+                match got(&l).map_err(Lost::Protocol)? {
+                    Got::Routed(d) => desk = Some(d),
+                    Got::Reply(n, outcome) if n == id => {
+                        return Ok((outcome.map(|v| if v.is_null() { Value::Object(Map::new()) } else { v }), desk));
+                    }
+                    Got::Reply(n, _) => return Err(Lost::Protocol(format!("a reply to {n}, which wasn't asked"))),
+                    Got::Refused(f) => return Ok((Err(f), desk)),
+                }
             }
         }
     }

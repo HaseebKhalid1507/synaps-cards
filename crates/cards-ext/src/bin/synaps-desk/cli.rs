@@ -160,8 +160,9 @@ fn ask(words: &[String], g: &mut Globals, own: Map<String, Value>, typed: Option
     // reserved, so the read's own id is a fresh one.
     if cmd == "log"
         && let Some(id) = g.request_id.take()
+        && args.insert("request_id".into(), Value::String(id)).is_some()
     {
-        args.insert("request_id".into(), Value::String(id));
+        return Err("log: --request-id and --args' request_id both; give one".into());
     }
     if !rest.is_empty() {
         if args.contains_key("_") {
@@ -317,12 +318,15 @@ flags: --desk ID  --window ID  --pane ID  --tab ID  --target DESK/WINDOW/PANE/TA
        --request-id ID  --timeout DUR (--wait + 10s)  --profile NAME
        --socket PATH  --human  --args '{...}'
 
-retries: RID=$(synaps-desk request-id), then resend the same --request-id
-         \"$RID\" with the same command and target: it runs at most once.
+retries: RID=$(synaps-desk request-id) prints the id alone; resend it with
+         --request-id \"$RID\" and the same command, args, --if-rev and
+         target flags, spelled the same: it runs at most once. A changed
+         call is a new id, after reading state and log --request-id.
 
 exit: 0 ok  1 ran and failed  2 fix the call  3 no desk  4 not allowed
       5 stale  6 busy  7 rate limited  8 not found  9 unsupported
       10 unknown outcome (read state and log)  11 cancelled
 
-The desk lists what it can do now: synaps-desk commands.
+The desk lists what it can do now: synaps-desk commands. help <cmd> is
+the desk's to answer, and isn't served in this version.
 ";
