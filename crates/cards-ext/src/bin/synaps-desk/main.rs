@@ -76,13 +76,12 @@ fn print(out: &mut impl Write, human: bool, o: &Out) -> u8 {
 mod unix {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
-    use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
     use cards_spec::control::code::{Code, Fault};
     use cards_spec::control::frame::{self, Hello, Method, Role};
     use cards_spec::control::rid::RequestId;
-    use cards_spec::control::{self as spec, GRACE_MS, HELLO_MS};
+    use cards_spec::control::{self as spec, HELLO_MS};
     use serde_json::{Map, Value, json};
 
     use super::cli::{self, Ask, Globals, Out};
@@ -94,23 +93,6 @@ mod unix {
         let mut r = [0u8; 16];
         sys::random(&mut r);
         Ok(RequestId::mint(now, r))
-    }
-
-    /// Where the relay is (§1.3, the CLI's side).
-    pub fn socket(g: &Globals) -> Result<PathBuf, String> {
-        if let Some(s) = &g.socket {
-            return Ok(PathBuf::from(s));
-        }
-        if let Some(s) = std::env::var_os(spec::SOCKET_ENV).filter(|s| !s.is_empty()) {
-            return Ok(PathBuf::from(s));
-        }
-        let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute()).ok_or("HOME isn't set")?;
-        let profile = g.profile.clone().or_else(|| std::env::var("SYNAPS_PROFILE").ok()).filter(|p| !p.is_empty());
-        let name = match profile {
-            None => format!("{}.sock", spec::SOCKET),
-            Some(p) => format!("{}-{p}.sock", spec::SOCKET),
-        };
-        Ok(home.join(".synaps-cli/run").join(name))
     }
 
     pub fn ask(g: &Globals, ask: Ask) -> Out {
@@ -138,14 +120,14 @@ mod unix {
             Ask::Watch => (Method::Watch, json!({}), Duration::from_millis(HELLO_MS)),
             Ask::Call { cmd, args } => match cli::call(g, &cmd, args, rid.clone().expect("minted")) {
                 Ok(c) => {
-                    let wait = Duration::from_millis(c.deadline_ms + GRACE_MS);
+                    let wait = cli::reply_wait(&c);
                     (Method::Call, serde_json::to_value(&c).expect("a call"), wait)
                 }
                 Err(e) => return cli::own(rid_s.as_deref(), Fault::plain(Code::BadParams), e),
             },
             Ask::RequestId | Ask::Help(_) => unreachable!("answered above"),
         };
-        let path = match socket(g) {
+        let path = match cli::socket(g, &|k| std::env::var_os(k)) {
             Ok(p) => p,
             Err(e) => return unavailable(rid_s.as_deref(), format!("no relay: {e}")),
         };

@@ -1,11 +1,15 @@
 //! The CLI's words, flags and output (`docs/control.md` §3.5), apart from
 //! the socket: what a test can run without one.
 
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::time::Duration;
+
 use cards_spec::control::code::{Code, Fault};
 use cards_spec::control::frame::{Call, Cmd, Failure};
 use cards_spec::control::rid::RequestId;
 use cards_spec::control::target::{Flags, Target};
-use cards_spec::control::{DEADLINE_MAX_MS, TIMEOUT_EXTRA_MS, WAIT_MAX_MS, WAIT_MS};
+use cards_spec::control::{DEADLINE_MAX_MS, GRACE_MS, SOCKET, SOCKET_ENV, TIMEOUT_EXTRA_MS, WAIT_MAX_MS, WAIT_MS};
 use serde_json::{Map, Value, json};
 
 /// What was asked for.
@@ -207,6 +211,30 @@ pub fn call(g: &Globals, cmd: &str, args: Map<String, Value>, request_id: Reques
     let target = Target::from_flags(&flags).map_err(|e| e.to_string())?;
     let target = (target != Target::default()).then_some(target);
     Ok(Call { request_id, target, cmd: Cmd::parse(cmd).ok_or("no such command")?, args, if_rev: g.if_rev, wait_ms, deadline_ms })
+}
+
+/// How long the CLI waits for a call's reply: its deadline and 2 s (§3.5).
+pub fn reply_wait(c: &Call) -> Duration {
+    Duration::from_millis(c.deadline_ms + GRACE_MS)
+}
+
+/// Where the relay is (§1.3, the CLI's side): `--socket`, else
+/// `$SYNAPS_DESK_CONTROL_SOCKET`, else the run folder's socket for
+/// `--profile` or `$SYNAPS_PROFILE`. `var` reads the environment.
+pub fn socket(g: &Globals, var: &dyn Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
+    if let Some(s) = &g.socket {
+        return Ok(PathBuf::from(s));
+    }
+    if let Some(s) = var(SOCKET_ENV).filter(|s| !s.is_empty()) {
+        return Ok(PathBuf::from(s));
+    }
+    let home = var("HOME").map(PathBuf::from).filter(|h| h.is_absolute()).ok_or("HOME isn't set")?;
+    let profile = g.profile.clone().or_else(|| var("SYNAPS_PROFILE").and_then(|p| p.into_string().ok())).filter(|p| !p.is_empty());
+    let name = match profile {
+        None => format!("{SOCKET}.sock"),
+        Some(p) => format!("{SOCKET}-{p}.sock"),
+    };
+    Ok(home.join(".synaps-cli/run").join(name))
 }
 
 /// What the CLI prints and exits with.

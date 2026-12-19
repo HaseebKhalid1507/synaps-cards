@@ -77,6 +77,61 @@ fn a_bad_call_is_said_before_any_socket() {
 }
 
 #[test]
+fn every_global_flag_has_its_place() {
+    let (g, a) = parsed(
+        "--desk 3fa91c --window w1 --pane p2 --tab t3 --showing zero-1 --if-rev 7 --wait 2s --timeout 9s --profile work --socket /s --human pane split",
+    );
+    let want = Globals {
+        desk: Some("3fa91c".into()),
+        window: Some("w1".into()),
+        pane: Some("p2".into()),
+        tab: Some("t3".into()),
+        showing: Some("zero-1".into()),
+        if_rev: Some(7),
+        wait_ms: Some(2_000),
+        timeout_ms: Some(9_000),
+        profile: Some("work".into()),
+        socket: Some("/s".into()),
+        human: true,
+        ..Globals::default()
+    };
+    assert_eq!((g, a), (want, Ask::Call { cmd: "pane.split".into(), args: Map::new() }));
+    assert_eq!(parsed("--target 3fa91c/w1 state").0.target.as_deref(), Some("3fa91c/w1"));
+    let twice = vec!["state".to_string(), "--args".into(), "{}".into(), "--args".into(), "{}".into()];
+    assert_eq!(cli::parse(&twice).unwrap_err(), "--args is given once");
+}
+
+#[test]
+fn where_the_relay_is() {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+        move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| OsString::from(v))
+    }
+    let none = parsed("state").0;
+    let home = [("HOME", "/h")];
+    assert_eq!(cli::socket(&none, &env(&home)), Ok(PathBuf::from("/h/.synaps-cli/run/synaps-desk-control.sock")));
+    assert_eq!(
+        cli::socket(&parsed("--profile work state").0, &env(&home)),
+        Ok(PathBuf::from("/h/.synaps-cli/run/synaps-desk-control-work.sock"))
+    );
+    let prof = [("HOME", "/h"), ("SYNAPS_PROFILE", "p")];
+    assert_eq!(cli::socket(&none, &env(&prof)), Ok(PathBuf::from("/h/.synaps-cli/run/synaps-desk-control-p.sock")));
+    assert_eq!(
+        cli::socket(&parsed("--profile work state").0, &env(&prof)),
+        Ok(PathBuf::from("/h/.synaps-cli/run/synaps-desk-control-work.sock")),
+        "the flag first"
+    );
+    let empty = [("HOME", "/h"), ("SYNAPS_PROFILE", ""), ("SYNAPS_DESK_CONTROL_SOCKET", "")];
+    assert_eq!(cli::socket(&none, &env(&empty)), Ok(PathBuf::from("/h/.synaps-cli/run/synaps-desk-control.sock")), "empty is unset");
+    let set = [("HOME", "/h"), ("SYNAPS_DESK_CONTROL_SOCKET", "/e.sock")];
+    assert_eq!(cli::socket(&none, &env(&set)), Ok(PathBuf::from("/e.sock")));
+    assert_eq!(cli::socket(&parsed("--socket /f.sock state").0, &env(&set)), Ok(PathBuf::from("/f.sock")), "the flag first");
+    assert!(cli::socket(&none, &env(&[])).is_err(), "no HOME");
+    assert!(cli::socket(&none, &env(&[("HOME", "rel")])).is_err(), "a relative HOME");
+}
+
+#[test]
 fn durations() {
     assert_eq!(cli::duration("5s"), Ok(5_000));
     assert_eq!(cli::duration("500ms"), Ok(500));
@@ -96,6 +151,7 @@ fn the_call_frame() {
     let g = parsed("--target 3fa91c/w1 --if-rev 3 pane split").0;
     let c = cli::call(&g, "pane.split", Map::new(), rid()).unwrap();
     assert_eq!((c.wait_ms, c.deadline_ms, c.if_rev), (5_000, 15_000, Some(3)), "the timeout is --wait plus 10 s");
+    assert_eq!(cli::reply_wait(&c), std::time::Duration::from_millis(17_000), "the deadline and 2 s");
     let v = serde_json::to_value(&c).unwrap();
     assert_eq!(v["target"], json!({"desk": "3fa91c", "window": "w1"}));
     let g = parsed("pane split").0;
@@ -246,6 +302,7 @@ mod unix {
         assert_eq!(v["target"], json!({"desk": "desktop-3fa91c"}));
         let (code, v) = run(&format!("--socket {} --wait 0s --timeout 1ms state", sock.display()));
         assert_eq!((code, v["error"]["code"].clone()), (10, json!("timeout")), "the deadline and 2 s: no reply");
+        assert!(v["error"]["message"].as_str().unwrap().starts_with("no reply by the deadline"), "{v}");
         let seen = relay.join().unwrap();
         assert_eq!(seen[0], json!({"id": 0, "method": "hello", "params": {"role": "cli", "protocol": 1}}));
         let p = &seen[1]["params"];
@@ -255,6 +312,62 @@ mod unix {
         );
         assert_eq!((p["wait_ms"].clone(), p["deadline_ms"].clone()), (json!(0), json!(300)));
         assert_eq!(seen[3]["params"]["cmd"], "state");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The relay's other answers, one connection each: `info`'s result as
+    /// it is, past another id's error; a relay that closes at hello; a hello refused for its protocol (exit 9) or for load (exit
+    /// 3, nothing to talk to); a line the relay refuses whole, with no id.
+    #[test]
+    fn a_played_relays_other_answers() {
+        let dir = std::env::temp_dir().join(format!("synaps-desk-cli-other-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("r.sock");
+        let l = UnixListener::bind(&sock).unwrap();
+        const WELCOME: &str = r#"{"id":0,"result":{"relay_boot":"00000000000000000000000000000000","features":[],"daemon":{"pid":1,"generation":1,"boot_id":"b","profile":null}}}"#;
+        let script: Vec<(Option<Value>, Option<Value>)> = vec![
+            (None, Some(json!([{"id": 7, "error": {"code": "busy", "message": "not this call's"}}, {"id": 1, "result": {"desks": []}}]))),
+            (Some(Value::Null), None),
+            (Some(json!({"id": 0, "error": {"code": "protocol", "message": "this relay speaks protocol 1"}})), None),
+            (Some(json!({"id": 0, "error": {"code": "overloaded", "message": "at most 64 cli connections"}})), None),
+            (None, Some(json!({"id": null, "error": {"code": "too_large", "message": "a frame is at most 65536 bytes"}}))),
+        ];
+        let relay = std::thread::spawn(move || {
+            for (hello, answer) in script {
+                let (s, _) = l.accept().unwrap();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut w = s;
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                match hello {
+                    Some(Value::Null) => continue,
+                    Some(h) => {
+                        writeln!(w, "{h}").unwrap();
+                        continue;
+                    }
+                    None => {}
+                }
+                writeln!(w, "{WELCOME}").unwrap();
+                line.clear();
+                r.read_line(&mut line).unwrap();
+                match answer.unwrap() {
+                    Value::Array(lines) => lines.iter().for_each(|l| writeln!(w, "{l}").unwrap()),
+                    one => writeln!(w, "{one}").unwrap(),
+                }
+            }
+        });
+        let s = sock.display();
+        assert_eq!(run(&format!("--socket {s} info")), (0, json!({"ok": true, "result": {"desks": []}})), "another id's error is skipped");
+        let (code, v) = run(&format!("--socket {s} state"));
+        assert_eq!((code, v["error"]["message"].clone()), (3, json!("the relay's hello: closed")), "{v}");
+        let (code, v) = run(&format!("--socket {s} state"));
+        assert_eq!((code, v["error"]["code"].clone()), (9, json!("protocol")), "{v}");
+        let (code, v) = run(&format!("--socket {s} state"));
+        assert_eq!((code, v["error"]["code"].clone()), (3, json!("overloaded")), "a refused hello is nothing to talk to: {v}");
+        let (code, v) = run(&format!("--socket {s} state"));
+        assert_eq!((code, v["error"]["code"].clone()), (2, json!("too_large")), "{v}");
+        relay.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
