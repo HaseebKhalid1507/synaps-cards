@@ -85,7 +85,9 @@
 >   route (or its `conflict`, or `desk_gone`). Each question is owned by the
 >   desk it was put to: only that connection's answer counts, once. A lookup
 >   that used the call's whole deadline forwards nothing: `timeout`, resend
->   the same id. The duplicate ping is kept only by the old connection's own
+>   the same id. Its time is spent on the relay's clock, the one ids are
+>   checked on, in whole milliseconds: what's left is forwarded, never
+>   rounded up. The duplicate ping is kept only by the old connection's own
 >   well-formed answer; otherwise the old one is closed, and the newcomer,
 >   refused `duplicate`, redials on its backoff (§2.1, Shady's ruling 7).
 > - **Every wait the relay keeps is bounded and owned:** at most 4 calls in
