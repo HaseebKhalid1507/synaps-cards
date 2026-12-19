@@ -464,11 +464,22 @@ pub struct Call {
     pub deadline_ms: u64,
 }
 
-/// §2.3's rule across a target's selectors. (Stub: the red commit.)
-impl Check for Target {}
+/// §2.3's rule across a target's selectors, the one `Target::from_flags`
+/// keeps: wherever a target comes in, it means the same.
+impl Check for Target {
+    fn check(&self) -> Result<(), Error> {
+        if self.showing.is_some() && (self.desk.is_some() || self.window.is_some()) {
+            return Err(Error::new("target.showing", "it picks the desk and the window; a target with it names neither"));
+        }
+        Ok(())
+    }
+}
 
 impl Check for Call {
     fn check(&self) -> Result<(), Error> {
+        if let Some(t) = &self.target {
+            t.check()?;
+        }
         if self.wait_ms > WAIT_MAX_MS {
             return Err(Error::new("wait_ms", format!("at most {WAIT_MAX_MS}")));
         }
@@ -698,6 +709,9 @@ impl Check for Summary {
             }
             if self.windows[..i].iter().any(|o| o.id == w.id) {
                 return Err(Error::new(format!("windows.{i}.id"), format!("{} twice", w.id)));
+            }
+            if w.grant.is_some() && self.windows[..i].iter().any(|o| o.grant == w.grant) {
+                return Err(Error::new(format!("windows.{i}.grant"), "a grant is one window's: each enabling mints its own"));
             }
         }
         Ok(())

@@ -45,13 +45,15 @@
 >   every connected desk whose hex starts with it or whose host is spelled the
 >   same; one desk, or `ambiguous`. `--target` is `<desk>[/w<n>[/p<n>[/t<n>]]]`.
 >   Each level is named once, by the path or by its flag. `--showing` takes no
->   desk or window. A tab is `t<n>`, `next`, `prev`, `last` or `nth:<n>`.
+>   desk or window, and a target on the wire with `showing` and a desk or a
+>   window is `bad_params`, in a `call` or a `desk.call`: one rule, wherever
+>   a target comes in. A tab is `t<n>`, `next`, `prev`, `last` or `nth:<n>`.
 >   A chat is 1 to 128 bytes of letters, digits, `.`, `_`, `:`, `-`.
 > - `desk.cancel` names the `desk.call` it withdraws by that frame's `id`, and
 >   the desk still answers that call. `desk.seen`'s `state` is the entry's
 >   state, window and grant, the binding the routing log takes back. A
 >   `desk.summary` has at most 8 windows, each with at most 9 chats showing,
->   and a grant exactly while it has Any.
+>   and a grant exactly while it has Any, no grant on two windows.
 
 ---
 

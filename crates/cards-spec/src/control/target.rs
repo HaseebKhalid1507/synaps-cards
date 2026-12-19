@@ -193,7 +193,8 @@ impl Target {
     /// The flags as one target. `--target` is a path: a desk, then
     /// optionally `w<n>`, `p<n>` and `t<n>`, in that order, separated by
     /// `/`. Each level is named at most once, by the path or by its own
-    /// flag. `--showing` picks the desk and window, so it takes neither.
+    /// flag. `--showing` picks the desk and window, so it takes neither: the
+    /// rule `Check for Target` keeps on the wire.
     pub fn from_flags(f: &Flags) -> Result<Target, Error> {
         let mut t = Target::default();
         if let Some(path) = f.target {
@@ -232,11 +233,11 @@ impl Target {
         level(&mut t.pane, "--pane", f.pane, PaneId::parse, "a pane (p<n>)")?;
         level(&mut t.tab, "--tab", f.tab, TabSel::parse, "a tab (t<n>, next, prev, last or nth:<n>)")?;
         if let Some(s) = f.showing {
-            if t.desk.is_some() || t.window.is_some() {
-                return Err(Error::new("--showing", "it picks the desk and the window; drop --desk, --window and --target's desk"));
-            }
             t.showing = Some(Chat::parse(s).ok_or_else(|| Error::new("--showing", format!("{s:?} isn't a chat's id or name")))?);
         }
+        // The wire's own rule across selectors, said in the flags' terms.
+        super::frame::Check::check(&t)
+            .map_err(|_| Error::new("--showing", "it picks the desk and the window; drop --desk, --window and --target's desk"))?;
         Ok(t)
     }
 
