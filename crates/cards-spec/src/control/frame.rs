@@ -464,6 +464,9 @@ pub struct Call {
     pub deadline_ms: u64,
 }
 
+/// §2.3's rule across a target's selectors. (Stub: the red commit.)
+impl Check for Target {}
+
 impl Check for Call {
     fn check(&self) -> Result<(), Error> {
         if self.wait_ms > WAIT_MAX_MS {

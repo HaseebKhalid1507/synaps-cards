@@ -6,7 +6,9 @@ for its goldens in `fixtures/control/`, written apart from the Rust:
 - `request_ids.json`: §3.6's request-id grammar and the relay's first check
   of an id against its host's clock (`verdict`);
 - `ops.json`: an attempt's `op` (§3.6), SHA-256 over `control/op/1`, `cmd`,
-  the args sorted, `if_rev` and the target's JSON, each after a NUL.
+  the args sorted, `if_rev` and the target's JSON, each after a NUL;
+- `targets.json`: §2.3's target as the wire carries it, each selector's
+  grammar and the one rule across them (`showing` names no desk or window).
 """
 
 import hashlib
@@ -117,6 +119,49 @@ def fill_op(case):
     case["op"] = hashlib.sha256(pre.encode()).hexdigest()[:32]
 
 
+HEX = re.compile(r"[0-9a-f]{6,32}")
+HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+CHAT = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+POSITIVE = re.compile(r"[1-9][0-9]{0,19}")
+
+
+def positive(s, most=2**64 - 1):
+    return bool(POSITIVE.fullmatch(s)) and int(s) <= most
+
+
+def desk_ok(s):
+    if s.startswith("desktop-"):
+        return bool(HEX.fullmatch(s[len("desktop-"):]))
+    return bool(HEX.fullmatch(s) or HOST.fullmatch(s))
+
+
+def tab_ok(s):
+    if s in ("next", "prev", "last"):
+        return True
+    if s.startswith("nth:"):
+        return positive(s[4:], 2**32 - 1)
+    return s.startswith("t") and positive(s[1:])
+
+
+def target_verdict(t):
+    """`ok`, or `bad_params`: every key known, each selector in its
+    grammar, and `showing` (which picks the desk and the window) with
+    neither a desk nor a window."""
+    level = {
+        "desk": desk_ok,
+        "window": lambda s: s.startswith("w") and positive(s[1:]),
+        "pane": lambda s: s.startswith("p") and positive(s[1:]),
+        "tab": tab_ok,
+        "showing": lambda s: bool(CHAT.fullmatch(s)),
+    }
+    for k, v in t.items():
+        if k not in level or not isinstance(v, str) or not level[k](v):
+            return "bad_params"
+    if "showing" in t and ("desk" in t or "window" in t):
+        return "bad_params"
+    return "ok"
+
+
 def fill(path, dump):
     """`(before, after)` for one fixture file."""
     before = path.read_text() if path.exists() else ""
@@ -128,8 +173,10 @@ def fill(path, dump):
             case["verdict"] = verdict(case)
         elif path.name == "ops.json":
             fill_op(case)
+        elif path.name == "targets.json":
+            case["verdict"] = target_verdict(case["target"])
     return before, dump(f)
 
 
 def files():
-    return [FIX / n for n in ("codes.json", "request_ids.json", "ops.json")]
+    return [FIX / n for n in ("codes.json", "request_ids.json", "ops.json", "targets.json")]

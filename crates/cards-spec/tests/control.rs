@@ -1,7 +1,8 @@
 //! App control's corpus (`fixtures/control/`, docs/control.md v4.1) against
 //! `cards_spec::control`'s public API. The code↔exit table, each request
 //! id's verdict and each `op` are written by `scripts/oracle_control.py`, a
-//! second implementation; the targets and frames below are written by hand.
+//! second implementation, and so is each wire target's verdict; the flags
+//! and frames below are written by hand.
 //! CI runs this in both of serde_json's map orders.
 
 use std::path::PathBuf;
@@ -130,6 +131,8 @@ fn targets_from_flags() {
         assert_eq!(&serde_json::to_value(&t).unwrap(), want, "{f:?}");
         let back: Target = serde_json::from_value(want.clone()).unwrap();
         assert_eq!(back, t, "{f:?} reads back");
+        let checked: Target = params(want.clone()).unwrap_or_else(|e| panic!("{f:?}: the wire takes what the flags make: {e}"));
+        assert_eq!(checked, t, "{f:?}: and means the same by it");
     }
     let refused: &[(&[(&str, &str)], &str)] = &[
         (&[("target", "3fa91c/w1/p2/t7/x")], "--target"),
@@ -167,6 +170,36 @@ fn targets_from_flags() {
     assert!(Target::from_flags(&flags(&[("desk", &"a".repeat(64))])).is_ok());
     assert!(Target::from_flags(&flags(&[("showing", &"a".repeat(128))])).is_ok());
     assert!(Target::from_flags(&flags(&[("showing", &"a".repeat(129))])).is_err());
+}
+
+/// §2.3's grammar at the wire's own doors: a target, a `call` carrying it
+/// and a `desk.call` carrying it take exactly what the oracle does, and the
+/// rule across selectors is the flags' rule, not a second one.
+#[test]
+fn wire_targets_are_the_oracles() {
+    let mut n = 0;
+    for c in cases("targets.json") {
+        let about = c["about"].as_str().unwrap();
+        let ok = match c["verdict"].as_str().unwrap() {
+            "ok" => true,
+            "bad_params" => false,
+            v => panic!("{about}: {v}"),
+        };
+        assert_eq!(params::<Target>(c["target"].clone()).is_ok(), ok, "{about}: the target");
+        let call = json!({"request_id": RID, "target": c["target"], "cmd": "pane.split", "wait_ms": 0, "deadline_ms": 1000});
+        assert_eq!(params::<frame::Call>(call.clone()).is_ok(), ok, "{about}: a call");
+        let mut dc = call;
+        dc["window"] = json!("w1");
+        dc["grant"] = json!("g5e0c1a2b3c4d5e6f");
+        assert_eq!(params::<frame::DeskCall>(dc).is_ok(), ok, "{about}: a desk.call");
+        n += 1;
+    }
+    assert!(n >= 30, "{n} cases");
+    // The flags refuse what the wire refuses, under their own flag's name.
+    let both = Target::from_flags(&flags(&[("showing", "zero"), ("window", "w1")])).unwrap_err();
+    assert_eq!(both.path(), "--showing");
+    let wire = params::<Target>(json!({"window": "w1", "showing": "zero"})).unwrap_err();
+    assert!(wire.contains("target.showing"), "{wire}");
 }
 
 #[test]
@@ -387,6 +420,15 @@ fn every_methods_params() {
     assert!(summary(json!([{"id": "w1", "any": true}])).is_err(), "Any without a grant");
     assert!(summary(json!([{"id": "w1", "any": false, "grant": "g5e0c1a2b3c4d5e6f"}])).is_err(), "a grant without Any");
     assert!(summary(json!([{"id": "w1", "any": false}, {"id": "w1", "any": false}])).is_err(), "a window twice");
+    assert!(
+        summary(json!([{"id": "w1", "any": true, "grant": "g5e0c1a2b3c4d5e6f"}, {"id": "w2", "any": true, "grant": "g5e0c1a2b3c4d5e6f"}]))
+            .is_err(),
+        "a grant is one window's (§2.4: a fresh one per enabling)"
+    );
+    assert!(
+        summary(json!([{"id": "w1", "any": true, "grant": "g5e0c1a2b3c4d5e6f"}, {"id": "w2", "any": true, "grant": "g5e0c1a2b3c4d5e6e"}]))
+            .is_ok()
+    );
     assert!(
         summary(json!(
             vec![json!({"id": "w1", "any": false}); 1]

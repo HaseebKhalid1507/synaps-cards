@@ -12,5 +12,6 @@ CI runs it).
 | `codes.json` | §1.4's codes in order: each one's exit (§3.5), its reasons, whether it needs one, and the key the reason goes under | the whole file |
 | `request_ids.json` | request ids, each checked at `now` (a boot tag and a boot clock in ms) as the relay checks it first (§3.6) | `verdict`: `ok`, `bad_request` or `unknown_outcome: expired` |
 | `ops.json` | a call's `cmd`, `args`, `if_rev` and `target` (as the wire carries it) | `preimage` and `op` (§3.6) |
+| `targets.json` | a target as the wire carries it in a `call` or a `desk.call` (§2.3): each selector's grammar, and `showing` with no desk or window | `verdict`: `ok` or `bad_params` |
 
-The target grammar's and the frames' cases are in the test itself.
+The flags' cases and the frames' are in the test itself.
