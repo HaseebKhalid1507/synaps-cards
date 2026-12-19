@@ -302,7 +302,8 @@ impl Router {
     pub fn expire(&mut self, now: Clock) {
         let n = self.log.partition_point(|(k, _)| k.expires_ms() <= now.ms);
         self.log.drain(..n);
-        if self.log.capacity() > 8 && self.log.len() <= self.log.capacity() / 4 {
+        // A no-op at 8 or under: shrink_to never grows.
+        if self.log.len() <= self.log.capacity() / 4 {
             self.log.shrink_to((self.log.len() * 2).max(8));
         }
     }
@@ -382,7 +383,7 @@ impl Router {
     /// Room for one more entry: doubling, never past the cap's worth.
     fn grow(&mut self) {
         if self.log.len() == self.log.capacity() {
-            let want = (self.log.capacity() * 2).clamp(8, ROUTES_MAX);
+            let want = (self.log.capacity().max(4) * 2).min(ROUTES_MAX);
             self.log.reserve_exact(want.saturating_sub(self.log.len()));
         }
     }
