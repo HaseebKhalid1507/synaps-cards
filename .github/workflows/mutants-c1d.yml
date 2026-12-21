@@ -1,0 +1,45 @@
+# Throwaway (branch mutants/c1d only, never merged): C1d's changed lines
+# (`--in-diff`, main to the PR's head d10d887) in the CLI (main.rs, cli.rs,
+# cache.rs), against its own tests (--bin synaps-desk).
+name: Mutants (C1d, help and the cache)
+on:
+  push:
+    branches: ["mutants/c1d"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CM: https://github.com/sourcefrog/cargo-mutants/releases/download/v27.1.0/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz
+
+jobs:
+  cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain and cargo-mutants
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          curl -sSL "$CM" | tar -xz -C "$HOME/.cargo/bin"
+          cargo mutants --version
+      - uses: Swatinem/rust-cache@v2
+      - name: Mutants (shard ${{ matrix.shard }} of 3)
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: |
+          F="--file crates/cards-ext/src/bin/synaps-desk/main.rs --file crates/cards-ext/src/bin/synaps-desk/cli.rs --file crates/cards-ext/src/bin/synaps-desk/cache.rs"
+          cargo mutants -p cards-ext --in-diff .github/mutants/c1d.diff $F --list | tee list.txt | wc -l
+          cargo mutants --in-place -p cards-ext --in-diff .github/mutants/c1d.diff $F --timeout 180 --shard ${{ matrix.shard }}/3 -- --bin synaps-desk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutants-${{ matrix.shard }}
+          path: |
+            mutants.out
+            list.txt

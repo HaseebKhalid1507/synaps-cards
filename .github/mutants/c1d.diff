@@ -1,0 +1,1135 @@
+diff --git a/crates/cards-ext/src/bin/synaps-desk/cache.rs b/crates/cards-ext/src/bin/synaps-desk/cache.rs
+new file mode 100644
+index 0000000..8e791f5
+--- /dev/null
++++ b/crates/cards-ext/src/bin/synaps-desk/cache.rs
+@@ -0,0 +1,136 @@
++//! The CLI's cache of the desk's listing (`docs/control.md` §3.5 "Help",
++//! C1d): the last live `commands`, without `off`, shown when no desk is
++//! there to ask.
++//!
++//! **Where:** `$XDG_CACHE_HOME/synaps-desk/commands.json` when that is set
++//! and absolute, else `~/.cache/synaps-desk/commands.json`. One file: the
++//! last write wins, and it says which desk it came from.
++//!
++//! **Written** beside and renamed over, its folder 0700 and the file 0600,
++//! at most a frame; a write that fails says nothing. **Read** only as a
++//! file of at most a frame, version 1, of its shape; anything else is no
++//! cache. `off` is one window's, now: taken out as it is written, and again
++//! as it is read.
++
++use std::io::{Read, Write};
++use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
++use std::path::{Path, PathBuf};
++
++use cards_spec::control::FRAME_MAX;
++use serde_json::{Value, json};
++
++use super::Env;
++
++/// What this CLI writes and reads.
++const VERSION: u64 = 1;
++
++/// The last live listing, as kept.
++#[derive(Clone, Debug, PartialEq)]
++pub struct Cached {
++    /// When it was read, in unix ms.
++    pub at: u64,
++    /// The desk it came from, if the answer named one.
++    pub desk: Option<String>,
++    /// It holds the user's Specs too (`commands --all`).
++    pub all: bool,
++    /// Its Specs, each without `off`.
++    pub specs: Vec<Value>,
++}
++
++/// Where the cache is, if anywhere.
++pub fn path(env: Env) -> Option<PathBuf> {
++    let absolute = |k: &str| env(k).map(PathBuf::from).filter(|p| p.is_absolute());
++    let base = absolute("XDG_CACHE_HOME").or_else(|| absolute("HOME").map(|h| h.join(".cache")))?;
++    Some(base.join("synaps-desk").join("commands.json"))
++}
++
++/// A Spec as the cache keeps it: an object with a string `id`, `off`
++/// taken out. Anything else isn't one.
++fn spec(v: &Value) -> Option<Value> {
++    let mut o = v.as_object()?.clone();
++    o.get("id")?.as_str()?;
++    o.remove("off");
++    Some(Value::Object(o))
++}
++
++impl Cached {
++    /// A live listing's, read at `at`: none unless every Spec is one.
++    pub fn of(listing: &Value, at: u64, desk: Option<&str>, all: bool) -> Option<Cached> {
++        let specs = listing.as_array()?.iter().map(spec).collect::<Option<Vec<_>>>()?;
++        Some(Cached { at, desk: desk.map(String::from), all, specs })
++    }
++
++    fn json(&self) -> Value {
++        json!({ "version": VERSION, "at": self.at, "desk": self.desk, "all": self.all, "specs": self.specs })
++    }
++
++    fn parse(bytes: &[u8]) -> Option<Cached> {
++        let v: Value = serde_json::from_slice(bytes).ok()?;
++        let o = v.as_object()?;
++        if o.get("version")?.as_u64()? != VERSION {
++            return None;
++        }
++        let at = o.get("at")?.as_u64()?;
++        let desk = match o.get("desk")? {
++            Value::Null => None,
++            Value::String(d) => Some(d.as_str()),
++            _ => return None,
++        };
++        let all = o.get("all")?.as_bool()?;
++        Cached::of(o.get("specs")?, at, desk, all)
++    }
++
++    /// `cached`'s value beside a failure: the listing (the agent's Specs,
++    /// unless `all` was asked and the cache holds the user's too), or
++    /// `help <cmd>`'s one Spec, null if it isn't held.
++    pub fn shown(&self, all: bool, one: Option<&str>) -> Value {
++        let result = match one {
++            Some(cmd) => self.specs.iter().find(|s| s["id"] == cmd).cloned().unwrap_or(Value::Null),
++            None => Value::Array(self.specs.iter().filter(|s| all || !s["agent"].is_null()).cloned().collect()),
++        };
++        json!({ "at": self.at, "desk": self.desk, "all": all && self.all, "result": result })
++    }
++}
++
++/// Keep `c` at `path`. A failure says nothing: the live answer stands.
++pub fn write(path: &Path, c: &Cached) {
++    let _ = try_write(path, c);
++}
++
++fn try_write(path: &Path, c: &Cached) -> std::io::Result<()> {
++    let bytes = c.json().to_string().into_bytes();
++    if bytes.len() > FRAME_MAX {
++        return Err(std::io::Error::other("past a frame"));
++    }
++    let dir = path.parent().ok_or_else(|| std::io::Error::other("no folder"))?;
++    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
++    // Its own name: a write beside never meets another's.
++    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
++    let tmp = dir.join(format!(".commands.json.{}.{nanos}", std::process::id()));
++    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
++    let done = f.write_all(&bytes).and_then(|()| std::fs::rename(&tmp, path));
++    if done.is_err() {
++        let _ = std::fs::remove_file(&tmp);
++    }
++    done
++}
++
++/// The cache at `path`, if there is one.
++pub fn read(path: &Path) -> Option<Cached> {
++    // A file, not a folder or a pipe a read would wait on.
++    if !std::fs::metadata(path).ok()?.is_file() {
++        return None;
++    }
++    let mut bytes = Vec::new();
++    std::fs::File::open(path).ok()?.take(FRAME_MAX as u64 + 1).read_to_end(&mut bytes).ok()?;
++    if bytes.len() > FRAME_MAX {
++        return None;
++    }
++    Cached::parse(&bytes)
++}
++
++/// Now, in unix ms.
++pub fn now_ms() -> u64 {
++    let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
++    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
++}
+diff --git a/crates/cards-ext/src/bin/synaps-desk/cli.rs b/crates/cards-ext/src/bin/synaps-desk/cli.rs
+index 94ecaf3..3b0733a 100644
+--- a/crates/cards-ext/src/bin/synaps-desk/cli.rs
++++ b/crates/cards-ext/src/bin/synaps-desk/cli.rs
+@@ -138,7 +138,17 @@ fn ask(words: &[String], g: &mut Globals, own: Map<String, Value>, typed: Option
+         "request-id" => return lone(Ask::RequestId),
+         "info" => return lone(Ask::Info),
+         "watch" => return lone(Ask::Watch),
+-        "help" => return Ok(Ask::Help(words.get(1).cloned())),
++        "help" => {
++            // `help pane.split`, or as the CLI spells it, `help pane split`.
++            let cmd = match &words[1..] {
++                [] => return Ok(Ask::Help(None)),
++                [one] => one.clone(),
++                [noun, verb] => format!("{noun}.{verb}"),
++                _ => return Err("help takes one command (help pane split)".into()),
++            };
++            Cmd::parse(&cmd).ok_or_else(|| format!("{cmd:?} isn't a command"))?;
++            return Ok(Ask::Help(Some(cmd)));
++        }
+         _ => {}
+     }
+     // The reads are one word; every other command is a noun and a verb.
+@@ -300,12 +310,103 @@ pub fn human(o: &Out) -> String {
+     }
+     let e = &j["error"];
+     let why = e.get("why").or_else(|| e.get("detail")).and_then(Value::as_str).map(|w| format!(" ({w})")).unwrap_or_default();
+-    format!("{}{why}: {}", e["code"].as_str().unwrap_or("error"), e["message"].as_str().unwrap_or(""))
++    let line = format!("{}{why}: {}", e["code"].as_str().unwrap_or("error"), e["message"].as_str().unwrap_or(""));
++    match j.get("cached") {
++        None => line,
++        Some(Value::Null) => format!("{line}\nno cached listing"),
++        Some(c) => format!("{line}\n{}", cached(c).trim_end()),
++    }
++}
++
++/// A `cached` beside a failure, as lines: when and from which desk, then
++/// the listing or the one Spec.
++fn cached(c: &Value) -> String {
++    let desk = c["desk"].as_str().unwrap_or("a desk");
++    let head = format!("cached {}, from {desk}:\n", when(c["at"].as_u64().unwrap_or(0)));
++    match &c["result"] {
++        Value::Array(specs) => head + &lines(specs),
++        Value::Null => head + "  not in it\n",
++        spec => head + &spec_text(spec),
++    }
++}
++
++/// A listing by noun, in the desk's order: each Spec's CLI spelling, its
++/// title, and whether it is the user's only.
++pub fn lines(specs: &[Value]) -> String {
++    let id = |s: &Value| s["id"].as_str().unwrap_or("").to_string();
++    let noun = |s: &Value| id(s).split('.').next().unwrap_or("").to_string();
++    let mut nouns: Vec<String> = Vec::new();
++    for s in specs {
++        if !nouns.contains(&noun(s)) {
++            nouns.push(noun(s));
++        }
++    }
++    let width = specs.iter().map(|s| id(s).len()).max().unwrap_or(0);
++    let mut out = String::new();
++    for n in &nouns {
++        for s in specs.iter().filter(|s| &noun(s) == n) {
++            let user = if s["agent"].is_null() { " (user only)" } else { "" };
++            let spelled = id(s).replace('.', " ");
++            out += &format!("  {spelled:width$}  {}{user}\n", s["title"].as_str().unwrap_or(""));
++        }
++    }
++    out
++}
++
++/// One Spec as `help <cmd>` shows it: its args, effects, an agent's
++/// version, and `off` when the window has it.
++pub fn spec_text(s: &Value) -> String {
++    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
++    let words = |v: &Value| v.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
++    let arg = |a: &Value| {
++        let mut how = vec![text(&a["kind"])];
++        if a["required"] == true {
++            how.push("required".into());
++        }
++        if a["positional"] == true {
++            how.push("positional".into());
++        }
++        format!("{} ({})", text(&a["name"]), how.join(", "))
++    };
++    let args = s["args"].as_array().map(|a| a.iter().map(arg).collect::<Vec<_>>().join(", ")).filter(|a| !a.is_empty());
++    let mut t = format!("{}: {}\n  {}\n", text(&s["id"]), text(&s["title"]), text(&s["summary"]));
++    t += &format!("  args: {}\n", args.as_deref().unwrap_or("none"));
++    t += &format!("  effects: {}\n", words(&s["effects"]));
++    t += &match &s["agent"] {
++        Value::Null => "  an agent's: none (the user's only)\n".to_string(),
++        a => format!("  an agent's: {} ({})\n", words(&a["effects"]), text(&a["how"])),
++    };
++    if let Some(off) = s["off"].as_str() {
++        t += &format!("  off: {off}\n");
++    }
++    t
++}
++
++/// When, in UTC to the minute: `2026-12-21 17:53 UTC`.
++pub fn when(at_ms: u64) -> String {
++    let secs = at_ms / 1000;
++    let (y, m, d) = civil(secs / 86_400);
++    let day = secs % 86_400;
++    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", day / 3600, day % 3600 / 60)
++}
++
++/// The Gregorian date `days` after 1970-01-01 (Howard Hinnant's
++/// `civil_from_days`, for days on or after it).
++fn civil(days: u64) -> (u64, u64, u64) {
++    let z = days + 719_468;
++    let (era, doe) = (z / 146_097, z % 146_097);
++    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
++    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
++    let mp = (5 * doy + 2) / 153;
++    let d = doy - (153 * mp + 2) / 5 + 1;
++    let m = if mp < 10 { mp + 3 } else { mp - 9 };
++    (era * 400 + yoe + u64::from(m <= 2), m, d)
+ }
+ 
+ pub const USAGE: &str = "\
+ usage: synaps-desk [flags] <noun> <verb> [positional] [--arg value]...
+        synaps-desk state | commands [--all] | log [--request-id ID] [--last N]
++       synaps-desk help <noun> <verb>
+        synaps-desk request-id
+        synaps-desk info
+ 
+@@ -327,6 +428,7 @@ exit: 0 ok  1 ran and failed  2 fix the call  3 no desk  4 not allowed
+       5 stale  6 busy  7 rate limited  8 not found  9 unsupported
+       10 unknown outcome (read state and log)  11 cancelled
+ 
+-The desk lists what it can do now: synaps-desk commands. help <cmd> is
+-the desk's to answer, and isn't served in this version.
++The desk lists what it can do now: synaps-desk commands; help <noun>
++<verb> is one command's args and effects, the desk's. With no desk (exit
++3), both still exit 3, the last listing read beside, marked cached.
+ ";
+diff --git a/crates/cards-ext/src/bin/synaps-desk/main.rs b/crates/cards-ext/src/bin/synaps-desk/main.rs
+index b3bcf08..0f481ab 100644
+--- a/crates/cards-ext/src/bin/synaps-desk/main.rs
++++ b/crates/cards-ext/src/bin/synaps-desk/main.rs
+@@ -13,6 +13,12 @@
+ //! id alone on its line, not JSON, so `RID=$(synaps-desk request-id)`
+ //! works) and resend it.
+ //!
++//! **Help:** `help <noun> <verb>` is the desk's: its `commands --all`, read
++//! live, and that one Spec. Every live `commands` and `help` keeps the
++//! listing, without `off`, in the cache (`cache.rs`); with no desk (exit 3)
++//! both still fail, the cached listing beside, marked `cached`. `--help` is
++//! the usage, then that cache: the file, never the socket.
++//!
+ //! **Bounds:** the whole talk with the relay has absolute deadlines (the
+ //! connect and the hello 2 s each; a call its deadline and 2 s), writes
+ //! included; a line from the relay is read into at most 64 KiB, checked as
+@@ -25,6 +31,8 @@ mod cli;
+ #[cfg(test)]
+ mod tests;
+ 
++#[cfg(unix)]
++mod cache;
+ #[cfg(unix)]
+ #[path = "../../control/clock.rs"]
+ mod clock;
+@@ -33,18 +41,23 @@ mod clock;
+ #[path = "../../page/sys.rs"]
+ mod sys;
+ 
++use std::ffi::OsString;
+ use std::io::Write;
+ 
+ use cli::{Ask, Out};
+ 
+ fn main() {
+     let argv: Vec<String> = std::env::args().skip(1).collect();
+-    let code = run(&argv, &mut std::io::stdout().lock());
++    let code = run(&argv, &|k| std::env::var_os(k), &mut std::io::stdout().lock());
+     std::process::exit(i32::from(code));
+ }
+ 
+-/// One invocation: what it printed and its exit.
+-fn run(argv: &[String], out: &mut impl Write) -> u8 {
++/// The environment, read by name: the process's, or a test's.
++type Env<'a> = &'a dyn Fn(&str) -> Option<OsString>;
++
++/// One invocation, its environment `env`: what it printed and its exit.
++#[cfg_attr(not(unix), allow(unused_variables))]
++fn run(argv: &[String], env: Env, out: &mut impl Write) -> u8 {
+     use cards_spec::control::code::{Code, Fault};
+ 
+     let (g, ask) = match cli::parse(argv) {
+@@ -54,13 +67,23 @@ fn run(argv: &[String], out: &mut impl Write) -> u8 {
+     match ask {
+         Ask::Help(None) => {
+             let _ = out.write_all(cli::USAGE.as_bytes());
++            #[cfg(unix)]
++            if let Some(c) = cache::path(env).and_then(|p| cache::read(&p)) {
++                let desk = c.desk.as_deref().unwrap_or("a desk");
++                let head = format!("The desk's commands, cached {}, from {desk} (synaps-desk commands asks it now):", cli::when(c.at));
++                let _ = write!(out, "\n{head}\n{}", cli::lines(&c.specs));
++            }
+             0
+         }
++        #[cfg(unix)]
+         Ask::Help(Some(cmd)) => {
+-            let m = format!(
+-                "help for {cmd} comes from the desk's list of commands, which this version doesn't serve yet; synaps-desk --help is the usage, and synaps-desk commands asks the desk"
+-            );
+-            print(out, g.human, &cli::own(None, Fault::with(Code::Unsupported, cards_spec::control::code::Why::Phase), m))
++            let all = serde_json::Map::from_iter([("all".to_string(), serde_json::Value::Bool(true))]);
++            let o = listed(unix::ask(&g, env, Ask::Call { cmd: "commands".into(), args: all }), env, true, Some(&cmd));
++            if g.human && o.exit == 0 {
++                let _ = writeln!(out, "{}", cli::spec_text(&o.json["result"]).trim_end());
++                return 0;
++            }
++            print(out, g.human, &o)
+         }
+         #[cfg(unix)]
+         Ask::RequestId => match unix::mint() {
+@@ -73,8 +96,14 @@ fn run(argv: &[String], out: &mut impl Write) -> u8 {
+             Err(e) => print(out, g.human, &cli::own(None, Fault::plain(Code::Internal), e)),
+         },
+         #[cfg(unix)]
++        Ask::Call { cmd, args } if cmd == "commands" => {
++            let all = args.get("all") == Some(&serde_json::Value::Bool(true));
++            let o = unix::ask(&g, env, Ask::Call { cmd, args });
++            print(out, g.human, &listed(o, env, all, None))
++        }
++        #[cfg(unix)]
+         ask => {
+-            let o = unix::ask(&g, ask);
++            let o = unix::ask(&g, env, ask);
+             print(out, g.human, &o)
+         }
+         #[cfg(not(unix))]
+@@ -90,6 +119,44 @@ fn run(argv: &[String], out: &mut impl Write) -> u8 {
+     }
+ }
+ 
++/// A `commands` read's answer (`all`: `--all` asked), or `help <cmd>`'s
++/// (`one`): a live listing refreshes the cache, and is `cmd`'s Spec for
++/// help; a failure with nothing to talk to (exit 3) has the cache beside
++/// it, marked `cached` (null: none). Any other failure is as it came.
++#[cfg(unix)]
++fn listed(mut o: Out, env: Env, all: bool, one: Option<&str>) -> Out {
++    use cards_spec::control::code::{Code, Fault};
++
++    let path = cache::path(env);
++    if o.exit == 0 {
++        let desk = o.json["target"]["desk"].as_str();
++        if let (Some(p), Some(c)) = (&path, cache::Cached::of(&o.json["result"], cache::now_ms(), desk, all)) {
++            cache::write(p, &c);
++        }
++        let Some(cmd) = one else { return o };
++        let rid = o.json["request_id"].as_str().map(String::from);
++        let Some(specs) = o.json["result"].as_array() else {
++            return cli::own(rid.as_deref(), Fault::plain(Code::Protocol), "the desk's commands aren't a list");
++        };
++        return match specs.iter().find(|s| s["id"] == cmd).cloned() {
++            Some(spec) => {
++                o.json["result"] = spec;
++                o
++            }
++            None => cli::own(
++                rid.as_deref(),
++                Fault::plain(Code::BadParams),
++                format!("the desk lists no {cmd}; synaps-desk commands lists what it has"),
++            ),
++        };
++    }
++    if o.exit != Code::NoDesk.exit() {
++        return o;
++    }
++    o.json["cached"] = path.and_then(|p| cache::read(&p)).map_or(serde_json::Value::Null, |c| c.shown(all, one));
++    o
++}
++
+ fn print(out: &mut impl Write, human: bool, o: &Out) -> u8 {
+     let line = if human { cli::human(o) } else { o.json.to_string() };
+     let _ = writeln!(out, "{line}");
+@@ -109,7 +176,7 @@ mod unix {
+     use serde_json::{Map, Value, json};
+ 
+     use super::cli::{self, Ask, Globals, Out};
+-    use super::{clock, sys};
++    use super::{Env, clock, sys};
+ 
+     /// A request id from this host's clocks.
+     pub fn mint() -> Result<RequestId, String> {
+@@ -119,7 +186,7 @@ mod unix {
+         Ok(RequestId::mint(now, r))
+     }
+ 
+-    pub fn ask(g: &Globals, ask: Ask) -> Out {
++    pub fn ask(g: &Globals, env: Env, ask: Ask) -> Out {
+         let unavailable = |rid: Option<&str>, m: String| cli::own(rid, Fault::plain(Code::Unavailable), m);
+         let rid = match (&ask, &g.request_id) {
+             (Ask::Call { .. }, Some(given)) => match RequestId::parse(given) {
+@@ -151,7 +218,7 @@ mod unix {
+             let m = format!("this call is {} bytes as a frame; at most {FRAME_MAX}", line.len());
+             return cli::own(rid_s.as_deref(), Fault::plain(Code::TooLarge), m);
+         }
+-        let path = match cli::socket(g, &|k| std::env::var_os(k)) {
++        let path = match cli::socket(g, env) {
+             Ok(p) => p,
+             Err(e) => return unavailable(rid_s.as_deref(), format!("no relay: {e}")),
+         };
+diff --git a/crates/cards-ext/src/bin/synaps-desk/tests.rs b/crates/cards-ext/src/bin/synaps-desk/tests.rs
+index 18942fc..08a3a76 100644
+--- a/crates/cards-ext/src/bin/synaps-desk/tests.rs
++++ b/crates/cards-ext/src/bin/synaps-desk/tests.rs
+@@ -54,6 +54,11 @@ fn the_clis_own_words() {
+     assert_eq!(parsed("").1, Ask::Help(None));
+     assert_eq!(parsed("pane split --help").1, Ask::Help(None));
+     assert_eq!(parsed("help pane.split").1, Ask::Help(Some("pane.split".into())));
++    // The CLI's spelling too: a noun and its verb are one command.
++    assert_eq!(parsed("help pane split").1, Ask::Help(Some("pane.split".into())));
++    assert_eq!(parsed("help state").1, Ask::Help(Some("state".into())));
++    assert!(cli::parse(&argv("help pane split now")).is_err(), "one command");
++    assert!(cli::parse(&argv("help Pane.Split")).is_err(), "not a command's name");
+     assert!(parsed("--human state").0.human);
+ }
+ 
+@@ -215,27 +220,35 @@ fn the_output_is_one_object() {
+     assert_eq!(cli::human(&cli::ok("r", json!(1))), "ok r 1");
+ }
+ 
++/// No environment at all: no socket and no cache to be found.
++fn bare_env(_: &str) -> Option<std::ffi::OsString> {
++    None
++}
++
+ #[test]
+ fn help_is_usage_and_exits_0() {
+     let mut out = Vec::new();
+-    assert_eq!(super::run(&argv("--help"), &mut out), 0);
+-    assert!(String::from_utf8(out).unwrap().starts_with("usage: synaps-desk"));
++    assert_eq!(super::run(&argv("--help"), &bare_env, &mut out), 0);
++    assert_eq!(String::from_utf8(out).unwrap(), cli::USAGE, "no cache: the usage alone");
+     let mut out = Vec::new();
+-    assert_eq!(super::run(&argv("pane"), &mut out), 2);
++    assert_eq!(super::run(&argv("pane"), &bare_env, &mut out), 2);
+     let v: Value = serde_json::from_slice(&out).unwrap();
+     assert_eq!(v["error"]["code"], "bad_params");
+-    // A command's own help is the desk's, and not served yet: said so,
+-    // with its code's exit, never the usage as if it were looked up.
++    // A command's own help is the desk's: with no relay to ask (and no
++    // cache), said so with its code's exit, never the usage as if it were
++    // looked up. Windows' CLI is Unix only in this version.
++    let want = if cfg!(unix) { Code::Unavailable.exit() } else { Code::Unsupported.exit() };
+     for human in ["", "--human "] {
+         let mut out = Vec::new();
+-        let code = super::run(&argv(&format!("{human}help pane.split")), &mut out);
++        let code = super::run(&argv(&format!("{human}help pane.split")), &bare_env, &mut out);
+         let text = String::from_utf8(out).unwrap();
+-        assert_eq!(code, Code::Unsupported.exit(), "{text}");
++        assert_eq!(code, want, "{text}");
+         assert!(!text.contains("usage:"), "{text}");
+-        assert!(text.contains("pane.split"), "{text}");
+     }
+     let mut out = Vec::new();
+-    assert_eq!(super::run(&argv("help"), &mut out), 0, "help alone is the usage");
++    assert_eq!(super::run(&argv("help Pane"), &bare_env, &mut out), 2, "not a command's name: fix the call");
++    let mut out = Vec::new();
++    assert_eq!(super::run(&argv("help"), &bare_env, &mut out), 0, "help alone is the usage");
+ }
+ 
+ #[cfg(unix)]
+@@ -259,7 +272,7 @@ mod unix {
+ 
+     fn run(s: &str) -> (u8, Value) {
+         let mut out = Vec::new();
+-        let code = crate::run(&argv(s), &mut out);
++        let code = crate::run(&argv(s), &bare_env, &mut out);
+         (code, serde_json::from_slice(&out).unwrap())
+     }
+ 
+@@ -269,7 +282,7 @@ mod unix {
+     fn a_minted_id_is_this_hosts_and_fresh() {
+         let raw = |s: &str| {
+             let mut out = Vec::new();
+-            let code = crate::run(&argv(s), &mut out);
++            let code = crate::run(&argv(s), &bare_env, &mut out);
+             (code, String::from_utf8(out).unwrap())
+         };
+         let (code, text) = raw("request-id");
+@@ -542,7 +555,7 @@ mod unix {
+         let big = format!(r#"{{"text":"{}"}}"#, "x".repeat(spec_frame_max()));
+         let a = ["--socket".to_string(), format!("{}/none.sock", dir.display()), "pane".into(), "split".into(), "--args".into(), big];
+         let mut out = Vec::new();
+-        let code = crate::run(&a, &mut out);
++        let code = crate::run(&a, &bare_env, &mut out);
+         let v: Value = serde_json::from_slice(&out).unwrap();
+         assert_eq!((code, v["error"]["code"].clone()), (2, json!("too_large")), "not unavailable: never connected");
+     }
+@@ -597,7 +610,7 @@ mod unix {
+                 format!(r#"{{"text":"{}"}}"#, "x".repeat(n)),
+             ];
+             let mut out = Vec::new();
+-            let code = crate::run(&a, &mut out);
++            let code = crate::run(&a, &bare_env, &mut out);
+             (code, serde_json::from_slice::<Value>(&out).unwrap())
+         };
+         let (_, v) = with(spec_frame_max());
+@@ -611,4 +624,422 @@ mod unix {
+         let one_more = format!("this call is {} bytes as a frame", spec_frame_max() + 1);
+         assert!(v["error"]["message"].as_str().unwrap().starts_with(&one_more), "{v}");
+     }
++
++    // ── help <cmd> and the cached listing (§3.5 "Help") ────────────────
++
++    const DESK: &str = "desktop-3fa91c0d5e6f708192a3b4c5d6e7f801";
++
++    /// An environment of these names only: nothing else is read.
++    fn env_of(pairs: Vec<(&'static str, std::path::PathBuf)>) -> impl Fn(&str) -> Option<std::ffi::OsString> {
++        move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone().into_os_string())
++    }
++
++    fn text_in(s: &str, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> (u8, String) {
++        let mut out = Vec::new();
++        let code = crate::run(&argv(s), env, &mut out);
++        (code, String::from_utf8(out).unwrap())
++    }
++
++    fn json_in(s: &str, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> (u8, Value) {
++        let (code, text) = text_in(s, env);
++        (code, serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}")))
++    }
++
++    /// A fresh folder of this test's.
++    fn folder(name: &str) -> std::path::PathBuf {
++        let dir = std::env::temp_dir().join(format!("synaps-desk-cli-{name}-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        std::fs::create_dir_all(&dir).unwrap();
++        dir
++    }
++
++    /// A desk's live listing, `commands --all`'s: `off` as its window has
++    /// it now, and a Spec that is the user's only.
++    fn listing() -> Value {
++        let arg =
++            |name: &str, kind: &str, positional: bool| json!({"name": name, "kind": kind, "required": false, "positional": positional});
++        json!([
++            {"id": "pane.split", "title": "Split a pane", "summary": "Split a pane right or down",
++             "args": [arg("side", "enum:right|down", false), arg("pane", "id:pane", false)],
++             "effects": ["LAYOUT", "PERSIST"], "agent": {"effects": ["LAYOUT", "PERSIST"], "how": "a pane that isn't focused"},
++             "palette": true, "rows": [], "off": "split panes are off"},
++            {"id": "pane.close", "title": "Close a pane", "summary": "Close a pane and its tabs",
++             "args": [{"name": "pane", "kind": "id:pane", "required": true, "positional": true}], "effects": ["LAYOUT", "REMOVE", "PERSIST"],
++             "agent": {"effects": ["LAYOUT", "REMOVE", "PERSIST"], "how": "a pane that isn't focused"}, "palette": true, "rows": [], "off": null},
++            {"id": "state", "title": "The window", "summary": "Its panes, tabs and rev", "args": [], "effects": ["READ"],
++             "agent": {"effects": ["READ"], "how": "read in one turn"}, "palette": false, "rows": [], "off": null},
++            {"id": "theme.set", "title": "Set the theme", "summary": "The window's theme", "args": [arg("theme", "text", true)],
++             "effects": ["PERSIST"], "agent": null, "palette": true, "rows": [], "off": "not now"},
++        ])
++    }
++
++    /// The listing as a cache keeps it: no `off`.
++    fn bare(specs: &Value) -> Value {
++        let one = |s: &Value| {
++            let mut s = s.clone();
++            s.as_object_mut().unwrap().remove("off");
++            s
++        };
++        match specs {
++            Value::Array(a) => Value::Array(a.iter().map(one).collect()),
++            s => one(s),
++        }
++    }
++
++    /// The agent's Specs of a listing (`commands` without `--all`).
++    fn agents(specs: &Value) -> Value {
++        Value::Array(specs.as_array().unwrap().iter().filter(|s| !s["agent"].is_null()).cloned().collect())
++    }
++
++    /// A relay's answer to a call: the desk's `listing`.
++    fn answered(listing: Value) -> Value {
++        json!([
++            {"method": "routed", "params": {"request_id": "r1-9c41d2e0-5843210-7f3a0c11d2e94b5a8c6f1e2d3b4a5960", "desk": DESK}},
++            {"id": 1, "result": {"target": {"desk": DESK, "window": "w1"}, "rev": 7, "result": listing, "subject": "any"}},
++        ])
++    }
++
++    /// A relay that answers each connection's call with the next of
++    /// `answers` (its lines), and keeps the calls it was sent.
++    fn answering(name: &str, answers: Vec<Value>) -> (std::path::PathBuf, std::thread::JoinHandle<Vec<Value>>) {
++        let dir = folder(name);
++        let sock = dir.join("r.sock");
++        let l = UnixListener::bind(&sock).unwrap();
++        let h = std::thread::spawn(move || {
++            let mut calls = Vec::new();
++            for answer in answers {
++                let (s, _) = l.accept().unwrap();
++                let mut r = BufReader::new(s.try_clone().unwrap());
++                let mut w = s;
++                let mut line = String::new();
++                r.read_line(&mut line).unwrap();
++                writeln!(w, "{WELCOME}").unwrap();
++                line.clear();
++                r.read_line(&mut line).unwrap();
++                calls.push(serde_json::from_str::<Value>(&line).unwrap());
++                for l in answer.as_array().cloned().unwrap_or_else(|| vec![answer.clone()]) {
++                    writeln!(w, "{l}").unwrap();
++                }
++                let mut rest = String::new();
++                let _ = r.read_line(&mut rest);
++            }
++            calls
++        });
++        (sock, h)
++    }
++
++    fn mode(p: &std::path::Path) -> u32 {
++        use std::os::unix::fs::PermissionsExt;
++        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
++    }
++
++    fn now_ms() -> u64 {
++        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
++    }
++
++    /// `help <cmd>` is the desk's: the CLI reads its listing (`commands
++    /// --all`), answers with that one Spec, `off` and all, and keeps the
++    /// listing in its cache without `off`: the window's now, which goes
++    /// stale. A command the desk doesn't list is `bad_params`.
++    #[test]
++    fn help_is_the_desks_and_refreshes_the_cache() {
++        let cache = folder("help-cache");
++        let env = env_of(vec![("XDG_CACHE_HOME", cache.clone())]);
++        let (sock, relay) = answering("help", vec![answered(listing()); 4]);
++        let s = sock.display();
++        let before = now_ms();
++        let (code, v) = json_in(&format!("--socket {s} help pane.split"), &env);
++        assert_eq!(code, 0, "{v}");
++        assert_eq!(v["ok"], true);
++        assert_eq!(v["result"], listing()[0], "the desk's Spec, its off as the window has it now");
++        assert_eq!(v["target"]["desk"], DESK);
++        assert_eq!(v["rev"], 7);
++        assert!(v["request_id"].as_str().unwrap().starts_with("r1-"), "{v}");
++        assert!(v.get("cached").is_none(), "live: {v}");
++        let file = cache.join("synaps-desk/commands.json");
++        let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
++        let at = kept["at"].as_u64().unwrap();
++        assert!(before <= at && at <= now_ms(), "{kept}");
++        assert_eq!(kept, json!({"version": 1, "at": at, "desk": DESK, "all": true, "specs": bare(&listing())}));
++        assert_eq!((mode(&file), mode(file.parent().unwrap())), (0o600, 0o700));
++        let names: Vec<String> =
++            std::fs::read_dir(file.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
++        assert_eq!(names, ["commands.json"], "written whole, nothing else left");
++        let (code, v) = json_in(&format!("--socket {s} help pane split"), &env);
++        assert_eq!((code, v["result"].clone()), (0, listing()[0].clone()), "the CLI's spelling: {v}");
++        let (code, text) = text_in(&format!("--socket {s} --human help pane.split"), &env);
++        assert_eq!(code, 0, "{text}");
++        let want = "pane.split: Split a pane\n  Split a pane right or down\n  args: side (enum:right|down), pane (id:pane)\n  effects: LAYOUT, PERSIST\n  an agent's: LAYOUT, PERSIST (a pane that isn't focused)\n  off: split panes are off\n";
++        assert_eq!(text, want);
++        let (code, v) = json_in(&format!("--socket {s} help pane.nope"), &env);
++        assert_eq!((code, v["error"]["code"].clone()), (2, json!("bad_params")), "{v}");
++        let m = v["error"]["message"].as_str().unwrap();
++        assert!(m.contains("pane.nope") && m.contains("synaps-desk commands"), "{m}");
++        for call in relay.join().unwrap() {
++            let p = &call["params"];
++            assert_eq!(
++                (call["method"].clone(), p["cmd"].clone(), p["args"].clone()),
++                (json!("call"), json!("commands"), json!({"all": true})),
++                "{call}"
++            );
++        }
++        let _ = std::fs::remove_dir_all(&cache);
++    }
++
++    /// Every live `commands` refreshes the cache, `--all` or not, and its
++    /// answer is the desk's as it came. Where the cache goes:
++    /// `$XDG_CACHE_HOME` when absolute, else `~/.cache`; with neither, no
++    /// cache. A cache that can't be written changes nothing.
++    #[test]
++    fn a_live_commands_refreshes_the_cache() {
++        let home = folder("commands-home");
++        let blocked = home.join("a-file");
++        std::fs::write(&blocked, "not a folder").unwrap();
++        let live = agents(&listing());
++        let (sock, relay) = answering("commands", vec![answered(live.clone()); 4]);
++        let s = sock.display();
++        let in_home = home.join(".cache/synaps-desk/commands.json");
++        let env = env_of(vec![("HOME", home.clone()), ("XDG_CACHE_HOME", "relative/cache".into())]);
++        let (code, v) = json_in(&format!("--socket {s} commands"), &env);
++        assert_eq!((code, v["result"].clone()), (0, live.clone()), "the desk's answer, off and all: {v}");
++        let kept: Value = serde_json::from_slice(&std::fs::read(&in_home).unwrap()).unwrap();
++        assert_eq!((kept["all"].clone(), kept["desk"].clone(), kept["specs"].clone()), (json!(false), json!(DESK), bare(&live)), "{kept}");
++        assert!(!home.join("relative").exists() && !std::path::Path::new("relative").exists(), "a relative XDG_CACHE_HOME isn't used");
++        std::fs::remove_file(&in_home).unwrap();
++        let (code, v) =
++            json_in(&format!("--socket {s} commands"), &env_of(vec![("XDG_CACHE_HOME", blocked.clone()), ("HOME", home.clone())]));
++        assert_eq!((code, v["result"].clone()), (0, live.clone()), "a cache that can't be written is said nothing of: {v}");
++        assert!(!in_home.exists(), "an absolute XDG_CACHE_HOME is the place, written or not");
++        let (code, v) = json_in(&format!("--socket {s} commands"), &bare_env);
++        assert_eq!((code, v["result"].clone()), (0, live.clone()), "no HOME: no cache, the answer as it is: {v}");
++        let (code, v) = json_in(&format!("--socket {s} --args {{\"all\":true}} commands"), &env_of(vec![("HOME", home.clone())]));
++        assert_eq!(code, 0, "{v}");
++        let kept: Value = serde_json::from_slice(&std::fs::read(&in_home).unwrap()).unwrap();
++        assert_eq!(kept["all"], true, "--args' all is --all: {kept}");
++        relay.join().unwrap();
++        let _ = std::fs::remove_dir_all(&home);
++    }
++
++    /// The cache is at most a frame as it is written: a listing whose
++    /// cache would be exactly a frame is kept, one a byte past it isn't (a
++    /// reply's own envelope can be smaller than the cache's), and its
++    /// answer is the desk's either way.
++    #[test]
++    fn a_cache_past_a_frame_isnt_written() {
++        let cache = folder("big-cache");
++        let env = env_of(vec![("XDG_CACHE_HOME", cache.clone())]);
++        let file = cache.join("synaps-desk/commands.json");
++        // The listing whose cache is `n` bytes: `at` has as many digits as now's.
++        let listing = |n: usize| {
++            let specs = |pad: usize| json!([{"id": "pane.split", "agent": null, "pad": "p".repeat(pad)}]);
++            let size =
++                |pad: usize| json!({"version": 1, "at": now_ms(), "desk": null, "all": false, "specs": specs(pad)}).to_string().len();
++            specs(n - size(0))
++        };
++        let answers = [spec_frame_max(), spec_frame_max() + 1].map(|n| json!({"id": 1, "result": {"result": listing(n)}}));
++        let (sock, relay) = answering("big", answers.to_vec());
++        let s = sock.display();
++        let (code, v) = json_in(&format!("--socket {s} commands"), &env);
++        assert_eq!((code, v["result"].clone()), (0, listing(spec_frame_max())), "{}", v["error"]);
++        assert_eq!(std::fs::metadata(&file).map(|m| m.len()).ok(), Some(spec_frame_max() as u64), "exactly a frame: kept");
++        std::fs::remove_file(&file).unwrap();
++        let (code, v) = json_in(&format!("--socket {s} commands"), &env);
++        assert_eq!((code, v["result"].clone()), (0, listing(spec_frame_max() + 1)), "{}", v["error"]);
++        assert!(!file.exists(), "a byte past a frame: not kept");
++        relay.join().unwrap();
++        let _ = std::fs::remove_dir_all(&cache);
++    }
++
++    /// No desk (exit 3): `commands` and `help <cmd>` still fail as they
++    /// did, with the last listing beside the error, marked cached: when,
++    /// from which desk, whether it holds the user's Specs too. Never `off`.
++    /// Any other failure, and any other read, has no `cached`.
++    #[test]
++    fn without_a_desk_the_last_listing_is_shown_cached() {
++        let cache = folder("nodesk-cache");
++        let env = env_of(vec![("XDG_CACHE_HOME", cache.clone())]);
++        let no_desk = json!({"id": 1, "error": {"code": "no_desk", "message": "no desk lets agents drive it"}});
++        let limited = json!({"id": 1, "error": {"code": "rate_limited", "message": "commands: at most 2 a second", "retry_ms": 400}});
++        let (sock, relay) = answering("nodesk", vec![answered(listing()), no_desk, limited]);
++        let s = sock.display();
++        let (code, _) = json_in(&format!("--socket {s} commands --all"), &env);
++        assert_eq!(code, 0);
++        let at = serde_json::from_slice::<Value>(&std::fs::read(cache.join("synaps-desk/commands.json")).unwrap()).unwrap()["at"].clone();
++        let (code, v) = json_in(&format!("--socket {s} commands"), &env);
++        assert_eq!((code, v["ok"].clone(), v["error"]["code"].clone()), (3, json!(false), json!("no_desk")), "{v}");
++        assert_eq!(v["cached"], json!({"at": at, "desk": DESK, "all": false, "result": bare(&agents(&listing()))}), "{v}");
++        let (code, v) = json_in(&format!("--socket {s} commands"), &env);
++        assert_eq!((code, v["error"]["code"].clone()), (7, json!("rate_limited")), "{v}");
++        assert!(v.get("cached").is_none(), "only nothing to talk to (exit 3) shows the cache: {v}");
++        relay.join().unwrap();
++        let none = format!("--socket {}/none.sock", cache.display());
++        let (code, v) = json_in(&format!("{none} commands --all"), &env);
++        assert_eq!((code, v["error"]["code"].clone()), (3, json!("unavailable")), "{v}");
++        assert_eq!(v["cached"], json!({"at": at, "desk": DESK, "all": true, "result": bare(&listing())}), "{v}");
++        let (code, v) = json_in(&format!("{none} help pane.split"), &env);
++        assert_eq!((code, v["ok"].clone(), v["error"]["code"].clone()), (3, json!(false), json!("unavailable")), "{v}");
++        assert_eq!(v["cached"], json!({"at": at, "desk": DESK, "all": true, "result": bare(&listing()[0])}), "{v}");
++        let (_, v) = json_in(&format!("{none} help theme set"), &env);
++        assert_eq!(v["cached"]["result"], bare(&listing()[3]), "{v}");
++        let (code, v) = json_in(&format!("{none} help pane.nope"), &env);
++        assert_eq!((code, v["cached"].clone()), (3, json!({"at": at, "desk": DESK, "all": true, "result": null})), "{v}");
++        let (code, v) = json_in(&format!("{none} state"), &env);
++        assert_eq!(code, 3);
++        assert!(v.get("cached").is_none(), "state is never cached: {v}");
++        let (code, text) = text_in(&format!("{none} --human commands"), &env);
++        assert_eq!(code, 3);
++        let lines: Vec<&str> = text.lines().collect();
++        assert!(lines[0].starts_with("unavailable: no relay at "), "{text}");
++        assert!(lines[1].starts_with("cached ") && lines[1].ends_with(&format!(", from {DESK}:")), "{text}");
++        assert_eq!(
++            lines[2..].iter().map(|l| l.split_whitespace().take(2).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>(),
++            ["pane split", "pane close", "state The"],
++            "{text}"
++        );
++        let (_, text) = text_in(&format!("{none} --human help pane.split"), &env);
++        assert!(text.lines().nth(1).is_some_and(|l| l.starts_with("cached ")), "{text}");
++        assert!(text.contains("\npane.split: Split a pane\n") && !text.contains("off:"), "{text}");
++        let (_, text) = text_in(&format!("{none} --human commands"), &env_of(vec![]));
++        assert_eq!(text.lines().nth(1), Some("no cached listing"), "{text}");
++        let _ = std::fs::remove_dir_all(&cache);
++    }
++
++    /// A cache that isn't one is no cache: `cached: null`, the failure as
++    /// it is. A file past a frame isn't read; one of exactly a frame is.
++    /// An `off` planted in it is dropped as it is read.
++    #[test]
++    fn a_bad_cache_is_no_cache() {
++        let cache = folder("bad-cache");
++        let env = env_of(vec![("XDG_CACHE_HOME", cache.clone())]);
++        let file = cache.join("synaps-desk/commands.json");
++        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
++        let none = format!("--socket {}/none.sock", cache.display());
++        let good = || json!({"version": 1, "at": 951782400000u64, "desk": DESK, "all": true, "specs": bare(&listing())});
++        let with = |k: &str, v: Value| {
++            let mut c = good();
++            c[k] = v;
++            c
++        };
++        let cached = |content: &[u8]| {
++            std::fs::write(&file, content).unwrap();
++            let (code, v) = json_in(&format!("{none} commands --all"), &env);
++            assert_eq!(code, 3, "{v}");
++            v["cached"].clone()
++        };
++        assert_eq!(cached(good().to_string().as_bytes())["result"], bare(&listing()));
++        let mut planted = good();
++        planted["specs"][1]["off"] = json!("one pane");
++        assert_eq!(cached(planted.to_string().as_bytes())["result"], bare(&listing()), "off is never shown from a cache");
++        let no_desk = with("desk", Value::Null);
++        assert_eq!(cached(no_desk.to_string().as_bytes())["desk"], Value::Null, "a desk not known is null");
++        let mut no_id = good();
++        no_id["specs"][0].as_object_mut().unwrap().remove("id");
++        let bad = [
++            b"not json".to_vec(),
++            b"[]".to_vec(),
++            with("version", json!(2)).to_string().into_bytes(),
++            with("at", json!("today")).to_string().into_bytes(),
++            with("desk", json!(7)).to_string().into_bytes(),
++            with("all", json!("yes")).to_string().into_bytes(),
++            with("specs", json!({})).to_string().into_bytes(),
++            with("specs", json!([1])).to_string().into_bytes(),
++            with("specs", json!([{"id": 3}])).to_string().into_bytes(),
++            no_id.to_string().into_bytes(),
++        ];
++        for b in bad {
++            assert_eq!(cached(&b), Value::Null, "{}", String::from_utf8_lossy(&b));
++        }
++        for key in ["version", "at", "desk", "all", "specs"] {
++            let mut c = good();
++            c.as_object_mut().unwrap().remove(key);
++            assert_eq!(cached(c.to_string().as_bytes()), Value::Null, "without {key}");
++        }
++        // Exactly a frame is read; a byte more is not.
++        let sized = |n: usize| {
++            let mut c = good();
++            c["specs"][0]["pad"] = json!("");
++            let pad = n - c.to_string().len();
++            c["specs"][0]["pad"] = json!("p".repeat(pad));
++            let b = c.to_string().into_bytes();
++            assert_eq!(b.len(), n);
++            b
++        };
++        assert_ne!(cached(&sized(spec_frame_max())), Value::Null, "exactly a frame");
++        assert_eq!(cached(&sized(spec_frame_max() + 1)), Value::Null, "past a frame");
++        let mut newline = sized(spec_frame_max());
++        newline.push(b'\n');
++        assert_eq!(cached(&newline), Value::Null, "past a frame, if only by a newline after a whole cache");
++        std::fs::remove_file(&file).unwrap();
++        std::fs::create_dir(&file).unwrap();
++        let (code, v) = json_in(&format!("{none} commands --all"), &env);
++        assert_eq!((code, v["cached"].clone()), (3, Value::Null), "a folder where the file goes: {v}");
++        let _ = std::fs::remove_dir_all(&cache);
++    }
++
++    /// `--help` is the usage, then the cached listing by noun, marked
++    /// cached when and from which desk: the file read, never the socket.
++    #[test]
++    fn help_lists_the_cached_commands_by_noun_and_never_connects() {
++        let cache = folder("usage-cache");
++        let sock = cache.join("r.sock");
++        let l = UnixListener::bind(&sock).unwrap();
++        l.set_nonblocking(true).unwrap();
++        let env = env_of(vec![("XDG_CACHE_HOME", cache.clone()), ("SYNAPS_DESK_CONTROL_SOCKET", sock.clone())]);
++        let (code, text) = text_in("--help", &env);
++        assert_eq!((code, text.as_str()), (0, cli::USAGE), "no cache: the usage alone");
++        let file = cache.join("synaps-desk/commands.json");
++        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
++        let arg = |name: &str| json!({"name": name, "kind": "flag", "required": false, "positional": false});
++        let spec = |id: &str, title: &str, agent: bool| {
++            json!({"id": id, "title": title, "summary": "s", "args": [arg("x")], "effects": ["SHOW"],
++                   "agent": if agent { json!({"effects": ["SHOW"], "how": "h"}) } else { Value::Null }, "palette": false, "rows": []})
++        };
++        let specs = json!([
++            spec("tab.show", "Show a tab", true),
++            spec("pane.split", "Split a pane", true),
++            spec("tab.close", "Close a tab", true),
++            spec("state", "The window", true),
++            spec("theme.set", "Set the theme", false),
++        ]);
++        let dates = [
++            (0u64, "1970-01-01 00:00 UTC"),
++            (951_782_400_000, "2000-02-29 00:00 UTC"),
++            (951_868_799_999, "2000-02-29 23:59 UTC"),
++            (951_868_800_000, "2000-03-01 00:00 UTC"),
++            (1_704_067_199_000, "2023-12-31 23:59 UTC"),
++            (1_709_164_800_000, "2024-02-29 00:00 UTC"),
++            (1_797_875_584_914, "2026-12-21 17:53 UTC"),
++            (4_107_542_340_000, "2100-02-28 23:59 UTC"),
++            (4_107_542_400_000, "2100-03-01 00:00 UTC"),
++        ];
++        for (at, when) in dates {
++            let c = json!({"version": 1, "at": at, "desk": DESK, "all": true, "specs": specs});
++            std::fs::write(&file, c.to_string()).unwrap();
++            for ask in ["--help", "help"] {
++                let (code, text) = text_in(ask, &env);
++                assert_eq!(code, 0);
++                let rest = text.strip_prefix(cli::USAGE).unwrap_or_else(|| panic!("the usage first: {text}"));
++                let head = format!("\nThe desk's commands, cached {when}, from {DESK} (synaps-desk commands asks it now):\n");
++                assert!(rest.starts_with(&head), "{rest}");
++                let lines: Vec<Vec<&str>> = rest[head.len()..].lines().map(|l| l.split_whitespace().collect()).collect();
++                let want: [&[&str]; 5] = [
++                    &["tab", "show", "Show", "a", "tab"],
++                    &["tab", "close", "Close", "a", "tab"],
++                    &["pane", "split", "Split", "a", "pane"],
++                    &["state", "The", "window"],
++                    &["theme", "set", "Set", "the", "theme", "(user", "only)"],
++                ];
++                assert_eq!(lines, want, "by noun, in the desk's order: {rest}");
++            }
++        }
++        let c = json!({"version": 1, "at": 0, "desk": null, "all": false, "specs": [spec("state", "The window", true)]});
++        std::fs::write(&file, c.to_string()).unwrap();
++        let (_, text) = text_in("--help", &env);
++        assert!(text.contains(", cached 1970-01-01 00:00 UTC, from a desk (synaps-desk"), "{text}");
++        std::fs::write(&file, "{").unwrap();
++        let (_, text) = text_in("--help", &env);
++        assert_eq!(text, cli::USAGE, "a bad cache: the usage alone");
++        assert!(matches!(l.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock), "--help never connects");
++        let _ = std::fs::remove_dir_all(&cache);
++    }
+ }
+diff --git a/docs/control.md b/docs/control.md
+index eeeb3e9..da717d1 100644
+--- a/docs/control.md
++++ b/docs/control.md
+@@ -113,8 +113,8 @@
+ >   every line as a frame and the hello's answer as a `Welcome`; anything else
+ >   is `protocol` (exit 9). A refused hello exits with its code's exit
+ >   (`overloaded` is 7). `request-id` prints the id alone on its line (not
+->   JSON), so `RID=$(synaps-desk request-id)` works. `help <cmd>` says it
+->   isn't served before D2's registry (`unsupported: phase`). Positionals go
++>   JSON), so `RID=$(synaps-desk request-id)` works. `help <cmd>` and the
++>   cached listing are C1d's (below). Positionals go
+ >   in `args["_"]` for the desk's registry to name; a flag's value is a
+ >   string and `--args` is typed, so the two are different calls.
+ >
+@@ -130,6 +130,36 @@
+ >   before anything is reserved (§3.6), with no reason: an unknown command is
+ >   a bad argument to a known method (`desk.call`), not an unknown method.
+ >   The message names `synaps-desk commands`.
++>
++> **Rulings since v4.1, §3.5 "Help" (C1d; Lynx, on D2 item 13):**
++> - **`help <cmd>` is the desk's.** `help pane.split` (or `help pane split`)
++>   reads the desk's listing, `commands --all`, as a read with its own id,
++>   and answers that one Spec as the call's `result`, its `off` as the window
++>   has it now; exit 0. A name the desk doesn't list is `bad_params` (exit
++>   2), naming `synaps-desk commands`.
++> - **The cache** is the last live listing:
++>   `$XDG_CACHE_HOME/synaps-desk/commands.json` when that is set and
++>   absolute, else `~/.cache/synaps-desk/commands.json`, on Linux and macOS
++>   alike (Windows waits for D6). Every successful live `commands` (with or
++>   without `--all`) and `help <cmd>` rewrites it: `{"version": 1, "at": <unix
++>   ms>, "desk": <id or null>, "all": <bool>, "specs": [...]}`, **with every
++>   Spec's `off` taken out** (it is one window's, now, and goes stale), written
++>   to a temporary file beside it and renamed over it, its folder 0700 and
++>   the file 0600. At most a frame (64 KiB). One file: the last write wins,
++>   and it says which desk it came from. A write that fails changes nothing
++>   and says nothing.
++> - **Without a desk** (exit 3 only: `no_desk`, `unavailable`, `wrong_daemon`,
++>   `duplicate`, connect refused, the hello failed), `commands` and `help
++>   <cmd>` still fail as they did, `ok: false` with the live error and its
++>   exit 3, with `cached: {at, desk, all, result}` beside it: the listing
++>   (the agent's Specs only, unless `--all` and the cache holds the user's
++>   too), or the one Spec (null if the cache hasn't it). A cache that can't
++>   be read, isn't a file, is past a frame, isn't version 1 or isn't that
++>   shape is no cache: `cached: null`. `off` is taken out again as it is
++>   read. Any other failure, and every other read, has no `cached`.
++> - **`--help`** is the usage, then the cached listing by noun, marked
++>   `cached <when>, from <desk>` (when in UTC, to the minute): the file read,
++>   never the socket.
+ 
+ ---
+ 
+diff --git a/scripts/smoke_control.py b/scripts/smoke_control.py
+index 28f10fd..aff2a49 100755
+--- a/scripts/smoke_control.py
++++ b/scripts/smoke_control.py
+@@ -32,7 +32,12 @@ ids it ran as a real desk's replay table does. Then:
+    (`desk.seen`), the desk says it holds it, the relay routes the resend
+    there, and the desk answers from its table: exit 0 with the first
+    result, and the desk's count of runs is still 1.
+-6. Gate off again, reload: the socket is gone; the CLI says `unavailable`.
++   Then `help pane.split` (§3.5 "Help", C1d): the desk is asked `commands
++   --all`, the answer is its Spec with `off`, and the listing is cached in
++   the home's `~/.cache/synaps-desk/commands.json` without `off`.
++6. Gate off again, reload: the socket is gone; the CLI says `unavailable`,
++   and `help pane split` and `commands` still exit 3, with the cached
++   listing marked `cached`; `--help` lists it by noun.
+ 
+ Each check is printed; the exit is 0 only when all pass.
+ """
+@@ -116,6 +121,7 @@ class Desk(threading.Thread):
+         self.runs = 0
+         self.seen = []
+         self.calls = []
++        self.reads = []
+         self.conn = None
+         self.lock = threading.Lock()
+ 
+@@ -143,6 +149,12 @@ class Desk(threading.Thread):
+                         held = rid in self.table
+                         state = {"state": {"is": "committed", "window": "w1", "grant": self.GRANT}} if held else {}
+                         c.send({"id": f["id"], "result": state})
++                    elif m == "desk.call" and p.get("cmd") == "commands":
++                        # A read: never in the table, never a run. Its
++                        # answer names what it reached, as a desk's does.
++                        self.reads.append(p.get("args"))
++                        reached = {"desk": self.INSTANCE, "window": "w1"}
++                        c.send({"id": f["id"], "result": {"request_id": rid, "target": reached, "result": LISTING, "rev": 20}})
+                     elif m == "desk.call":
+                         self.calls.append(p)
+                         if rid not in self.table:
+@@ -153,6 +165,21 @@ class Desk(threading.Thread):
+             return
+ 
+ 
++# The desk's listing (`commands --all`), `off` as its window has it now.
++LISTING = [
++    {"id": "pane.split", "title": "Split a pane", "summary": "Split a pane right or down",
++     "args": [{"name": "side", "kind": "enum:right|down", "required": False, "positional": False}],
++     "effects": ["LAYOUT", "PERSIST"], "agent": {"effects": ["LAYOUT", "PERSIST"], "how": "a pane that isn't focused"},
++     "palette": True, "rows": [], "off": "9 panes is the most"},
++    {"id": "state", "title": "The window", "summary": "Its panes, tabs and rev", "args": [], "effects": ["READ"],
++     "agent": {"effects": ["READ"], "how": "read in one turn"}, "palette": False, "rows": [], "off": None},
++]
++
++
++def bare(spec):
++    return {k: v for k, v in spec.items() if k != "off"}
++
++
+ def main():
+     ap = argparse.ArgumentParser()
+     ap.add_argument("--synaps", required=True)
+@@ -291,6 +318,20 @@ def main():
+         check(desk.calls[-1].get("grant") == Desk.GRANT and desk.calls[-1].get("window") == "w1",
+               "recovery: under the binding the desk held, its window and grant", json.dumps(desk.calls[-1]))
+ 
++        # 5b. help <cmd> is the desk's, and the listing is cached without off.
++        code, v = desk_cli("help", "pane.split")
++        check(code == 0 and v.get("result") == LISTING[0] and desk.reads == [{"all": True}],
++              "help: pane.split is the desk's Spec (commands --all), its off as the window has it",
++              json.dumps({"code": code, "out": v, "reads": desk.reads}))
++        cache = home / ".cache/synaps-desk/commands.json"
++        try:
++            kept = json.loads(cache.read_text())
++        except (OSError, ValueError) as e:
++            kept = {"error": str(e)}
++        check(kept.get("version") == 1 and kept.get("desk") == Desk.INSTANCE and kept.get("all") is True
++              and kept.get("specs") == [bare(s) for s in LISTING],
++              "help: the listing cached in the home's ~/.cache, from this desk, without off", json.dumps(kept)[:800])
++
+         # 6. Gate off again.
+         gate(False)
+         ok, out = reload()
+@@ -298,6 +339,18 @@ def main():
+         check(until(lambda: not sock.exists(), 20), "gate off again: the socket is gone")
+         code, v = desk_cli("state")
+         check(code == 3, "gate off again: the CLI says unavailable, exit 3", json.dumps(v))
++        code, v = desk_cli("help", "pane", "split")
++        c = v.get("cached") or {}
++        check(code == 3 and v.get("ok") is False and v.get("error", {}).get("code") == "unavailable"
++              and c.get("result") == bare(LISTING[0]) and c.get("desk") == Desk.INSTANCE and c.get("at") == kept.get("at"),
++              "no relay: help pane split exits 3, with the cached Spec beside the error", json.dumps({"code": code, "out": v}))
++        code, v = desk_cli("commands")
++        check(code == 3 and (v.get("cached") or {}).get("result") == [bare(s) for s in LISTING],
++              "no relay: commands exits 3, with the cached listing", json.dumps({"code": code, "out": v}))
++        code, v = desk_cli("--help")
++        text = v.get("stdout", "")
++        check(code == 0 and text.startswith("usage: synaps-desk") and f", from {Desk.INSTANCE} (" in text
++              and "pane split" in text, "--help: the usage, then the cached listing by noun", text[-800:])
+     finally:
+         if desk.conn:
+             desk.conn.close()
+diff --git a/skills/synaps-desk/SKILL.md b/skills/synaps-desk/SKILL.md
+index f30ae74..9e8870c 100644
+--- a/skills/synaps-desk/SKILL.md
++++ b/skills/synaps-desk/SKILL.md
+@@ -19,7 +19,7 @@ synaps-desk commands                    # what this desk can do now
+ synaps-desk --if-rev 418 tab show t7    # stale (exit 5) if the layout moved: read state again
+ ```
+ 
+-`synaps-desk help <cmd>` isn't served in this version (exit 9); `synaps-desk commands` asks the desk itself, and `synaps-desk --help` is the usage.
++`synaps-desk help pane.split` (or `help pane split`) asks the desk for one command: its args, effects, and `off` (why it can't run in that window now). With no desk (exit 3), `commands` and `help <cmd>` still exit 3, with the last listing read under `cached` (when, and from which desk): what that desk could do then, not what a desk can do now. `synaps-desk --help` is the usage, then that cached listing.
+ 
+ ## Retries: mint an id, resend it exactly
+ 
