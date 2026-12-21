@@ -19,7 +19,7 @@ synaps-desk commands                    # what this desk can do now
 synaps-desk --if-rev 418 tab show t7    # stale (exit 5) if the layout moved: read state again
 ```
 
-`synaps-desk help <cmd>` isn't served in this version (exit 9); `synaps-desk commands` asks the desk itself, and `synaps-desk --help` is the usage.
+`synaps-desk help pane.split` (or `help pane split`) asks the desk for one command: its args, effects, and `off` (why it can't run in that window now). With no desk (exit 3), `commands` and `help <cmd>` still exit 3, with the last listing read under `cached` (when, and from which desk): what that desk could do then, not what a desk can do now. `synaps-desk --help` is the usage, then that cached listing.
 
 ## Retries: mint an id, resend it exactly
 

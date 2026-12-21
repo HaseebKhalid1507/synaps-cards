@@ -138,7 +138,17 @@ fn ask(words: &[String], g: &mut Globals, own: Map<String, Value>, typed: Option
         "request-id" => return lone(Ask::RequestId),
         "info" => return lone(Ask::Info),
         "watch" => return lone(Ask::Watch),
-        "help" => return Ok(Ask::Help(words.get(1).cloned())),
+        "help" => {
+            // `help pane.split`, or as the CLI spells it, `help pane split`.
+            let cmd = match &words[1..] {
+                [] => return Ok(Ask::Help(None)),
+                [one] => one.clone(),
+                [noun, verb] => format!("{noun}.{verb}"),
+                _ => return Err("help takes one command (help pane split)".into()),
+            };
+            Cmd::parse(&cmd).ok_or_else(|| format!("{cmd:?} isn't a command"))?;
+            return Ok(Ask::Help(Some(cmd)));
+        }
         _ => {}
     }
     // The reads are one word; every other command is a noun and a verb.
@@ -300,12 +310,103 @@ pub fn human(o: &Out) -> String {
     }
     let e = &j["error"];
     let why = e.get("why").or_else(|| e.get("detail")).and_then(Value::as_str).map(|w| format!(" ({w})")).unwrap_or_default();
-    format!("{}{why}: {}", e["code"].as_str().unwrap_or("error"), e["message"].as_str().unwrap_or(""))
+    let line = format!("{}{why}: {}", e["code"].as_str().unwrap_or("error"), e["message"].as_str().unwrap_or(""));
+    match j.get("cached") {
+        None => line,
+        Some(Value::Null) => format!("{line}\nno cached listing"),
+        Some(c) => format!("{line}\n{}", cached(c).trim_end()),
+    }
+}
+
+/// A `cached` beside a failure, as lines: when and from which desk, then
+/// the listing or the one Spec.
+fn cached(c: &Value) -> String {
+    let desk = c["desk"].as_str().unwrap_or("a desk");
+    let head = format!("cached {}, from {desk}:\n", when(c["at"].as_u64().unwrap_or(0)));
+    match &c["result"] {
+        Value::Array(specs) => head + &lines(specs),
+        Value::Null => head + "  not in it\n",
+        spec => head + &spec_text(spec),
+    }
+}
+
+/// A listing by noun, in the desk's order: each Spec's CLI spelling, its
+/// title, and whether it is the user's only.
+pub fn lines(specs: &[Value]) -> String {
+    let id = |s: &Value| s["id"].as_str().unwrap_or("").to_string();
+    let noun = |s: &Value| id(s).split('.').next().unwrap_or("").to_string();
+    let mut nouns: Vec<String> = Vec::new();
+    for s in specs {
+        if !nouns.contains(&noun(s)) {
+            nouns.push(noun(s));
+        }
+    }
+    let width = specs.iter().map(|s| id(s).len()).max().unwrap_or(0);
+    let mut out = String::new();
+    for n in &nouns {
+        for s in specs.iter().filter(|s| &noun(s) == n) {
+            let user = if s["agent"].is_null() { " (user only)" } else { "" };
+            let spelled = id(s).replace('.', " ");
+            out += &format!("  {spelled:width$}  {}{user}\n", s["title"].as_str().unwrap_or(""));
+        }
+    }
+    out
+}
+
+/// One Spec as `help <cmd>` shows it: its args, effects, an agent's
+/// version, and `off` when the window has it.
+pub fn spec_text(s: &Value) -> String {
+    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let words = |v: &Value| v.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    let arg = |a: &Value| {
+        let mut how = vec![text(&a["kind"])];
+        if a["required"] == true {
+            how.push("required".into());
+        }
+        if a["positional"] == true {
+            how.push("positional".into());
+        }
+        format!("{} ({})", text(&a["name"]), how.join(", "))
+    };
+    let args = s["args"].as_array().map(|a| a.iter().map(arg).collect::<Vec<_>>().join(", ")).filter(|a| !a.is_empty());
+    let mut t = format!("{}: {}\n  {}\n", text(&s["id"]), text(&s["title"]), text(&s["summary"]));
+    t += &format!("  args: {}\n", args.as_deref().unwrap_or("none"));
+    t += &format!("  effects: {}\n", words(&s["effects"]));
+    t += &match &s["agent"] {
+        Value::Null => "  an agent's: none (the user's only)\n".to_string(),
+        a => format!("  an agent's: {} ({})\n", words(&a["effects"]), text(&a["how"])),
+    };
+    if let Some(off) = s["off"].as_str() {
+        t += &format!("  off: {off}\n");
+    }
+    t
+}
+
+/// When, in UTC to the minute: `2026-12-21 17:53 UTC`.
+pub fn when(at_ms: u64) -> String {
+    let secs = at_ms / 1000;
+    let (y, m, d) = civil(secs / 86_400);
+    let day = secs % 86_400;
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", day / 3600, day % 3600 / 60)
+}
+
+/// The Gregorian date `days` after 1970-01-01 (Howard Hinnant's
+/// `civil_from_days`, for days on or after it).
+fn civil(days: u64) -> (u64, u64, u64) {
+    let z = days + 719_468;
+    let (era, doe) = (z / 146_097, z % 146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (era * 400 + yoe + u64::from(m <= 2), m, d)
 }
 
 pub const USAGE: &str = "\
 usage: synaps-desk [flags] <noun> <verb> [positional] [--arg value]...
        synaps-desk state | commands [--all] | log [--request-id ID] [--last N]
+       synaps-desk help <noun> <verb>
        synaps-desk request-id
        synaps-desk info
 
@@ -327,6 +428,7 @@ exit: 0 ok  1 ran and failed  2 fix the call  3 no desk  4 not allowed
       5 stale  6 busy  7 rate limited  8 not found  9 unsupported
       10 unknown outcome (read state and log)  11 cancelled
 
-The desk lists what it can do now: synaps-desk commands. help <cmd> is
-the desk's to answer, and isn't served in this version.
+The desk lists what it can do now: synaps-desk commands; help <noun>
+<verb> is one command's args and effects, the desk's. With no desk (exit
+3), both still exit 3, the last listing read beside, marked cached.
 ";
