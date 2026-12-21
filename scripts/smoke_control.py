@@ -150,9 +150,11 @@ class Desk(threading.Thread):
                         state = {"state": {"is": "committed", "window": "w1", "grant": self.GRANT}} if held else {}
                         c.send({"id": f["id"], "result": state})
                     elif m == "desk.call" and p.get("cmd") == "commands":
-                        # A read: never in the table, never a run.
+                        # A read: never in the table, never a run. Its
+                        # answer names what it reached, as a desk's does.
                         self.reads.append(p.get("args"))
-                        c.send({"id": f["id"], "result": {"request_id": rid, "result": LISTING, "rev": 20}})
+                        reached = {"desk": self.INSTANCE, "window": "w1"}
+                        c.send({"id": f["id"], "result": {"request_id": rid, "target": reached, "result": LISTING, "rev": 20}})
                     elif m == "desk.call":
                         self.calls.append(p)
                         if rid not in self.table:
