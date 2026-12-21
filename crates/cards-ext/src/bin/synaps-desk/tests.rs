@@ -820,6 +820,36 @@ mod unix {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// The cache is at most a frame as it is written: a listing whose
+    /// cache would be exactly a frame is kept, one a byte past it isn't (a
+    /// reply's own envelope can be smaller than the cache's), and its
+    /// answer is the desk's either way.
+    #[test]
+    fn a_cache_past_a_frame_isnt_written() {
+        let cache = folder("big-cache");
+        let env = env_of(vec![("XDG_CACHE_HOME", cache.clone())]);
+        let file = cache.join("synaps-desk/commands.json");
+        // The listing whose cache is `n` bytes: `at` has as many digits as now's.
+        let listing = |n: usize| {
+            let specs = |pad: usize| json!([{"id": "pane.split", "agent": null, "pad": "p".repeat(pad)}]);
+            let size =
+                |pad: usize| json!({"version": 1, "at": now_ms(), "desk": null, "all": false, "specs": specs(pad)}).to_string().len();
+            specs(n - size(0))
+        };
+        let answers = [spec_frame_max(), spec_frame_max() + 1].map(|n| json!({"id": 1, "result": {"result": listing(n)}}));
+        let (sock, relay) = answering("big", answers.to_vec());
+        let s = sock.display();
+        let (code, v) = json_in(&format!("--socket {s} commands"), &env);
+        assert_eq!((code, v["result"].clone()), (0, listing(spec_frame_max())), "{}", v["error"]);
+        assert_eq!(std::fs::metadata(&file).map(|m| m.len()).ok(), Some(spec_frame_max() as u64), "exactly a frame: kept");
+        std::fs::remove_file(&file).unwrap();
+        let (code, v) = json_in(&format!("--socket {s} commands"), &env);
+        assert_eq!((code, v["result"].clone()), (0, listing(spec_frame_max() + 1)), "{}", v["error"]);
+        assert!(!file.exists(), "a byte past a frame: not kept");
+        relay.join().unwrap();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
     /// No desk (exit 3): `commands` and `help <cmd>` still fail as they
     /// did, with the last listing beside the error, marked cached: when,
     /// from which desk, whether it holds the user's Specs too. Never `off`.
@@ -936,6 +966,9 @@ mod unix {
         };
         assert_ne!(cached(&sized(spec_frame_max())), Value::Null, "exactly a frame");
         assert_eq!(cached(&sized(spec_frame_max() + 1)), Value::Null, "past a frame");
+        let mut newline = sized(spec_frame_max());
+        newline.push(b'\n');
+        assert_eq!(cached(&newline), Value::Null, "past a frame, if only by a newline after a whole cache");
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir(&file).unwrap();
         let (code, v) = json_in(&format!("{none} commands --all"), &env);
