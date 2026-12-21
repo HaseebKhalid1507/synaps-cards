@@ -113,8 +113,8 @@
 >   every line as a frame and the hello's answer as a `Welcome`; anything else
 >   is `protocol` (exit 9). A refused hello exits with its code's exit
 >   (`overloaded` is 7). `request-id` prints the id alone on its line (not
->   JSON), so `RID=$(synaps-desk request-id)` works. `help <cmd>` says it
->   isn't served before D2's registry (`unsupported: phase`). Positionals go
+>   JSON), so `RID=$(synaps-desk request-id)` works. `help <cmd>` and the
+>   cached listing are C1d's (below). Positionals go
 >   in `args["_"]` for the desk's registry to name; a flag's value is a
 >   string and `--args` is typed, so the two are different calls.
 >
@@ -130,6 +130,36 @@
 >   before anything is reserved (§3.6), with no reason: an unknown command is
 >   a bad argument to a known method (`desk.call`), not an unknown method.
 >   The message names `synaps-desk commands`.
+>
+> **Rulings since v4.1, §3.5 "Help" (C1d; Lynx, on D2 item 13):**
+> - **`help <cmd>` is the desk's.** `help pane.split` (or `help pane split`)
+>   reads the desk's listing, `commands --all`, as a read with its own id,
+>   and answers that one Spec as the call's `result`, its `off` as the window
+>   has it now; exit 0. A name the desk doesn't list is `bad_params` (exit
+>   2), naming `synaps-desk commands`.
+> - **The cache** is the last live listing:
+>   `$XDG_CACHE_HOME/synaps-desk/commands.json` when that is set and
+>   absolute, else `~/.cache/synaps-desk/commands.json`, on Linux and macOS
+>   alike (Windows waits for D6). Every successful live `commands` (with or
+>   without `--all`) and `help <cmd>` rewrites it: `{"version": 1, "at": <unix
+>   ms>, "desk": <id or null>, "all": <bool>, "specs": [...]}`, **with every
+>   Spec's `off` taken out** (it is one window's, now, and goes stale), written
+>   to a temporary file beside it and renamed over it, its folder 0700 and
+>   the file 0600. At most a frame (64 KiB). One file: the last write wins,
+>   and it says which desk it came from. A write that fails changes nothing
+>   and says nothing.
+> - **Without a desk** (exit 3 only: `no_desk`, `unavailable`, `wrong_daemon`,
+>   `duplicate`, connect refused, the hello failed), `commands` and `help
+>   <cmd>` still fail as they did, `ok: false` with the live error and its
+>   exit 3, with `cached: {at, desk, all, result}` beside it: the listing
+>   (the agent's Specs only, unless `--all` and the cache holds the user's
+>   too), or the one Spec (null if the cache hasn't it). A cache that can't
+>   be read, isn't a file, is past a frame, isn't version 1 or isn't that
+>   shape is no cache: `cached: null`. `off` is taken out again as it is
+>   read. Any other failure, and every other read, has no `cached`.
+> - **`--help`** is the usage, then the cached listing by noun, marked
+>   `cached <when>, from <desk>` (when in UTC, to the minute): the file read,
+>   never the socket.
 
 ---
 

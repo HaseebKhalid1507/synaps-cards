@@ -32,7 +32,12 @@ ids it ran as a real desk's replay table does. Then:
    (`desk.seen`), the desk says it holds it, the relay routes the resend
    there, and the desk answers from its table: exit 0 with the first
    result, and the desk's count of runs is still 1.
-6. Gate off again, reload: the socket is gone; the CLI says `unavailable`.
+   Then `help pane.split` (§3.5 "Help", C1d): the desk is asked `commands
+   --all`, the answer is its Spec with `off`, and the listing is cached in
+   the home's `~/.cache/synaps-desk/commands.json` without `off`.
+6. Gate off again, reload: the socket is gone; the CLI says `unavailable`,
+   and `help pane split` and `commands` still exit 3, with the cached
+   listing marked `cached`; `--help` lists it by noun.
 
 Each check is printed; the exit is 0 only when all pass.
 """
@@ -116,6 +121,7 @@ class Desk(threading.Thread):
         self.runs = 0
         self.seen = []
         self.calls = []
+        self.reads = []
         self.conn = None
         self.lock = threading.Lock()
 
@@ -143,6 +149,10 @@ class Desk(threading.Thread):
                         held = rid in self.table
                         state = {"state": {"is": "committed", "window": "w1", "grant": self.GRANT}} if held else {}
                         c.send({"id": f["id"], "result": state})
+                    elif m == "desk.call" and p.get("cmd") == "commands":
+                        # A read: never in the table, never a run.
+                        self.reads.append(p.get("args"))
+                        c.send({"id": f["id"], "result": {"request_id": rid, "result": LISTING, "rev": 20}})
                     elif m == "desk.call":
                         self.calls.append(p)
                         if rid not in self.table:
@@ -151,6 +161,21 @@ class Desk(threading.Thread):
                         c.send({"id": f["id"], "result": self.table[rid]})
         except (EOFError, OSError, ValueError):
             return
+
+
+# The desk's listing (`commands --all`), `off` as its window has it now.
+LISTING = [
+    {"id": "pane.split", "title": "Split a pane", "summary": "Split a pane right or down",
+     "args": [{"name": "side", "kind": "enum:right|down", "required": False, "positional": False}],
+     "effects": ["LAYOUT", "PERSIST"], "agent": {"effects": ["LAYOUT", "PERSIST"], "how": "a pane that isn't focused"},
+     "palette": True, "rows": [], "off": "9 panes is the most"},
+    {"id": "state", "title": "The window", "summary": "Its panes, tabs and rev", "args": [], "effects": ["READ"],
+     "agent": {"effects": ["READ"], "how": "read in one turn"}, "palette": False, "rows": [], "off": None},
+]
+
+
+def bare(spec):
+    return {k: v for k, v in spec.items() if k != "off"}
 
 
 def main():
@@ -291,6 +316,20 @@ def main():
         check(desk.calls[-1].get("grant") == Desk.GRANT and desk.calls[-1].get("window") == "w1",
               "recovery: under the binding the desk held, its window and grant", json.dumps(desk.calls[-1]))
 
+        # 5b. help <cmd> is the desk's, and the listing is cached without off.
+        code, v = desk_cli("help", "pane.split")
+        check(code == 0 and v.get("result") == LISTING[0] and desk.reads == [{"all": True}],
+              "help: pane.split is the desk's Spec (commands --all), its off as the window has it",
+              json.dumps({"code": code, "out": v, "reads": desk.reads}))
+        cache = home / ".cache/synaps-desk/commands.json"
+        try:
+            kept = json.loads(cache.read_text())
+        except (OSError, ValueError) as e:
+            kept = {"error": str(e)}
+        check(kept.get("version") == 1 and kept.get("desk") == Desk.INSTANCE and kept.get("all") is True
+              and kept.get("specs") == [bare(s) for s in LISTING],
+              "help: the listing cached in the home's ~/.cache, from this desk, without off", json.dumps(kept)[:800])
+
         # 6. Gate off again.
         gate(False)
         ok, out = reload()
@@ -298,6 +337,18 @@ def main():
         check(until(lambda: not sock.exists(), 20), "gate off again: the socket is gone")
         code, v = desk_cli("state")
         check(code == 3, "gate off again: the CLI says unavailable, exit 3", json.dumps(v))
+        code, v = desk_cli("help", "pane", "split")
+        c = v.get("cached") or {}
+        check(code == 3 and v.get("ok") is False and v.get("error", {}).get("code") == "unavailable"
+              and c.get("result") == bare(LISTING[0]) and c.get("desk") == Desk.INSTANCE and c.get("at") == kept.get("at"),
+              "no relay: help pane split exits 3, with the cached Spec beside the error", json.dumps({"code": code, "out": v}))
+        code, v = desk_cli("commands")
+        check(code == 3 and (v.get("cached") or {}).get("result") == [bare(s) for s in LISTING],
+              "no relay: commands exits 3, with the cached listing", json.dumps({"code": code, "out": v}))
+        code, v = desk_cli("--help")
+        text = v.get("stdout", "")
+        check(code == 0 and text.startswith("usage: synaps-desk") and f", from {Desk.INSTANCE} (" in text
+              and "pane split" in text, "--help: the usage, then the cached listing by noun", text[-800:])
     finally:
         if desk.conn:
             desk.conn.close()
