@@ -13,6 +13,12 @@
 //! id alone on its line, not JSON, so `RID=$(synaps-desk request-id)`
 //! works) and resend it.
 //!
+//! **Help:** `help <noun> <verb>` is the desk's: its `commands --all`, read
+//! live, and that one Spec. Every live `commands` and `help` keeps the
+//! listing, without `off`, in the cache (`cache.rs`); with no desk (exit 3)
+//! both still fail, the cached listing beside, marked `cached`. `--help` is
+//! the usage, then that cache: the file, never the socket.
+//!
 //! **Bounds:** the whole talk with the relay has absolute deadlines (the
 //! connect and the hello 2 s each; a call its deadline and 2 s), writes
 //! included; a line from the relay is read into at most 64 KiB, checked as
@@ -25,6 +31,8 @@ mod cli;
 #[cfg(test)]
 mod tests;
 
+#[cfg(unix)]
+mod cache;
 #[cfg(unix)]
 #[path = "../../control/clock.rs"]
 mod clock;
@@ -59,13 +67,23 @@ fn run(argv: &[String], env: Env, out: &mut impl Write) -> u8 {
     match ask {
         Ask::Help(None) => {
             let _ = out.write_all(cli::USAGE.as_bytes());
+            #[cfg(unix)]
+            if let Some(c) = cache::path(env).and_then(|p| cache::read(&p)) {
+                let desk = c.desk.as_deref().unwrap_or("a desk");
+                let head = format!("The desk's commands, cached {}, from {desk} (synaps-desk commands asks it now):", cli::when(c.at));
+                let _ = write!(out, "\n{head}\n{}", cli::lines(&c.specs));
+            }
             0
         }
+        #[cfg(unix)]
         Ask::Help(Some(cmd)) => {
-            let m = format!(
-                "help for {cmd} comes from the desk's list of commands, which this version doesn't serve yet; synaps-desk --help is the usage, and synaps-desk commands asks the desk"
-            );
-            print(out, g.human, &cli::own(None, Fault::with(Code::Unsupported, cards_spec::control::code::Why::Phase), m))
+            let all = serde_json::Map::from_iter([("all".to_string(), serde_json::Value::Bool(true))]);
+            let o = listed(unix::ask(&g, env, Ask::Call { cmd: "commands".into(), args: all }), env, true, Some(&cmd));
+            if g.human && o.exit == 0 {
+                let _ = writeln!(out, "{}", cli::spec_text(&o.json["result"]).trim_end());
+                return 0;
+            }
+            print(out, g.human, &o)
         }
         #[cfg(unix)]
         Ask::RequestId => match unix::mint() {
@@ -77,6 +95,12 @@ fn run(argv: &[String], env: Env, out: &mut impl Write) -> u8 {
             }
             Err(e) => print(out, g.human, &cli::own(None, Fault::plain(Code::Internal), e)),
         },
+        #[cfg(unix)]
+        Ask::Call { cmd, args } if cmd == "commands" => {
+            let all = args.get("all") == Some(&serde_json::Value::Bool(true));
+            let o = unix::ask(&g, env, Ask::Call { cmd, args });
+            print(out, g.human, &listed(o, env, all, None))
+        }
         #[cfg(unix)]
         ask => {
             let o = unix::ask(&g, env, ask);
@@ -93,6 +117,44 @@ fn run(argv: &[String], env: Env, out: &mut impl Write) -> u8 {
             ),
         ),
     }
+}
+
+/// A `commands` read's answer (`all`: `--all` asked), or `help <cmd>`'s
+/// (`one`): a live listing refreshes the cache, and is `cmd`'s Spec for
+/// help; a failure with nothing to talk to (exit 3) has the cache beside
+/// it, marked `cached` (null: none). Any other failure is as it came.
+#[cfg(unix)]
+fn listed(mut o: Out, env: Env, all: bool, one: Option<&str>) -> Out {
+    use cards_spec::control::code::{Code, Fault};
+
+    let path = cache::path(env);
+    if o.exit == 0 {
+        let desk = o.json["target"]["desk"].as_str();
+        if let (Some(p), Some(c)) = (&path, cache::Cached::of(&o.json["result"], cache::now_ms(), desk, all)) {
+            cache::write(p, &c);
+        }
+        let Some(cmd) = one else { return o };
+        let rid = o.json["request_id"].as_str().map(String::from);
+        let Some(specs) = o.json["result"].as_array() else {
+            return cli::own(rid.as_deref(), Fault::plain(Code::Protocol), "the desk's commands aren't a list");
+        };
+        return match specs.iter().find(|s| s["id"] == cmd).cloned() {
+            Some(spec) => {
+                o.json["result"] = spec;
+                o
+            }
+            None => cli::own(
+                rid.as_deref(),
+                Fault::plain(Code::BadParams),
+                format!("the desk lists no {cmd}; synaps-desk commands lists what it has"),
+            ),
+        };
+    }
+    if o.exit != Code::NoDesk.exit() {
+        return o;
+    }
+    o.json["cached"] = path.and_then(|p| cache::read(&p)).map_or(serde_json::Value::Null, |c| c.shown(all, one));
+    o
 }
 
 fn print(out: &mut impl Write, human: bool, o: &Out) -> u8 {
